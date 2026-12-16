@@ -108,7 +108,7 @@ jobs:
             release-assets/paksap-web-build/**
 
   ios-simulator:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -126,6 +126,10 @@ jobs:
         run: |
           npx cap add ios
           npx cap sync ios
+      - name: Confirm Xcode and Swift toolchain
+        run: |
+          xcodebuild -version
+          swift --version
       - name: Build iOS simulator application
         run: xcodebuild -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
       - name: Upload iOS simulator app
