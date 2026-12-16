@@ -127,7 +127,7 @@ jobs:
           npx cap add ios
           npx cap sync ios
       - name: Build iOS simulator application
-        run: xcodebuild -workspace ios/App/App.xcworkspace -scheme App -sdk iphonesimulator -configuration Debug -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild -project ios/App/App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
       - name: Upload iOS simulator app
         uses: actions/upload-artifact@v4
         with:
