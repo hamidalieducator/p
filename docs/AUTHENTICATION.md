@@ -7,12 +7,13 @@
 - `src/hooks/usePaksapEngine.ts`: Firebase auth-state subscription, account initialization, WebSocket registration, device links and logout.
 - `server.ts`: HTTP and WebSocket service; serializes socket messages, checks Firebase or linked-device authorization and routes ephemeral signalling.
 - `src/server/pairingEngine.ts`: verifies Firebase ID tokens; creates, scans, approves and atomically claims QR sessions; signs PC session tokens.
-- `src/server/firestorePairingStorage.ts`: persistent, transactional pairing/session/device records and rate limiting. Development uses in-memory storage.
-- `firestore.rules`: authorization for browser Firestore operations. Server Admin SDK operations bypass rules and must enforce authorization themselves.
+- `src/server/sqlitePairingStorage.ts`: private transactional pairing/session/device records and rate limiting on a persistent volume. In-memory storage is limited to development/tests.
+- `src/server/firebaseUserVerification.ts`: validates token signatures, audience, expiry and the end user's active verified account through Google's Identity Toolkit lookup.
+- `firestore.rules`: authorization for browser Firestore operations. The server's private SQLite registry is separate from browser-accessible Firestore metadata. Firestore security rules are unchanged.
 
 ## Google login
 
-1. The user uses Google's sign-in interface. Capacitor uses the configured native Firebase plugin; web uses Firebase's Google popup.
+1. The user uses Google's sign-in interface. The web app and Android browser-backed client use Firebase's Google popup; iOS can install the web app via Safari.
 2. Firebase returns account identity and handles its own ID/refresh tokens. PAKSAP does not collect a Google password.
 3. The client initializes a profile and device identity and obtains a Firebase ID token via `getIdToken()`.
 4. Authenticated HTTP calls use `Authorization: Bearer ...`. The WebSocket sends `auth:register` with the ID token over TLS. Server verification checks UID and verified email; production also checks Firebase revocation. Messages that follow registration are processed in order.
@@ -29,7 +30,7 @@
 
 ## Credentials and limits
 
-Store Firebase Admin credentials, PAKSAP session secret and TURN shared secret only in hosting secret variables. Never use VITE_ variables for backend secrets. The client SDK handles its own Firebase token persistence. Authenticated ICE requests may receive time-limited TURN credentials; guests receive public STUN only. Static TURN credentials, if configured instead, are visible to authenticated clients and should be restricted and rotated.
+Store PAKSAP session and TURN shared secrets only in hosting secret variables. The Railway service does not require a Firebase Admin service-account key. Never use VITE_ variables for backend secrets. The client SDK handles its own Firebase token persistence. Authenticated ICE requests may receive time-limited TURN credentials; guests receive public STUN only. Static TURN credentials, if configured instead, are visible to authenticated clients and should be restricted and rotated.
 
 Long-term browser identity keys are currently exportable JWKs stored on the device in localStorage; this is not hardware-backed key storage and does not protect against compromised browsers/scripts. Local message history is encrypted on the device, not a substitute for device security. Verify contact safety numbers out of band. The project has not received an independent cryptographic security audit.
 
