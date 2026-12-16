@@ -10,6 +10,7 @@
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
         <TextBox x:Name="ServerAddress" Grid.Column="0" Height="34" Padding="9,5"
                  VerticalContentAlignment="Center" Background="#111B21" Foreground="#E9EDEF"
@@ -17,6 +18,8 @@
         <Button Grid.Column="1" Margin="10,0,0,0" Padding="18,5" Content="Connect"
                 Background="#00A884" Foreground="White" BorderThickness="0"
                 Click="Connect_Click" />
+        <Button Grid.Column="2" Margin="10,0,0,0" Padding="18,5" Content="Open in browser"
+                Background="#40515B" Foreground="White" BorderThickness="0" Click="OpenBrowser_Click" />
       </Grid>
     </Border>
     <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" Padding="10,5"

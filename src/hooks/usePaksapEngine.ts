@@ -543,65 +543,16 @@ export function usePaksapEngine() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/calls`)
     );
 
-    const devicesQuery = query(
-      collection(db, 'users', uid, 'devices'),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
-    const unsubDevices = onSnapshot(
-      devicesQuery,
-      (snap) => {
-        const fsDevices: LinkedDeviceInfo[] = snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          const linkedTs = data.linkedAt as { toMillis?: () => number } | undefined;
-          const activeTs = data.lastActiveAt as { toMillis?: () => number } | undefined;
-          return {
-            deviceId: String(data.deviceId || d.id),
-            ownerId: String(data.ownerId || uid),
-            deviceName: String(data.deviceName || 'Device'),
-            deviceType: (data.deviceType as LinkedDeviceInfo['deviceType']) || 'desktop',
-            browser: String(data.browser || 'Browser'),
-            approxLocation: String(data.approxLocation || 'Browser Session'),
-            deviceEcdhPub: String(data.deviceEcdhPub || ''),
-            deviceSignPub: String(data.deviceSignPub || ''),
-            deviceFingerprint: String(data.deviceFingerprint || ''),
-            status: (data.status as LinkedDeviceInfo['status']) || 'active',
-            isPrimary: Boolean(data.isPrimary),
-            isCurrent: Boolean(primaryDeviceId && String(data.deviceId || d.id) === primaryDeviceId),
-            linkedAt: linkedTs?.toMillis ? linkedTs.toMillis() : Date.now(),
-            lastActiveAt: activeTs?.toMillis ? activeTs.toMillis() : Date.now(),
-          };
-        });
-        setLinkedDevices((prev) => {
-          const serverMap = new Map(prev.map((p) => [p.deviceId, p]));
-          const merged = fsDevices.map((fd) => {
-            const srv = serverMap.get(fd.deviceId);
-            return srv
-              ? {
-                  ...fd,
-                  lastActiveAt: Math.max(fd.lastActiveAt, srv.lastActiveAt),
-                  status: srv.status === 'revoked' ? 'revoked' : fd.status,
-                  isCurrent: Boolean(primaryDeviceId && fd.deviceId === primaryDeviceId),
-                }
-              : fd;
-          });
-          return merged.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || b.linkedAt - a.linkedAt);
-        });
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/devices`)
-    );
-
     return () => {
       unsubProfile();
       unsubPrivate();
       unsubContacts();
       unsubBlocked();
       unsubCalls();
-      unsubDevices();
     };
   }, [authReady, firebaseUser, primaryDeviceId]);
 
-  // Register Primary Device on backend + Firestore & sync server device list
+  // Register primary device and sync the authoritative server device list.
   const refreshServerDevices = useCallback(async () => {
     try {
       let token = '';
@@ -627,16 +578,9 @@ export function usePaksapEngine() {
       if (!resp.ok) return;
       const data = (await resp.json()) as { devices?: LinkedDeviceInfo[] };
       if (Array.isArray(data.devices)) {
-        setLinkedDevices((prev) => {
-          const byId = new Map(prev.map((d) => [d.deviceId, d]));
-          for (const srv of data.devices!) {
-            const existing = byId.get(srv.deviceId);
-            byId.set(srv.deviceId, existing ? { ...existing, ...srv } : srv);
-          }
-          return Array.from(byId.values()).sort(
-            (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || b.linkedAt - a.linkedAt
-          );
-        });
+        setLinkedDevices(data.devices.sort(
+          (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || b.linkedAt - a.linkedAt
+        ));
       }
     } catch {
       // Ignore transient refresh failure
@@ -675,32 +619,6 @@ export function usePaksapEngine() {
           }),
         });
 
-        const devRef = doc(db, 'users', uid, 'devices', devId);
-        const snap = await getDoc(devRef);
-        if (!snap.exists()) {
-          await setDoc(devRef, {
-            ownerId: uid,
-            deviceId: devId,
-            deviceName,
-            deviceType,
-            browser: info.browser,
-            approxLocation: info.approxLocation,
-            deviceEcdhPub: identityBundle.ecdhPub,
-            deviceSignPub: identityBundle.identitySignPub,
-            deviceFingerprint: identityBundle.keyFingerprint,
-            status: 'active',
-            isPrimary: true,
-            linkedAt: serverTimestamp(),
-            lastActiveAt: serverTimestamp(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (snap.data()?.status !== 'revoked') {
-          await updateDoc(devRef, {
-            lastActiveAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
         await refreshServerDevices();
       } catch {
         // Non-blocking primary registration fallback
@@ -2868,29 +2786,6 @@ export function usePaksapEngine() {
         return { ok: false, error: resData.error || 'Approval rejected by backend.' };
       }
 
-      // Persist linked PC record in Firestore /users/{uid}/devices/{deviceId}
-      try {
-        await setDoc(doc(db, 'users', firebaseUser.uid, 'devices', payload.pcDeviceId), {
-          ownerId: firebaseUser.uid,
-          deviceId: payload.pcDeviceId,
-          deviceName: payload.deviceName.slice(0, 64),
-          deviceType: payload.deviceType,
-          browser: payload.browser.slice(0, 64),
-          approxLocation: payload.approxLocation.slice(0, 64),
-          deviceEcdhPub: payload.pcEcdhPub,
-          deviceSignPub: payload.pcSignPub,
-          deviceFingerprint: payload.pcFingerprint,
-          status: 'active',
-          isPrimary: false,
-          linkedAt: serverTimestamp(),
-          lastActiveAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-fatal if Firestore offline, backend registry remains authoritative
-      }
-
       await refreshServerDevices();
       return { ok: true };
     } catch (err) {
@@ -3032,16 +2927,6 @@ export function usePaksapEngine() {
         },
         body: JSON.stringify({ deviceId }),
       });
-
-      // Mark revoked in Firestore (terminal lock enforced by firestore.rules)
-      try {
-        await updateDoc(doc(db, 'users', firebaseUser.uid, 'devices', deviceId), {
-          status: 'revoked',
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Ignore if device doc only existed on backend
-      }
 
       // Enforce key-revocation & rotation policy upon device removal
       await rotateMyIdentityKeys();

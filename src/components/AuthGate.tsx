@@ -58,8 +58,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   signingIn,
 }) => {
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
-  const androidApkUrl = import.meta.env.VITE_ANDROID_APK_URL?.trim() || '';
-  const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '';
+  const androidApkUrl = import.meta.env.VITE_ANDROID_APK_URL?.trim() || 'https://github.com/hamidalieducator/p/releases/download/downloads/paksap-android.apk';
+  const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html';
   const [guestName, setGuestName] = useState('');
   const [roomInput, setRoomInput] = useState(initialRoomCode || '');
 
@@ -454,13 +454,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     target="_blank"
                     rel="noreferrer"
                   >
-                    Open iOS installation page
+                    Install from Safari
                   </a>
                 ) : (
                   <p className="text-xs text-[#8696A0]">Open this site in Safari, tap Share, then choose Add to Home Screen.</p>
                 )}
               </div>
             </div>
+
+            <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Windows, Android, iPhone and web <ArrowRight className="w-4 h-4" /></a>
 
             {authError && (
               <p className="text-xs text-[#EA4335] pt-1">{authError}</p>

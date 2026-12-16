@@ -60,12 +60,39 @@ jobs:
       - name: P2P file-transfer protocol tests
         run: npm run test:p2p-file
 
-      - name: Sync Android Capacitor project
-        run: npx cap sync android
+      - name: Prepare APK signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.PAKSAP_ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PAKSAP_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.PAKSAP_ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          keyfile="$RUNNER_TEMP/paksap-release.jks"
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$keyfile"
+            password="$ANDROID_KEYSTORE_PASSWORD"
+            alias="$ANDROID_KEY_ALIAS"
+          else
+            # Direct-install preview signer; future production updates require a persistent key.
+            password="$(openssl rand -hex 24)"
+            alias=paksap-preview
+            echo "::add-mask::$password"
+            keytool -genkeypair -keystore "$keyfile" -storepass "$password" -keypass "$password" -alias "$alias" -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=PAKSAP Preview"
+          fi
+          chmod 600 "$keyfile"
+          printf 'PAKSAP_ANDROID_KEYSTORE=%s\nPAKSAP_ANDROID_KEYSTORE_PASSWORD=%s\nPAKSAP_ANDROID_KEY_ALIAS=%s\n' "$keyfile" "$password" "$alias" >> "$GITHUB_ENV"
 
-      - name: Build Android debug APK
+      - name: Build signed Android preview APK
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Verify and name Android APK
+        run: |
+          mkdir -p release-android
+          cp android/app/build/outputs/apk/release/app-release.apk release-android/paksap-android.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --verbose release-android/paksap-android.apk
 
       - name: Upload web build
         uses: actions/upload-artifact@v4
@@ -77,11 +104,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Android debug APK
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: paksap-android-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: paksap-android-apk
+          path: release-android/paksap-android.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -152,10 +179,53 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build Windows desktop client
         run: dotnet publish windows/Paksap.Desktop/Paksap.Desktop.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output windows/publish
+      - name: Package Windows desktop client
+        shell: pwsh
+        run: Compress-Archive -Path windows/publish/* -DestinationPath paksap-windows.zip -Force
       - name: Upload Windows desktop client
         uses: actions/upload-artifact@v4
         with:
           name: paksap-windows-desktop
-          path: windows/publish/
+          path: paksap-windows.zip
           if-no-files-found: error
           retention-days: 14
+
+
+
+  public-downloads:
+    # Publish only the first-party installer previews after automated verification.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, windows-desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: paksap-public-downloads
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paksap-android-apk
+          path: downloads
+      - uses: actions/download-artifact@v4
+        with:
+          name: paksap-windows-desktop
+          path: downloads
+      - name: Prepare checksums
+        run: cd downloads && sha256sum paksap-android.apk paksap-windows.zip > SHA256SUMS.txt
+      - name: Publish downloadable clients
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: downloads
+          target_commitish: ${{ github.sha }}
+          name: PAKSAP direct-install preview
+          prerelease: true
+          make_latest: false
+          body: |
+            Android: signed direct-install preview using the default browser for Google authentication.
+            Windows: unsigned self-contained WebView2 desktop preview; extract the ZIP and run Paksap.Desktop.exe.
+            iPhone/iPad: install the live web app with Safari Add to Home Screen (no signed native IPA).
+            The Android preview signer may change on subsequent builds unless a persistent signing secret is configured.
+            Open https://paksap-production.up.railway.app/downloads.html for instructions.
+          files: downloads/*
+          fail_on_unmatched_files: true

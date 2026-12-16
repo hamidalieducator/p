@@ -174,21 +174,18 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       (process.env.TURN_SHARED_SECRET?.trim() || (process.env.TURN_USERNAME?.trim() && process.env.TURN_CREDENTIAL?.trim()))
     );
     const production = process.env.NODE_ENV === 'production';
-    const firebaseAdminConfigured = Boolean(
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 ||
-      process.env.GOOGLE_APPLICATION_CREDENTIALS
-    );
+    const durablePairing = !production || Boolean(process.env.PAKSAP_PAIRING_DB);
     res.json({
       ok: true,
       service: 'paksap-signaling',
       capabilities: {
         websocketSignaling: true,
-        qrPairing: !production || firebaseAdminConfigured,
+        qrPairing: durablePairing,
+        durablePairing,
         turnRelay: turnConfigured,
       },
       warnings: [
-        ...(production && !firebaseAdminConfigured ? ['Firebase Admin credentials are not configured; Firestore-backed QR pairing will not be available.'] : []),
+        ...(!durablePairing ? ['Persistent pairing database is not configured.'] : []),
         ...(production && !process.env.PAKSAP_SESSION_SECRET ? ['PAKSAP_SESSION_SECRET is missing; the service cannot start safely.'] : []),
         ...(!turnConfigured ? ['TURN is not configured; calls may fail on restrictive networks.'] : []),
       ],

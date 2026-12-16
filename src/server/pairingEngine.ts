@@ -3,11 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import type { Request, Response, Router } from 'express';
 import express from 'express';
-import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { createFirebaseUserVerifier } from './firebaseUserVerification.ts';
 import type { PairingStorage, StorageResult } from './pairingStorage.ts';
 import { InMemoryPairingStorage } from './inMemoryPairingStorage.ts';
-import { FirestorePairingStorage } from './firestorePairingStorage.ts';
+import { SqlitePairingStorage } from './sqlitePairingStorage.ts';
 
 const ID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
 
@@ -97,60 +96,12 @@ function safeCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function loadFirebaseProjectId(): string | null {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) return null;
-    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
-    if (!raw.projectId || raw.projectId === 'remixed-project-id') return null;
-    return raw.projectId;
-  } catch {
-    return null;
-  }
-}
-
 function defaultVerifyFirebaseIdToken() {
-  const projectId = process.env.FIREBASE_PROJECT_ID || loadFirebaseProjectId();
-  if (projectId) {
-    const serviceAccountRaw =
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64
-        ? Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64, 'base64').toString('utf8')
-        : '');
-    let credential;
-    if (serviceAccountRaw) {
-      const serviceAccount = JSON.parse(serviceAccountRaw) as {
-        project_id?: string;
-        client_email?: string;
-        private_key?: string;
-      };
-      if (!serviceAccount.client_email || !serviceAccount.private_key) {
-        throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.');
-      }
-      credential = cert({
-        projectId: serviceAccount.project_id || projectId,
-        clientEmail: serviceAccount.client_email,
-        privateKey: serviceAccount.private_key.replace(/\\n/g, '\n'),
-      });
-    } else {
-      credential = applicationDefault();
-    }
-    const app =
-      getApps().find((existing) => existing.name === 'paksap-admin') ||
-      initializeApp({ credential, projectId }, 'paksap-admin');
-    const adminAuth = getAuth(app);
-    return async (idToken: string) => {
-      const decoded = await adminAuth.verifyIdToken(idToken, process.env.NODE_ENV === 'production');
-      return {
-        uid: decoded.uid,
-        email: decoded.email,
-        emailVerified: decoded.email_verified,
-      };
-    };
-  }
-  return async () => {
-    throw new Error('Firebase projectId not configured');
-  };
+  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId: string; apiKey: string };
+  const projectId = process.env.FIREBASE_PROJECT_ID || config.projectId;
+  if (projectId !== config.projectId) throw new Error('Firebase project does not match the client configuration.');
+  return createFirebaseUserVerifier(projectId, process.env.FIREBASE_WEB_API_KEY || config.apiKey);
 }
 
 export class PairingEngine {
@@ -169,20 +120,20 @@ export class PairingEngine {
     if (production && (!configuredSecret || configuredSecret.length < 32)) {
       throw new Error('PAKSAP_SESSION_SECRET must be configured with at least 32 characters in production.');
     }
-    const firebaseCredentialConfigured = Boolean(
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 ||
-      process.env.GOOGLE_APPLICATION_CREDENTIALS
-    );
-    if (production && !options.storage && !firebaseCredentialConfigured) {
-      throw new Error('Configure Firebase Admin credentials before starting the production pairing service.');
+    const dbPath = process.env.PAKSAP_PAIRING_DB;
+    if (production && (!dbPath || !path.isAbsolute(dbPath) || dbPath === ':memory:')) {
+      throw new Error('Set PAKSAP_PAIRING_DB to an absolute path on a persistent volume.');
     }
+    if (production && process.env.RAILWAY_ENVIRONMENT_ID && (
+      !process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+      !path.resolve(dbPath!).startsWith(path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) + path.sep)
+    )) throw new Error('Production Railway pairing database must reside inside the mounted volume.');
     this.sessionSecret = configuredSecret || crypto.randomBytes(32).toString('hex');
     this.verifyFirebaseToken = options.verifyFirebaseIdToken ?? defaultVerifyFirebaseIdToken();
     this.options = options;
-    this.storage = options.storage ?? (production ? new FirestorePairingStorage() : new InMemoryPairingStorage());
-    if (production && !(this.storage instanceof FirestorePairingStorage)) {
-      throw new Error('Production pairing must use FirestorePairingStorage. In-memory/custom storage is not allowed.');
+    this.storage = options.storage ?? (dbPath ? new SqlitePairingStorage(dbPath) : new InMemoryPairingStorage());
+    if (production && !(this.storage instanceof SqlitePairingStorage)) {
+      throw new Error('Production pairing requires durable transactional storage.');
     }
   }
 

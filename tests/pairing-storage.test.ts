@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { InMemoryPairingStorage } from '../src/server/inMemoryPairingStorage.ts';
+import { SqlitePairingStorage } from '../src/server/sqlitePairingStorage.ts';
+import type { PairingStorage } from '../src/server/pairingStorage.ts';
 import type { PairingRequestRecord, LinkedDeviceRecord, LinkedSessionRecord } from '../src/server/pairingEngine.ts';
 
 function fixture(now: number) {
@@ -24,8 +26,12 @@ function fixture(now: number) {
   return { pairing, session, device };
 }
 
-test('pairing storage enforces account-bound scan and atomic one-time claim', async () => {
-  const storage = new InMemoryPairingStorage();
+for (const [name, createStorage] of [
+  ['memory', () => new InMemoryPairingStorage()],
+  ['sqlite', () => new SqlitePairingStorage(':memory:')],
+] as [string, () => PairingStorage][]) {
+test(name + ': ' + 'pairing storage enforces account-bound scan and atomic one-time claim', async () => {
+  const storage = createStorage();
   const now = Date.now();
   const { pairing, session, device } = fixture(now);
   await storage.createPairing(pairing);
@@ -53,8 +59,8 @@ test('pairing storage enforces account-bound scan and atomic one-time claim', as
   assert.equal(replay.status, 'already_claimed');
 });
 
-test('pairing storage rejects linked sessions after device revocation', async () => {
-  const storage = new InMemoryPairingStorage();
+test(name + ': ' + 'pairing storage rejects linked sessions after device revocation', async () => {
+  const storage = createStorage();
   const now = Date.now();
   const { pairing, session, device } = fixture(now);
   await storage.createPairing(pairing);
@@ -70,16 +76,16 @@ test('pairing storage rejects linked sessions after device revocation', async ()
   assert.equal(await storage.validateAndTouchSession(session.sessionId, { uid: session.uid, deviceId: device.deviceId, expiresAt: session.expiresAt }, now + 3), null);
 });
 
-test('pairing storage rate limits are shared within the adapter', async () => {
-  const storage = new InMemoryPairingStorage();
+test(name + ': ' + 'pairing storage rate limits are shared within the adapter', async () => {
+  const storage = createStorage();
   const now = Date.now();
   assert.equal(await storage.checkRateLimit('ip:test', 2, 60_000, now), true);
   assert.equal(await storage.checkRateLimit('ip:test', 2, 60_000, now + 1), true);
   assert.equal(await storage.checkRateLimit('ip:test', 2, 60_000, now + 2), false);
 });
 
-test('re-linking the same PC revokes its previous session', async () => {
-  const storage = new InMemoryPairingStorage();
+test(name + ': ' + 're-linking the same PC revokes its previous session', async () => {
+  const storage = createStorage();
   const now = Date.now();
   const first = fixture(now);
   await storage.createPairing(first.pairing);
@@ -117,8 +123,8 @@ test('re-linking the same PC revokes its previous session', async () => {
     { uid: second.session.uid, deviceId: second.device.deviceId, expiresAt: second.session.expiresAt }, now + 3));
 });
 
-test('one-time claim permits only one concurrent winner', async () => {
-  const storage = new InMemoryPairingStorage();
+test(name + ': ' + 'one-time claim permits only one concurrent winner', async () => {
+  const storage = createStorage();
   const now = Date.now();
   const { pairing, session, device } = fixture(now);
   await storage.createPairing(pairing);
@@ -136,8 +142,8 @@ test('one-time claim permits only one concurrent winner', async () => {
   assert.equal(claims.filter((claim) => claim.status === 'already_claimed').length, 1);
 });
 
-test('expired approved pairing scrubs key material instead of issuing a dead session', async () => {
-  const storage = new InMemoryPairingStorage();
+test(name + ': ' + 'expired approved pairing scrubs key material instead of issuing a dead session', async () => {
+  const storage = createStorage();
   const now = Date.now();
   const { pairing, session, device } = fixture(now);
   await storage.createPairing(pairing);
@@ -156,8 +162,8 @@ test('expired approved pairing scrubs key material instead of issuing a dead ses
 });
 
 
-test('primary device registration cannot overwrite linked or revoked device identities', async () => {
-  const storage = new InMemoryPairingStorage();
+test(name + ': ' + 'primary device registration cannot overwrite linked or revoked device identities', async () => {
+  const storage = createStorage();
   const now = Date.now();
   const { pairing, session, device } = fixture(now);
   await storage.createPairing(pairing);
@@ -189,3 +195,5 @@ test('primary device registration cannot overwrite linked or revoked device iden
     /PAKSAP_DEVICE_ID_CONFLICT/
   );
 });
+
+}

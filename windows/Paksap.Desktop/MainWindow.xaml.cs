@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
@@ -25,6 +26,8 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
             Browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
             Browser.CoreWebView2.PermissionRequested += CoreWebView2_PermissionRequested;
+            ServerAddress.Text = "https://paksap-production.up.railway.app";
+            NavigateToServer(ServerAddress.Text);
             if (File.Exists(settingsPath))
             {
                 using var stream = File.OpenRead(settingsPath);
@@ -55,6 +58,11 @@ public partial class MainWindow : Window
         }
         NavigateToServer(uri.ToString().TrimEnd('/'));
         SaveSettings(uri.ToString().TrimEnd('/'));
+    }
+
+    private void OpenBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        Process.Start(new ProcessStartInfo("https://paksap-production.up.railway.app") { UseShellExecute = true });
     }
 
     private void NavigateToServer(string serverUrl)
