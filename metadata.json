@@ -1,0 +1,9 @@
+{
+  "name": "Paksap",
+  "description": "Private messaging, voice calls and video calls with device linking and privacy controls.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": []
+}
