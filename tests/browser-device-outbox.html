@@ -1,0 +1,72 @@
+<!doctype html><html><head><meta charset="utf-8"><title>PAKSAP device outbox browser verification</title></head><body>
+<pre id="result">Ready</pre>
+<script type="module">
+import { saveLocalMessage, readLocalMessages } from '../src/services/localEncryptedHistory.ts';
+import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
+import { P2PDataChannelTransport } from '../src/services/p2pDataChannel.ts';
+import { getOrCreateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope } from '../src/crypto/paksapCrypto.ts';
+const owner = 'outbox_browser_alice', peer = 'outbox_browser_bob', conversationId = 'browser_test_chat';
+const check = (value, message) => { if (!value) throw new Error(message); };
+const read = () => readLocalMessages(conversationId, owner);
+window.queueTest = async () => {
+  const alice = await getOrCreateIdentityBundle(owner);
+  const bob = await getOrCreateIdentityBundle(peer);
+  const plaintext = 'Browser-only pending message';
+  const env = await encryptMessageForPeer({senderUid:owner,recipientUid:peer,plaintext,ratchetCounter:1,senderIdentity:alice,recipientEcdhPub:bob.ecdhPub});
+  const envelope = {...env,id:'outbox-browser-test',senderUid:owner,recipientUid:peer,msgType:'text',status:'sent',createdAtMs:Date.now(),expiresAtMs:0};
+  await saveLocalMessage({id:owner+':'+envelope.id,conversationId,ownerId:owner,createdAt:envelope.createdAtMs,payload:{envelope,plaintext,verifiedSignature:true,pendingDelivery:true}});
+  const rows = await read();
+  check(rows.length === 1 && isPendingDelivery(rows[0],owner,peer),'Queue not persisted');
+  check((await readLocalMessages(conversationId,peer)).length === 0,'Cross-account history leaked');
+  return 'Encrypted IndexedDB save and owner isolation: PASS';
+};
+window.deliveryTest = async () => {
+  const rows = await read();
+  check(rows.length===1 && isPendingDelivery(rows[0],owner,peer),'Queue lost after page reload');
+  const alice = await getOrCreateIdentityBundle(owner);
+  const bob = await getOrCreateIdentityBundle(peer);
+  let left, right, chainA=Promise.resolve(),chainB=Promise.resolve();
+  let received=0, rejectDelivery;
+  const receipt = new Promise((resolve,reject) => {
+    rejectDelivery=reject;
+    left = new P2PDataChannelTransport({iceServers:[],getLocalUid:()=>owner,sendSignal:signal=>{
+      chainB=chainB.then(()=>right.handleSignal({...signal,fromUid:owner})).catch(reject);
+    },onMessage:async (_,packet)=>{
+      try {
+        check(packet.kind==='receipt','Not a receipt');
+        const local=(await read())[0];
+        const updated=applyDeliveryReceipt(local.payload,owner,peer,packet.status);
+        check(updated,'Invalid receipt');
+        await saveLocalMessage({...local,payload:updated});
+        resolve();
+      } catch(e) {reject(e);}
+    }});
+    right = new P2PDataChannelTransport({iceServers:[],getLocalUid:()=>peer,sendSignal:signal=>{
+      chainA=chainA.then(()=>left.handleSignal({...signal,fromUid:peer})).catch(reject);
+    },onMessage:async (_,packet)=>{
+      try {
+        const e=packet.envelope;
+        const decrypted=await decryptMessageEnvelope({...e,myIdentity:bob,senderIdentitySignPub:alice.identitySignPub});
+        check(decrypted.verifiedSignature&&decrypted.plaintext==='Browser-only pending message','Invalid E2EE message');
+        received++;
+        await saveLocalMessage({id:peer+':'+e.id,conversationId,ownerId:peer,createdAt:e.createdAtMs,payload:{envelope:e,plaintext:decrypted.plaintext,verifiedSignature:true}});
+        right.send(owner,{kind:'receipt',status:'delivered'});
+      } catch(e) {reject(e);}
+    }});
+  });
+  const timer=setTimeout(()=>rejectDelivery(new Error('WebRTC or receipt timed out')),20000);
+  try {
+    await left.connect(peer);
+    for(let i=0;i<100&&!left.isConnected(peer);i++) await new Promise(r=>setTimeout(r,100));
+    check(left.isConnected(peer),'Direct WebRTC connection failed');
+    await left.sendWithBackpressure(peer,{kind:'message',envelope:rows[0].payload.envelope});
+    await receipt;
+    check(received===1,'Unexpected number of deliveries');
+    const result=(await read())[0];
+    check(!isPendingDelivery(result,owner,peer)&&result.payload.envelope.status==='delivered','Receipt not persisted');
+    check((await readLocalMessages(conversationId,peer)).length===1,'Recipient history not stored');
+    return 'Reload recovery, actual WebRTC DataChannel, E2EE decryption, persisted receipt: PASS';
+  } finally {clearTimeout(timer);left.closeAll();right.closeAll();}
+};
+document.querySelector('#result').textContent='Ready: run queueTest(), reload, run deliveryTest()';
+</script></body></html>

@@ -30,6 +30,7 @@ interface ContactInfoDrawerProps {
   onOpenBlockModal: (report: boolean) => void;
   onUnblock: () => void;
   onClearChat: () => void;
+  onDeleteContact?: () => void;
 }
 
 export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
@@ -48,6 +49,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   onOpenBlockModal,
   onUnblock,
   onClearChat,
+  onDeleteContact,
 }) => {
   if (!isOpen) return null;
 
@@ -202,6 +204,11 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           Report {contact.alias}
         </button>
 
+        {onDeleteContact && (
+          <button onClick={onDeleteContact} className="w-full px-4 py-3 flex items-center gap-3.5 text-left text-sm font-medium text-[#EA4335] rounded-lg hover:bg-[#182229]">
+            <Trash2 className="w-4 h-4" /> Remove contact
+          </button>
+        )}
         <button
           onClick={onClearChat}
           className="w-full px-4 py-3 flex items-center gap-3.5 text-left text-sm font-medium text-[#8696A0] rounded-lg hover:bg-[#182229] hover:text-[#E9EDEF] transition-colors"

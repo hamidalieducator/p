@@ -15,6 +15,7 @@ import {
   Square,
   Check,
   CheckCheck,
+  Clock,
   ShieldCheck,
   ArrowLeft,
   Copy,
@@ -1032,7 +1033,9 @@ function PaksapWorkspace() {
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
                             {isMine && (
                               <span className="inline-flex items-center">
-                                {m.status === 'read' && engine.profile?.readReceipts ? (
+                                {m.status === 'queued' ? (
+                                  <span title="Saved on this device; waiting for a direct connection" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Queued</span>
+                                ) : m.status === 'read' && engine.profile?.readReceipts ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
                                 ) : m.status === 'delivered' || m.status === 'read' ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-[#8696A0]" />
@@ -1067,7 +1070,7 @@ function PaksapWorkspace() {
                   >
                     {fileProgress !== null && (
                       <div className="absolute bottom-[76px] left-4 right-4 md:bottom-[64px] md:left-6 md:right-6 z-10 rounded-lg bg-[#182229] px-3 py-2 text-xs text-[#E9EDEF]">
-                        Sending encrypted file directly: {fileProgress}%
+                        Preparing encrypted local file: {fileProgress}%
                         <div className="mt-1 h-1.5 rounded bg-[#2A3942] overflow-hidden"><div className="h-full bg-[#00A884] transition-all" style={{ width: `${fileProgress}%` }} /></div>
                       </div>
                     )}
@@ -1154,6 +1157,12 @@ function PaksapWorkspace() {
               onOpenBlockModal={(report) => setBlockModalState({ open: true, report })}
               onUnblock={() => void engine.unblockUser(activeContact.contactUid)}
               onClearChat={engine.clearCurrentChat}
+              onDeleteContact={activeContact.isEchoBot || !engine.firebaseUser ? undefined : async () => {
+                if (!window.confirm('Remove this contact? Local history stays on this device and queued delivery pauses until you reconnect the contact.')) return;
+                const result = await engine.deleteContact(activeContact);
+                if (result.ok) setShowInfoDrawer(false);
+                else setComposerError(result.error || 'Contact could not be removed.');
+              }}
               />
             </Suspense>
           )}

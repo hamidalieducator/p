@@ -96,7 +96,7 @@ export interface DecryptedMessage {
   recipientUid: string;
   plaintext: string;
   msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice';
-  status: 'sent' | 'delivered' | 'read';
+  status: 'queued' | 'sent' | 'delivered' | 'read';
   verifiedSignature: boolean;
   ratchetCounter: number;
   expiresAtMs: number;

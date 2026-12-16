@@ -81,12 +81,7 @@ const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
-type PaksapLocalMessage = {
-  envelope: EncryptedMessageEnvelope;
-  plaintext: string;
-  verifiedSignature: boolean;
-  fileTransferComplete?: boolean;
-};
+import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
 type PaksapP2PPacket =
   | { kind: 'paksap:message:v1'; envelope: EncryptedMessageEnvelope }
@@ -173,7 +168,7 @@ export function usePaksapEngine() {
   const activeIdentity: StoredIdentityBundle | null = identityBundle || pcDeviceIdentity;
   const isLinkedPcSession = Boolean(!firebaseUser && linkedPcSession);
 
-  useEffect(() => { activeUidRef.current = activeUid; }, [activeUid]);
+  useEffect(() => { activeUidRef.current = activeUid; deletedPeerRef.current.clear(); outboxAttemptRef.current.clear(); }, [activeUid]);
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
   useEffect(() => { peerProfilesRef.current = peerProfiles; }, [peerProfiles]);
   useEffect(() => { profileRef.current = profile; }, [profile]);
@@ -194,6 +189,11 @@ export function usePaksapEngine() {
   const wsRef = useRef<WebSocket | null>(null);
   const p2pTransportRef = useRef<P2PDataChannelTransport | null>(null);
   const p2pInboundQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const outboxBusyRef = useRef(new Set<string>());
+  const outboxAttemptRef = useRef(new Map<string, number>());
+  const registeredWsRef = useRef<WebSocket | null>(null);
+  const flushOutboxRef = useRef<() => void>(() => {});
+  const deletedPeerRef = useRef(new Set<string>());
   const pendingFileAcksRef = useRef(new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: number }>());
   const rejectPendingFileAcks = (reason: string) => {
     for (const pending of pendingFileAcksRef.current.values()) { window.clearTimeout(pending.timer); pending.reject(new Error(reason)); }
@@ -904,7 +904,7 @@ export function usePaksapEngine() {
   const handleIncomingP2PPacket = async (peerUid: string, payload: unknown) => {
     const ownerUid = activeUidRef.current;
     const identity = activeIdentityRef.current;
-    if (!ownerUid || !identity || !peerUid || blockedUidSetRef.current.has(peerUid)) return;
+    if (!ownerUid || !identity || !peerUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) return;
     if (!payload || typeof payload !== 'object') return;
     const packet = payload as Record<string, unknown>;
     const transport = p2pTransportRef.current;
@@ -959,10 +959,12 @@ export function usePaksapEngine() {
         const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
         const row = rows.find((item) => item.payload.envelope.id === messageId && item.payload.envelope.senderUid === ownerUid);
         if (!row) return;
-        const updated = { ...row.payload, envelope: { ...row.payload.envelope, status } };
+        const updated = applyDeliveryReceipt(row.payload, ownerUid, peerUid, status);
+        if (!updated || activeUidRef.current !== ownerUid) return;
         await saveLocalMessage({ ...row, payload: updated });
+        outboxAttemptRef.current.delete(ownerUid + ':' + peerUid + ':' + messageId);
         if (activePeerUidRef.current === peerUid) {
-          setMessages((previous) => previous.map((item) => item.id === messageId ? { ...item, status } : item));
+          setMessages((previous) => previous.map((item) => item.id === messageId ? { ...item, status: updated.envelope.status } : item));
         }
       } catch (error) { console.warn('Could not update local P2P receipt:', error); }
       return;
@@ -989,6 +991,21 @@ export function usePaksapEngine() {
         ? 'read' : 'delivered';
       const storedEnvelope = { ...envelope, status: nextStatus };
       const conversationId = getDeterministicConvId(ownerUid, peerUid);
+      // A retry may arrive after the previous receipt was lost. Re-acknowledge
+      // the original message without replacing its local state.
+      const existing = (await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid))
+        .find(row => row.payload.envelope.id === envelope.id);
+      if (existing) {
+        const prior = existing.payload.envelope;
+        if (prior.senderUid !== peerUid || prior.recipientUid !== ownerUid ||
+            prior.signature !== envelope.signature || prior.ciphertext !== envelope.ciphertext) return;
+        if (envelope.msgType !== 'file' && transport?.isConnected(peerUid)) transport.send(peerUid, {
+          kind: 'paksap:receipt:v1', messageId: envelope.id,
+          status: prior.status === 'read' ? 'read' : 'delivered',
+        } satisfies PaksapP2PPacket);
+        return;
+      }
+      if (activeUidRef.current !== ownerUid) return;
       await saveLocalMessage({
         id: `${ownerUid}:${envelope.id}`, conversationId, createdAt: envelope.createdAtMs, ownerId: ownerUid,
         payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true } satisfies PaksapLocalMessage,
@@ -1001,7 +1018,7 @@ export function usePaksapEngine() {
           expiresAtMs: envelope.expiresAtMs, createdAtMs: envelope.createdAtMs,
         }].sort((a, b) => a.createdAtMs - b.createdAtMs));
       }
-      if (transport?.isConnected(peerUid)) transport.send(peerUid, {
+      if (envelope.msgType !== 'file' && transport?.isConnected(peerUid)) transport.send(peerUid, {
         kind: 'paksap:receipt:v1', messageId: envelope.id, status: nextStatus,
       } satisfies PaksapP2PPacket);
     } catch (error) {
@@ -1094,11 +1111,16 @@ export function usePaksapEngine() {
         }
         if (type === 'rtc:unavailable' || type === 'rtc:error') {
           const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
-          if (targetUid) setP2pConnectionMap((previous) => ({ ...previous, [targetUid]: 'failed' }));
+          if (targetUid) {
+            p2pTransportRef.current?.rejectAttempt(targetUid, typeof msg.sessionId === 'string' ? msg.sessionId : undefined);
+            setP2pConnectionMap((previous) => ({ ...previous, [targetUid]: 'failed' }));
+          }
           return;
         }
 
         if (type === 'auth:ready') {
+          registeredWsRef.current = ws;
+          flushOutboxRef.current();
           const peer = activePeerUidRef.current;
           if (peer && peer !== ECHO_BOT_UID && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'presence:query', targetUid: peer }));
           return;
@@ -1111,6 +1133,8 @@ export function usePaksapEngine() {
           setPcDeviceIdentity(null);
           setProfile(null);
           setPrivateSettings(null);
+          registeredWsRef.current = null;
+          transport.closeAll();
           setContacts([]);
           setBlockedList([]);
           setCallHistory([]);
@@ -1412,6 +1436,7 @@ export function usePaksapEngine() {
       };
 
       ws.onclose = () => {
+        if (registeredWsRef.current === ws) registeredWsRef.current = null;
         rejectPendingFileAcks('The signaling connection closed during file transfer.');
         if (p2pTransportRef.current === transport) { transport.closeAll(); p2pTransportRef.current = null; }
         if (!closedByUnmount) {
@@ -1521,6 +1546,7 @@ export function usePaksapEngine() {
           verifiedSignature: row.payload.verifiedSignature, ratchetCounter: row.payload.envelope.ratchetCounter,
           expiresAtMs: row.payload.envelope.expiresAtMs, createdAtMs: row.payload.envelope.createdAtMs,
           fileTransferComplete: row.payload.fileTransferComplete,
+          ...(row.payload.pendingDelivery ? { status: 'queued' as const } : {}),
         }));
       setMessages((previous) => {
         const known = new Set(restored.map((message) => message.id));
@@ -1631,6 +1657,7 @@ export function usePaksapEngine() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      deletedPeerRef.current.delete(dir.uid);
       setActivePeerUid(dir.uid);
       return { ok: true };
     } catch (err) {
@@ -1742,28 +1769,13 @@ export function usePaksapEngine() {
       return { ok: true };
     }
 
-    if (firebaseUser) {
-      try {
-        await firebaseUser.reload();
-        await firebaseUser.getIdToken(true);
-      } catch (authErr) {
-        return { ok: false, error: authErr instanceof Error ? authErr.message : 'Authentication refresh failed.' };
-      }
-      if (!firebaseUser.emailVerified) {
-        return { ok: false, error: 'Your Google/email account is not verified. Verify your email, then sign in again.' };
-      }
-    } else if (!linkedPcSession) {
-      return { ok: false, error: 'An authenticated device session is required before sending.' };
+    if (firebaseUser && !firebaseUser.emailVerified) {
+      return { ok: false, error: 'Verify your account before sending.' };
     }
-
-    // Direct WebRTC DataChannel delivery. No Firestore message write or WS message relay.
+    if (!firebaseUser && !linkedPcSession) return { ok: false, error: 'An authenticated device session is required.' };
     const peerPub = selectedContact.ecdhKeyPub;
-    if (!peerPub) return { ok: false, error: 'The contact encryption key is missing. Refresh the contact profile and try again.' };
+    if (!peerPub) return { ok: false, error: 'The contact encryption key is missing. Reconnect the contact first.' };
     const peerUid = selectedContact.contactUid;
-    const transport = p2pTransportRef.current;
-    if (!presenceMap[peerUid]?.online || !transport?.isConnected(peerUid)) {
-      return { ok: false, error: 'Recipient is offline or the direct connection is not ready. Message was not queued.' };
-    }
 
     try {
       const env = await encryptMessageForPeer({
@@ -1779,20 +1791,16 @@ export function usePaksapEngine() {
       const localId = `${activeUid}:${envelope.id}`;
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: activeUid,
-        payload: { envelope, plaintext: trimmed, verifiedSignature: true } satisfies PaksapLocalMessage,
+        payload: { envelope, plaintext: trimmed, verifiedSignature: true, pendingDelivery: true } satisfies PaksapLocalMessage,
       });
-      if (!presenceMap[peerUid]?.online || !transport.isConnected(peerUid)) {
-        await deleteLocalMessage(localId);
-        return { ok: false, error: 'Recipient disconnected before delivery. Message was not queued.' };
-      }
-      try { transport.send(peerUid, { kind: 'paksap:message:v1', envelope } satisfies PaksapP2PPacket); }
-      catch (sendError) { await deleteLocalMessage(localId); throw sendError; }
+      if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
-      setMessages((previous) => [...previous, {
+      if (activePeerUidRef.current === peerUid) setMessages((previous) => [...previous, {
         id: envelope.id, senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
-        msgType, status: 'sent' as const, verifiedSignature: true, ratchetCounter: nextCounter,
+        msgType, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
         expiresAtMs, createdAtMs,
       }].sort((a, b) => a.createdAtMs - b.createdAtMs));
+      flushOutboxRef.current();
       return { ok: true };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -1815,7 +1823,7 @@ export function usePaksapEngine() {
     let completedBytes = 0;
     onProgress?.(progressStart);
     for (let index = 0; index < manifest.chunkCount; index++) {
-      if (!transport.isConnected(peerUid)) throw new Error('The direct connection closed. The encrypted transfer is saved locally; reconnect and resume it.');
+      if (activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid) || !transport.isConnected(peerUid)) throw new Error('The direct connection closed. The encrypted transfer is saved locally; reconnect and resume it.');
       const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
       const data = encodeEncryptedChunk(encrypted);
       const packet: PaksapP2PPacket = {
@@ -1856,8 +1864,8 @@ export function usePaksapEngine() {
   const markFileTransferComplete = async (conversationId: string, ownerUid: string, messageId: string) => {
     const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
     const row = rows.find(item => item.payload.envelope.id === messageId);
-    if (row) await saveLocalMessage({ ...row, payload: { ...row.payload, fileTransferComplete: true } });
-    setMessages(previous => previous.map(message => message.id === messageId ? { ...message, fileTransferComplete: true } : message));
+    if (row) await saveLocalMessage({ ...row, payload: completeQueuedFile(row.payload) });
+    if (activeUidRef.current === ownerUid) setMessages(previous => previous.map(message => message.id === messageId ? { ...message, fileTransferComplete: true, status: 'delivered' } : message));
   };
 
   const sendFile = async (
@@ -1874,13 +1882,7 @@ export function usePaksapEngine() {
 
     const peerUid = selectedContact.contactUid;
     const conversationId = getDeterministicConvId(firebaseUser.uid, peerUid);
-    const transport = p2pTransportRef.current;
-    if (!presenceMap[peerUid]?.online || !transport?.isConnected(peerUid)) {
-      return { ok: false, error: 'Recipient is offline or the direct connection is not ready. File was not queued.' };
-    }
-
     try {
-      await firebaseUser.getIdToken(true);
       const manifest = await createEncryptedFileManifest({ file, conversationId, senderUid: firebaseUser.uid, recipientUid: peerUid });
       const nextCounter = ratchetCounter + 1;
       const descriptor = `PAKSAP_FILE_V1:${JSON.stringify(manifest)}`;
@@ -1906,28 +1908,96 @@ export function usePaksapEngine() {
         });
         onProgress?.(Math.round(((index + 1) / manifest.chunkCount) * 20));
       }
-      if (!transport.isConnected(peerUid)) throw new Error('The direct connection closed while preparing the encrypted file. Reconnect and send the file again.');
       const localId = `${firebaseUser.uid}:${envelope.id}`;
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: firebaseUser.uid,
-        payload: { envelope, plaintext: descriptor, verifiedSignature: true, fileTransferComplete: false } satisfies PaksapLocalMessage,
+        payload: { envelope, plaintext: descriptor, verifiedSignature: true, fileTransferComplete: false, pendingDelivery: true } satisfies PaksapLocalMessage,
       });
-      transport.send(peerUid, { kind: 'paksap:message:v1', envelope } satisfies PaksapP2PPacket);
+      if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
-      setMessages(previous => [...previous, {
+      if (activePeerUidRef.current === peerUid) setMessages(previous => [...previous, {
         id: envelope.id, senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor,
-        msgType: 'file' as const, status: 'sent' as const, verifiedSignature: true, ratchetCounter: nextCounter,
+        msgType: 'file' as const, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
         expiresAtMs, createdAtMs, fileTransferComplete: false,
       }].sort((a, b) => a.createdAtMs - b.createdAtMs));
 
-      await transmitStoredFileChunks(manifest, conversationId, firebaseUser.uid, peerUid, peerUid, transport, onProgress, 20, 80);
-      await markFileTransferComplete(conversationId, firebaseUser.uid, envelope.id);
+      onProgress?.(100);
+      flushOutboxRef.current();
       return { ok: true };
     } catch (error) {
       console.error('Paksap direct P2P file transfer failed:', error);
       return { ok: false, error: error instanceof Error ? error.message : 'The file could not be sent directly.' };
     }
   };
+
+  // Poll encrypted history for pending messages, even if the conversation is
+  // not selected. A successful browser send alone never retires the queue.
+  useEffect(() => {
+    if (!activeUid || !activeIdentity || !authReady) return;
+    const owner = activeUid;
+    let stopped = false;
+    const tick = () => {
+      const transport = p2pTransportRef.current;
+      const socket = wsRef.current;
+      if (stopped || !transport || !socket || registeredWsRef.current !== socket ||
+          socket.readyState !== WebSocket.OPEN || activeUidRef.current !== owner) return;
+      for (const [key, timestamp] of outboxAttemptRef.current) if (Date.now() - timestamp > 60000) outboxAttemptRef.current.delete(key);
+      for (const contact of contactsRef.current) {
+        const peer = contact.contactUid;
+        const key = owner + ':' + peer;
+        if (!peer || peer === ECHO_BOT_UID || blockedUidSetRef.current.has(peer) ||
+            deletedPeerRef.current.has(peer) || outboxBusyRef.current.has(key)) continue;
+        outboxBusyRef.current.add(key);
+        void (async () => {
+          const conversationId = getDeterministicConvId(owner, peer);
+          const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, owner);
+          const pending = rows.filter(row => isPendingDelivery(row, owner, peer));
+          const valid = () => !stopped && activeUidRef.current === owner && p2pTransportRef.current === transport &&
+            !blockedUidSetRef.current.has(peer) && !deletedPeerRef.current.has(peer) &&
+            contactsRef.current.some(c => c.contactUid === peer);
+          if (!valid() || !pending.length) return;
+          if (!transport.isConnected(peer)) {
+            // Presence may be hidden by privacy settings. Try authenticated
+            // signaling, without exposing presence or storing content remotely.
+            if (Date.now() - (outboxAttemptRef.current.get(key) || 0) > 12000) {
+              outboxAttemptRef.current.set(key, Date.now());
+              await transport.connect(peer).catch(() => {});
+            }
+            return;
+          }
+          for (const row of pending) {
+            if (!valid() || !transport.isConnected(peer)) break;
+            const current = (await readLocalMessages<PaksapLocalMessage>(conversationId, owner)).find(r => r.id === row.id);
+            if (!current || !isPendingDelivery(current, owner, peer) || !valid()) continue;
+            const { envelope, plaintext } = current.payload;
+            const messageKey = key + ':' + envelope.id;
+            if (Date.now() - (outboxAttemptRef.current.get(messageKey) || 0) < 12000) continue;
+            outboxAttemptRef.current.set(messageKey, Date.now());
+            await transport.sendWithBackpressure(peer, { kind: 'paksap:message:v1', envelope });
+            if (valid() && activePeerUidRef.current === peer) setMessages(previous => previous.map(message =>
+              message.id === envelope.id && message.status === 'queued' ? { ...message, status: 'sent' } : message));
+            if (envelope.msgType === 'file') {
+              const manifest = JSON.parse(plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
+              if (!isValidFileManifest(manifest) || manifest.storagePath !== `conversations/${conversationId}/files/${owner}/${peer}/${manifest.fileId}`) continue;
+              await transmitStoredFileChunks(manifest, conversationId, owner, peer, peer, transport);
+              if (valid()) { await markFileTransferComplete(conversationId, owner, envelope.id); outboxAttemptRef.current.delete(messageKey); }
+            }
+          }
+        })().catch(error => console.warn('Encrypted outgoing delivery will retry:', error instanceof Error ? error.message : error))
+          .finally(() => outboxBusyRef.current.delete(key));
+      }
+    };
+    flushOutboxRef.current = tick;
+    const timer = window.setInterval(tick, 5000);
+    window.addEventListener('online', tick);
+    tick();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener('online', tick);
+      flushOutboxRef.current = () => {};
+    };
+  }, [activeUid, activeIdentity, authReady]);
 
   const resumeFileTransfer = async (
     descriptor: string,
@@ -1947,6 +2017,7 @@ export function usePaksapEngine() {
       const row = rows.find(item => item.payload.envelope.msgType === 'file' && item.payload.envelope.senderUid === activeUid &&
         item.payload.envelope.recipientUid === peerUid && item.payload.plaintext === descriptor);
       if (!row) throw new Error('The original encrypted file transfer is not available on this device.');
+      if (row.payload.pendingDelivery) { flushOutboxRef.current(); return { ok: true }; }
       if (row.payload.envelope.expiresAtMs > 0 && row.payload.envelope.expiresAtMs <= Date.now()) throw new Error('This file transfer has expired and cannot be resumed.');
       transport.send(peerUid, { kind: 'paksap:message:v1', envelope: row.payload.envelope } satisfies PaksapP2PPacket);
       await transmitStoredFileChunks(manifest, conversationId, activeUid, peerUid, peerUid, transport, onProgress);
@@ -1994,6 +2065,7 @@ export function usePaksapEngine() {
   };
 
   const sendTyping = (isTyping: boolean) => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN || registeredWsRef.current !== wsRef.current) return;
     if (!selectedContact || selectedContact.contactUid === ECHO_BOT_UID) return;
     if (blockedUidSet.has(selectedContact.contactUid)) return;
     wsRef.current?.send(
@@ -2598,6 +2670,23 @@ export function usePaksapEngine() {
     }
   };
 
+  const deleteContact = async (contact: ContactEntry): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser || contact.contactUid === ECHO_BOT_UID || contact.ownerId !== firebaseUser.uid) {
+      return { ok: false, error: 'Sign in on your primary device to remove this contact.' };
+    }
+    try {
+      deletedPeerRef.current.add(contact.contactUid);
+      p2pTransportRef.current?.closePeer(contact.contactUid);
+      await deleteDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id));
+      setContacts(previous => previous.filter(c => c.contactUid !== contact.contactUid));
+      if (activePeerUidRef.current === contact.contactUid) setActivePeerUid(ECHO_BOT_UID);
+      return { ok: true };
+    } catch (error) {
+      deletedPeerRef.current.delete(contact.contactUid);
+      return { ok: false, error: error instanceof Error ? error.message : 'Contact could not be removed.' };
+    }
+  };
+
   const toggleContactVerified = async (contact: ContactEntry) => {
     if (!firebaseUser || contact.contactUid === ECHO_BOT_UID) return;
     try {
@@ -2667,6 +2756,7 @@ export function usePaksapEngine() {
         localStorage.removeItem(`paksap_echo_msgs_${activeUid}`);
       }
     } else {
+      p2pTransportRef.current?.closePeer(activePeerUid);
       setMessages([]);
       const conversationId = getDeterministicConvId(activeUid, activePeerUid);
       void Promise.all([clearLocalHistory(conversationId, activeUid), clearLocalFiles(conversationId)]).catch((error) => console.error('Could not clear local chat and file history:', error));
@@ -3013,6 +3103,7 @@ export function usePaksapEngine() {
     updatePrivacy,
     updatePrivateSettings,
     rotateMyIdentityKeys,
+    deleteContact,
     toggleContactVerified,
     toggleContactMuted,
     updateConversationDisappearing,
