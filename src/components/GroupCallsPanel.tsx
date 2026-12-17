@@ -1,12 +1,13 @@
 import {useEffect,useRef,useState} from 'react';
 import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X} from 'lucide-react';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
-import {readLocalMessages,saveLocalMessage,deleteLocalMessage} from '../services/localEncryptedHistory';
-type Group={id:string;name:string};
+import {deleteLocalMessage} from '../services/localEncryptedHistory';
+import {isManagedGroup,newGroupRoomId,groupRoom,saveSavedGroup,loadSavedGroups,MAX_GROUP_MEMBERS,type SavedGroup as Group,type ManagedGroup,type GroupMember,type GroupUpdate} from '../services/managedGroups';
 type ConnectedPeer={uid:string;name:string;stream:MediaStream|null;status:string};
 type PeerConnection={pc:RTCPeerConnection;video:RTCRtpSender|null;remote:MediaStream;queued:RTCIceCandidateInit[]};
 interface Props{
-  owner:string;initialInvite?:string;onClose:()=>void;
+  owner:string;ownerName:string;contacts:GroupMember[];initialInvite?:string;onClose:()=>void;
+  signTicket:(roomId:string,memberUid:string)=>Promise<string>;queueUpdate:(memberUid:string,update:GroupUpdate)=>Promise<{ok:boolean;error?:string}>;
   send:(message:Record<string,unknown>)=>boolean;
   subscribe:(callback:(message:Record<string,unknown>)=>void)=>()=>void;
   iceServers:()=>RTCIceServer[];
@@ -20,7 +21,7 @@ function MediaTile({stream,name,status,local=false}:{stream:MediaStream|null;nam
     <div className="absolute bottom-0 inset-x-0 bg-black/60 py-2 px-3 flex items-center justify-between gap-1 text-xs"><span className="truncate">{name}</span><span className="shrink-0 text-[#C2D6D2]">{status}</span></div>
   </div>;
 }
-export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceServers}:Props){
+export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,send,subscribe,iceServers,signTicket,queueUpdate}:Props){
   const [groups,setGroups]=useState<Group[]>([]);
   const [name,setName]=useState('');
   const [invite,setInvite]=useState(initialInvite||'');
@@ -33,6 +34,13 @@ export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceS
   const [camera,setCamera]=useState(false);
   const [copied,setCopied]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [settingsId,setSettingsId]=useState('');
+  const [editName,setEditName]=useState('');
+  const [editDescription,setEditDescription]=useState('');
+  const [addUid,setAddUid]=useState('');
+  const [syncNotice,setSyncNotice]=useState('');
+  const activeSettings=groups.find(g=>g.id===settingsId);
+
   const localRef=useRef<MediaStream|null>(null),roomRef=useRef<Group|null>(null);
   const pcs=useRef(new Map<string,PeerConnection>());
   const pending=useRef(new Map<string,RTCIceCandidateInit[]>());
@@ -40,17 +48,52 @@ export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceS
   const groupConversation='local-groups:'+owner;
   useEffect(()=>{
     let live=true;
-    void readLocalMessages<Group>(groupConversation,owner).then(rows=>{if(live)setGroups(rows.map(r=>r.payload).filter(g=>parseGroupInvite(g.id)&&typeof g.name==='string'));}).catch(()=>{if(live)setError('Saved groups could not be loaded.');});
-    return()=>{live=false;};
+    const refresh=()=>void loadSavedGroups(owner).then(rows=>{if(live)setGroups(rows);}).catch(()=>{if(live)setError('Saved groups could not be loaded.');});
+    refresh();window.addEventListener('paksap:groups-updated',refresh);
+    return()=>{live=false;window.removeEventListener('paksap:groups-updated',refresh);};
   },[groupConversation,owner]);
   const remember=async(group:Group)=>{
-    await saveLocalMessage({id:groupConversation+':'+group.id,conversationId:groupConversation,ownerId:owner,createdAt:Date.now(),payload:group});
+    await saveSavedGroup(owner,group);
     if(!dead.current)setGroups(prev=>[group,...prev.filter(g=>g.id!==group.id)]);
+  };
+  const openSettings=(g:Group)=>{setSettingsId(g.id);setEditName(g.name);setEditDescription(g.description||'');setAddUid('');setSyncNotice('');};
+  const publish=async(group:ManagedGroup,removed:string[]=[]):Promise<boolean>=>{
+    setBusy(true);setError('');setSyncNotice('');
+    try{
+      const pendingRemovals=new Map((group.removedNotices||[]).map(n=>[n.uid,n.revision]));
+      if(!group.removed)for(const member of group.members)pendingRemovals.delete(member.uid);
+      for(const uid of removed)pendingRemovals.set(uid,group.revision);
+      const next={...group,ticket:group.removed?'':await signTicket(group.roomId,owner),removedNotices:[...pendingRemovals].map(([uid,revision])=>({uid,revision}))};
+      await remember(next);
+      const updates:{uid:string;update:GroupUpdate}[]=next.removed?[]:next.members.filter(m=>m.uid!==owner).map(m=>({uid:m.uid,update:{kind:'snapshot',group:next}}));
+      for(const [uid,revision] of pendingRemovals)updates.push({uid,update:{kind:'removed',id:next.id,adminUid:owner,revision}});
+      let queued=0;const failed:string[]=[];
+      for(const {uid,update} of updates){try{const result=await queueUpdate(uid,update);if(result.ok){queued++;if(update.kind==='removed')pendingRemovals.delete(uid);}else failed.push(uid);}catch{failed.push(uid);}}
+      await remember({...next,removedNotices:[...pendingRemovals].map(([uid,revision])=>({uid,revision}))});
+      setSyncNotice(failed.length?queued+' updates queued. '+failed.length+' could not be queued; reconnect those contacts and sync again.':updates.length?queued+' updates securely queued for delivery.':'Group saved on this device.');
+      return true;
+    }catch(e){setError(e instanceof Error?e.message:'Group could not be saved.');return false;}
+    finally{setBusy(false);}
+  };
+  const updateGroup=async(g:ManagedGroup,patch:Partial<ManagedGroup>,removed:string[]=[])=>
+    publish({...g,...patch,revision:g.revision+1,...(removed.length?{roomId:newGroupRoomId(owner)}:{})},removed);
+  const leaveGroup=async(g:ManagedGroup)=>{
+    if(!confirm('Leave this group on this device?'))return;
+    setBusy(true);try{
+      await remember({...g,left:true});
+      const result=await queueUpdate(g.adminUid,{kind:'leave',id:g.id,adminUid:g.adminUid,memberUid:owner});
+      setSyncNotice(result.ok?'Left group. Your request is queued for the admin.':'Left locally. The admin could not be notified; contact them to remove you.');
+      setSettingsId('');
+    }catch{setError('Could not leave the group.');}finally{setBusy(false);}
+  };
+  const deleteManaged=async(g:ManagedGroup)=>{
+    if(!confirm('Delete this group and queue removal notices for all members?'))return;
+    if(await publish({...g,revision:g.revision+1,removed:true,ticket:''},g.members.filter(m=>m.uid!==owner).map(m=>m.uid)))setSettingsId('');
   };
   const reset=(notify=true)=>{
     generation.current++;
     if(timeout.current!==undefined)window.clearTimeout(timeout.current);
-    if(notify&&roomRef.current)send({type:'group:leave',roomId:roomRef.current.id});
+    if(notify&&roomRef.current)send({type:'group:leave',roomId:groupRoom(roomRef.current)});
     roomRef.current=null;
     for(const {pc} of pcs.current.values()){pc.ontrack=null;pc.onconnectionstatechange=null;pc.close();}
     pcs.current.clear();pending.current.clear();
@@ -62,7 +105,7 @@ export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceS
     return()=>{dead.current=true;reset();};
   },[]);
   const updatePeer=(uid:string,patch:Partial<ConnectedPeer>)=>setPeers(prev=>prev.map(p=>p.uid===uid?{...p,...patch}:p));
-  const signal=(uid:string,packet:GroupSignal)=>{const group=roomRef.current;if(group&&!send({type:'group:signal',roomId:group.id,targetUid:uid,signal:packet}))throw new Error('Connection to Paksap was lost.');};
+  const signal=(uid:string,packet:GroupSignal)=>{const group=roomRef.current;if(group&&!send({type:'group:signal',roomId:groupRoom(group),targetUid:uid,signal:packet}))throw new Error('Connection to Paksap was lost.');};
   const addPeer=async(peer:GroupPeer,offer:boolean)=>{
     if(!roomRef.current||!localRef.current||peer.uid===owner)return;
     if(pcs.current.has(peer.uid))return;
@@ -98,7 +141,7 @@ export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceS
         if(dead.current)return;
         if(message.type==='group:disconnected'){if(roomRef.current){reset(false);setError('Connection lost. Rejoin the group to continue.');}return;}
         if(message.type==='group:error'){if(roomRef.current){reset();setError(String(message.reason||'Group call could not connect.'));}return;}
-        if(message.roomId!==roomRef.current?.id)return;
+        if(!roomRef.current||message.roomId!==groupRoom(roomRef.current))return;
         if(message.type==='group:joined'){
           if(timeout.current!==undefined)window.clearTimeout(timeout.current);
           setStatus('joined');
@@ -142,20 +185,25 @@ export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceS
       const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
       if(dead.current||generation.current!==current){stream.getTracks().forEach(t=>t.stop());return;}
       localRef.current=stream;setLocal(stream);roomRef.current=group;setRoom(group);setStatus('joining');
-      if(!send({type:'group:join',roomId:group.id}))throw new Error('Paksap is still connecting. Try again in a moment.');
+      if(!send({type:'group:join',roomId:groupRoom(group),...(isManagedGroup(group)?{ticket:group.ticket}:{})}))throw new Error('Paksap is still connecting. Try again in a moment.');
       timeout.current=window.setTimeout(()=>{if(roomRef.current?.id===group.id){reset();setError('Group join timed out. Rejoin to try again.');}},12000);
-      void remember(group).catch(()=>setError('Group joined, but it could not be saved on this device.'));
+      if(!isManagedGroup(group))void remember(group).catch(()=>setError('Group joined, but it could not be saved on this device.'));
     }catch(e){if(generation.current===current){reset();setError(e instanceof Error?e.message:'Allow microphone access to join the group.');}}
     finally{if(generation.current===current)setBusy(false);}
   };
-  const create=()=>{if(!name.trim())return;void join({id:'grp_'+crypto.randomUUID().replaceAll('-',''),name:name.trim().slice(0,64)});};
-  const joinInvite=()=>{const id=parseGroupInvite(invite);if(!id){setError('Enter a valid PAKSAP group invite link or code.');return;}void join(groups.find(g=>g.id===id)||{id,name:'Joined group'});};
+  const create=async()=>{
+    if(!name.trim()||busy)return;
+    const group:ManagedGroup={id:'grp_'+crypto.randomUUID().replaceAll('-',''),name:name.trim().slice(0,64),description:'',adminUid:owner,members:[{uid:owner,name:ownerName.slice(0,64)}],revision:1,roomId:newGroupRoomId(owner),ticket:''};
+    if(await publish(group)){setName('');openSettings(group);}
+  };
+  const joinInvite=()=>{const id=parseGroupInvite(invite);if(!id){setError('Enter a valid PAKSAP group invite link or code.');return;}const saved=groups.find(g=>g.id===id);if(saved?.removed||saved?.left){setError('You no longer belong to this group. Ask the admin for an invitation.');return;}void join(saved||{id,name:'Joined call link'});};
   const copy=async(group:Group)=>{
     try{const url=new URL(window.location.href);url.hash='group='+group.id;await navigator.clipboard.writeText(url.toString());setCopied(true);}
     catch{setError('Clipboard unavailable. Share this group code: '+group.id);}
   };
   const rename=async(group:Group)=>{
-    const value=window.prompt('Rename this saved group on your device',group.name)?.trim();
+    if(isManagedGroup(group)){openSettings(group);return;}
+    const value=window.prompt('Rename this saved call link on your device',group.name)?.trim();
     if(!value)return;
     try{const updated={...group,name:value.slice(0,64)};await remember(updated);if(roomRef.current?.id===group.id){roomRef.current=updated;setRoom(updated);}}
     catch{setError('Could not rename group.');}
@@ -184,18 +232,27 @@ export function GroupCallsPanel({owner,initialInvite,onClose,send,subscribe,iceS
   return <div role="dialog" aria-modal="true" aria-label="Group calls" className="fixed inset-0 z-[80] bg-black/70 flex items-stretch sm:items-center justify-center sm:p-5">
     <div className="bg-[#101F25] border border-[#36515A] w-full max-w-3xl sm:rounded-2xl flex flex-col min-h-0 max-h-full text-[#E9EDEF] shadow-2xl">
       <header className="px-4 py-4 border-b border-[#36515A] flex items-center gap-3">
-        <Users className="text-[#38D8A5] shrink-0"/><div className="flex-1 min-w-0"><h2 className="font-semibold truncate">{room?.name||'Group calls'}</h2><p className="text-xs text-[#AEBAC1]">{status==='joined'?`${peers.length+1} / ${GROUP_CALL_MAX_PARTICIPANTS} participants`: 'Reusable invite links · voice and video'}</p></div>
+        <Users className="text-[#38D8A5] shrink-0"/><div className="flex-1 min-w-0"><h2 className="font-semibold truncate">{room?.name||'Group calls'}</h2><p className="text-xs text-[#AEBAC1]">{status==='joined'?`${peers.length+1} / ${GROUP_CALL_MAX_PARTICIPANTS} participants`: 'Local groups · voice and video'}</p></div>
         <button type="button" aria-label="Close group calls" onClick={onClose} className="p-2 rounded-lg hover:bg-[#253C43]"><X/></button>
       </header>
       <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
         {error&&<p role="alert" className="rounded-lg border border-red-400/40 bg-[#3A2024] px-3 py-2 text-sm text-red-200">{error}</p>}
-        {room?<><div className="flex items-center gap-2 flex-wrap"><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void copy(room)}><Copy size={16}/>{copied?'Invite copied':'Copy invite link'}</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void share(room)}><Share2 size={16}/> Share</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void rename(room)}><Pencil size={16}/> Rename</button><code className="text-[11px] break-all text-[#AEBAC1]">{room.id}</code></div>
+        {room?<><div className="flex items-center gap-2 flex-wrap">{isManagedGroup(room)?<span className="text-sm text-[#AEBAC1]">{room.members.length} group members · {room.adminUid===owner?'You are the admin':'Member'}</span>:<><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void copy(room)}><Copy size={16}/>{copied?'Invite copied':'Copy invite link'}</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void share(room)}><Share2 size={16}/> Share</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void rename(room)}><Pencil size={16}/> Rename</button></>}</div>
         {status==='joining'?<p className="text-sm text-[#AEBAC1]">Joining group…</p>:<div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 gap-3"><MediaTile stream={local} name="You" status={mic?'Mic on':'Muted'} local/>{peers.map(p=><MediaTile key={p.uid} stream={p.stream} name={p.name} status={p.status}/>)}</div>}
-        {status==='joined'&&!peers.length&&<p className="text-sm text-[#AEBAC1]">Share the invite link. Friends can join when their app is open and they are signed in.</p>}</>:<>
-          <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="new-group-name">Create a group</label><input id="new-group-name" value={name} maxLength={64} onChange={e=>setName(e.target.value)} placeholder="Group name" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!name.trim()||busy} onClick={create} className="w-full flex items-center justify-center gap-2 bg-[#38D8A5] text-[#0A1B19] rounded-lg py-3 font-semibold disabled:opacity-40"><Plus size={19}/> Create and call</button></div>
+        {status==='joined'&&!peers.length&&<p className="text-sm text-[#AEBAC1]">Other members can join when their app is open and they are signed in.</p>}</>:<>
+          {syncNotice&&<p role="status" className="rounded-lg bg-[#253C43] p-3 text-sm break-words">{syncNotice}</p>}
+          {activeSettings&&isManagedGroup(activeSettings)&&!activeSettings.removed&&!activeSettings.left&&<section aria-label="Group settings" className="rounded-xl bg-[#1D3038] border border-[#38525B] p-3 sm:p-4 space-y-3 min-w-0">
+            <div className="flex items-center justify-between gap-2"><h3 className="font-semibold truncate">Group settings</h3><button type="button" aria-label="Close group settings" onClick={()=>setSettingsId('')} className="p-2"><X size={19}/></button></div>
+            <p className="text-xs text-[#AEBAC1]">Created by {activeSettings.members.find(m=>m.uid===activeSettings.adminUid)?.name||'Admin'} · {activeSettings.members.length} members</p>
+            {activeSettings.adminUid===owner?<><label className="block text-xs">Group name<input aria-label="Group name" maxLength={64} value={editName} onChange={e=>setEditName(e.target.value)} className="w-full mt-1 bg-[#101F25] border border-[#38525B] p-2.5 rounded-lg text-base"/></label><label className="block text-xs">Description<textarea aria-label="Group description" value={editDescription} maxLength={256} rows={2} onChange={e=>setEditDescription(e.target.value)} className="w-full mt-1 bg-[#101F25] border border-[#38525B] p-2.5 rounded-lg text-base resize-y"/></label><button disabled={busy||!editName.trim()} onClick={()=>void updateGroup(activeSettings,{name:editName.trim(),description:editDescription.trim()})} className="px-3 py-2 rounded-lg bg-[#38D8A5] text-[#0A1B19] font-semibold text-sm">Save group settings</button></>:<><p className="font-semibold break-words">{activeSettings.name}</p>{activeSettings.description&&<p className="text-sm break-words">{activeSettings.description}</p>}</>}
+            <h4 className="font-medium text-sm">Members</h4><ul className="space-y-1">{activeSettings.members.map(m=><li key={m.uid} className="flex flex-wrap gap-2 items-center border-b border-[#38525B] py-2"><span className="flex-1 min-w-0 text-sm break-words">{m.name}{m.uid===owner?' (you)':''}</span>{m.uid===activeSettings.adminUid?<span className="text-xs text-[#9AF0CF]">Admin</span>:activeSettings.adminUid===owner?<button disabled={busy} type="button" className="text-xs text-red-200 px-2 py-2" onClick={()=>void updateGroup(activeSettings,{members:activeSettings.members.filter(x=>x.uid!==m.uid),leaveRequests:activeSettings.leaveRequests?.filter(x=>x!==m.uid)},[m.uid])}>{activeSettings.leaveRequests?.includes(m.uid)?'Approve leave':'Remove'}</button>:<span className="text-xs text-[#AEBAC1]">Member</span>}</li>)}</ul>
+            {activeSettings.adminUid===owner?<><div className="flex flex-wrap items-center gap-2"><select aria-label="Contact to add" value={addUid} onChange={e=>setAddUid(e.target.value)} className="min-w-0 flex-1 bg-[#101F25] p-2.5 rounded-lg border border-[#38525B] text-base"><option value="">Choose a contact</option>{contacts.filter(c=>!activeSettings.members.some(m=>m.uid===c.uid)).map(c=><option key={c.uid} value={c.uid}>{c.name}</option>)}</select><button disabled={busy||!addUid||activeSettings.members.length>=MAX_GROUP_MEMBERS} onClick={()=>{const member=contacts.find(c=>c.uid===addUid);if(member){void updateGroup(activeSettings,{members:[...activeSettings.members,member]});setAddUid('');}}} className="px-3 py-2.5 bg-[#253C43] text-sm rounded-lg">Add member</button></div><div className="flex flex-wrap gap-2"><button disabled={busy} onClick={()=>void publish(activeSettings)} className="px-3 py-2 rounded-lg bg-[#253C43] text-sm">Sync members</button><button disabled={busy} onClick={()=>void deleteManaged(activeSettings)} className="px-3 py-2 rounded-lg text-red-200 text-sm">Delete group</button></div></>:<button disabled={busy} onClick={()=>void leaveGroup(activeSettings)} className="px-3 py-2 rounded-lg bg-[#253C43] text-red-200 text-sm">Leave group</button>}
+          </section>}
+          <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="new-group-name">Create a group</label><input id="new-group-name" value={name} maxLength={64} onChange={e=>setName(e.target.value)} placeholder="Group name" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!name.trim()||busy} onClick={()=>void create()} className="w-full flex items-center justify-center gap-2 bg-[#38D8A5] text-[#0A1B19] rounded-lg py-3 font-semibold disabled:opacity-40"><Plus size={19}/> Create group</button></div>
           <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="group-invite">Join a group call</label><input id="group-invite" value={invite} onChange={e=>setInvite(e.target.value)} placeholder="Paste invite link or group code" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!invite.trim()||busy} onClick={joinInvite} className="w-full bg-[#253C43] border border-[#38525B] rounded-lg py-3 font-semibold disabled:opacity-40">Join call</button></div>
-          {groups.length>0&&<section><h3 className="text-sm font-medium mb-2">Saved groups</h3>{groups.map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 border-b border-[#38525B] py-2"><span className="flex-1 min-w-0 truncate text-sm">{g.name}</span><button aria-label={'Copy invite for '+g.name} onClick={()=>void copy(g)} className="p-2"><Copy size={18}/></button><button aria-label={'Rename '+g.name} onClick={()=>void rename(g)} className="p-2"><Pencil size={16}/></button><button disabled={busy} onClick={()=>void join(g)} className="rounded-lg bg-[#253C43] px-3 py-2 text-sm">Call</button><button aria-label={'Remove '+g.name} className="p-2" onClick={()=>void deleteLocalMessage(groupConversation+':'+g.id).then(()=>setGroups(prev=>prev.filter(x=>x.id!==g.id))).catch(()=>setError('Could not remove group.'))}><X size={17}/></button></div>)}</section>}
-          <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. You can reuse the same group invite for future calls. Share invitations only with people you trust.</p>
+          {groups.some(g=>!g.removed&&!g.left)&&<section><h3 className="text-sm font-medium mb-2">Saved groups</h3>{groups.filter(g=>!g.removed&&!g.left).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 border-b border-[#38525B] py-2"><div className="flex-1 min-w-0"><p className="truncate text-sm">{g.name}</p><p className="text-xs text-[#AEBAC1]">{isManagedGroup(g)?(g.adminUid===owner?'Admin':'Member')+' · '+g.members.length+' members':'Call link'}</p></div>{isManagedGroup(g)?<button aria-label={'Settings for '+g.name} onClick={()=>openSettings(g)} className="px-2 py-2 text-sm">Settings</button>:<><button aria-label={'Copy invite for '+g.name} onClick={()=>void copy(g)} className="p-2"><Copy size={18}/></button><button aria-label={'Rename '+g.name} onClick={()=>void rename(g)} className="p-2"><Pencil size={16}/></button><button aria-label={'Remove '+g.name} className="p-2" onClick={()=>void deleteLocalMessage(groupConversation+':'+g.id).then(()=>setGroups(prev=>prev.filter(x=>x.id!==g.id))).catch(()=>setError('Could not remove call link.'))}><X size={17}/></button></>}<button disabled={busy} onClick={()=>void join(g)} className="rounded-lg bg-[#253C43] px-3 py-2 text-sm">Call</button></div>)}</section>}
+          {groups.filter(g=>isManagedGroup(g)&&g.adminUid===owner&&g.removed&&g.removedNotices?.length).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-[#253C43] p-3"><p className="flex-1 min-w-0 text-sm break-words">{g.name}: {g.removedNotices?.length} pending removal notices</p><button disabled={busy} onClick={()=>{if(isManagedGroup(g))void publish(g);}} className="p-2 text-sm">Retry notices</button></div>)}
+          <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. Managed group data and pending updates are encrypted on member devices. Delivery requires both devices to be connected. Large live calls need conferencing infrastructure.</p>
         </>}
       </div>
       {room&&<footer className="flex items-center justify-center gap-3 border-t border-[#36515A] p-4"><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer>}

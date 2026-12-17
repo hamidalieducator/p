@@ -85,6 +85,7 @@ const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg'
 
 import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
   updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
+import {GROUP_UPDATE_PREFIX,groupTicketPayload,receiveGroupUpdate,type ManagedGroup,type GroupUpdate} from '../services/managedGroups';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
 type PaksapP2PPacket =
@@ -103,7 +104,7 @@ function isP2PEnvelope(value: unknown): value is EncryptedMessageEnvelope {
     typeof v.iv === 'string' && typeof v.ephemeralPub === 'string' &&
     typeof v.signature === 'string' && Number.isSafeInteger(v.ratchetCounter) &&
     Number.isFinite(v.createdAtMs) && Number.isFinite(v.expiresAtMs) &&
-    ['text', 'voice_note', 'file', 'call_event', 'key_notice'].includes(String(v.msgType)) &&
+    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update'].includes(String(v.msgType)) &&
     ['sent', 'delivered', 'read'].includes(String(v.status));
 }
 
@@ -1040,6 +1041,13 @@ export function usePaksapEngine() {
         await updateOwnedWorkspace(workspaceUser,w=>w.contacts.some(c=>c.contactUid===peerUid)||(w.removedContacts||[]).includes(peerUid)||w.settings.blockUnknownMessages?w:{...w,contacts:[...w.contacts,contact]});
       }
       if(deletedPeerRef.current.has(peerUid)||blockedUidSetRef.current.has(peerUid)||(unknown&&ownedWorkspaceRef.current?.settings.blockUnknownMessages))return;
+      if(envelope.msgType==='group_update'){
+        if(await receiveGroupUpdate(ownerUid,peerUid,decrypted.plaintext)){
+          receipt(envelope.id,'delivered');
+          if(document.visibilityState!=='visible')void notifyDevice('message');
+        }
+        return;
+      }
       const isActiveConversation = activePeerUidRef.current === peerUid;
       const isViewed=isActiveConversation&&viewedPeerRef.current===peerUid&&document.visibilityState==='visible';
       const nextStatus: EncryptedMessageEnvelope['status'] = isViewed && profileRef.current?.readReceipts
@@ -1676,7 +1684,7 @@ export function usePaksapEngine() {
       }
       const restored: DecryptedMessage[] = rows
         .filter((row) => row.payload && typeof row.payload.plaintext === 'string' && ((row.payload.voiceRecallState==='withdrawn'&&isP2PEnvelope({...row.payload.envelope,ciphertext:'withdrawn'}))||isP2PEnvelope(row.payload.envelope)))
-        .filter((row) => !row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > now)
+        .filter((row) => row.payload.envelope.msgType!=='group_update'&&(!row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > now))
         .map((row) => ({
           id: row.payload.envelope.id, senderUid: row.payload.envelope.senderUid,
           recipientUid: row.payload.envelope.recipientUid, plaintext: row.payload.plaintext,
@@ -1866,18 +1874,20 @@ export function usePaksapEngine() {
 
   const sendMessage = async (
     plaintext: string,
-    msgType: 'text' | 'voice_note' = 'text'
+    msgType: 'text' | 'voice_note' | 'group_update' = 'text', targetUid?:string
   ): Promise<{ ok: boolean; error?: string }> => {
     const trimmed = plaintext.trim();
-    if (!trimmed || !activeUid || !activeIdentity || !selectedContact) {
+    const contact=targetUid?contactsRef.current.find(c=>c.contactUid===targetUid):selectedContact;
+    if (!trimmed || !activeUid || !activeIdentity || !contact) {
       return { ok: false, error: 'Select a contact and try again.' };
     }
-    if (blockedUidSet.has(selectedContact.contactUid)) {
+    if (blockedUidSet.has(contact.contactUid)) {
       return { ok: false, error: 'This contact is blocked.' };
     }
     if (msgType === 'text' && trimmed.length > 2000) {
       return { ok: false, error: 'Messages cannot exceed 2,000 characters.' };
     }
+    if(msgType==='group_update'&&(trimmed.length>60000||!trimmed.startsWith(GROUP_UPDATE_PREFIX)||contact.contactUid===ECHO_BOT_UID))return {ok:false,error:'Invalid group update.'};
     if (msgType === 'voice_note' && trimmed.length > 500000) {
       return { ok: false, error: 'This voice note is too large. Please record a shorter note.' };
     }
@@ -1885,15 +1895,15 @@ export function usePaksapEngine() {
     const nextCounter = ratchetCounter + 1;
 
     const expiresAtMs =
-      disappearingSeconds > 0 ? Date.now() + disappearingSeconds * 1000 : 0;
+      msgType!=='group_update'&&disappearingSeconds > 0 ? Date.now() + disappearingSeconds * 1000 : 0;
 
     // Echo Vault is a text-only local crypto self-test; it is not a remote recipient.
-    if (selectedContact.contactUid === ECHO_BOT_UID && msgType === 'voice_note') {
+    if (contact.contactUid === ECHO_BOT_UID && msgType === 'voice_note') {
       return { ok: false, error: 'Voice notes can be sent to real contacts, not Echo Vault.' };
     }
 
     // Real E2EE Echo Vault Flow
-    if (selectedContact.contactUid === ECHO_BOT_UID) {
+    if (contact.contactUid === ECHO_BOT_UID) {
       if (!echoBundle) return { ok: false, error: 'Echo Vault is not ready.' };
       const env = await encryptMessageForPeer({
         senderUid: activeUid,
@@ -1968,10 +1978,10 @@ export function usePaksapEngine() {
       return { ok: false, error: 'Verify your account before sending.' };
     }
     if (!firebaseUser && !linkedPcSession) return { ok: false, error: 'An authenticated device session is required.' };
-    const peerUid = selectedContact.contactUid;
+    const peerUid = contact.contactUid;
 
     try {
-      const peerPub=await currentPeerKey(selectedContact);
+      const peerPub=await currentPeerKey(contact);
       if(!peerPub)throw new Error('The contact encryption key is missing. Reconnect the contact first.');
       const env = await encryptMessageForPeer({
         senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
@@ -1990,7 +2000,7 @@ export function usePaksapEngine() {
       });
       if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
-      if (activePeerUidRef.current === peerUid) setMessages((previous) => [...previous, {
+      if (msgType!=='group_update'&&activePeerUidRef.current === peerUid) setMessages((previous) => [...previous, {
         id: envelope.id, senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
         msgType, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
         expiresAtMs, createdAtMs,
@@ -2002,6 +2012,18 @@ export function usePaksapEngine() {
       console.warn('PAKSAP direct message send failed:', detail);
       return { ok: false, error: detail || 'Message could not be sent directly.' };
     }
+  };
+
+  const signGroupTicket=async(roomId:string,memberUid:string)=> {
+    if(!activeIdentity||!activeUid)throw Error('Sign in to manage this group.');
+    return await signCallPayload(groupTicketPayload(roomId,activeUid,memberUid),activeIdentity);
+  };
+  const sendManagedGroupUpdate=async(targetUid:string,update:GroupUpdate)=>{
+    if(update.kind==='snapshot'){
+      if(update.group.adminUid!==activeUid)return {ok:false,error:'Only the group administrator can update members.'};
+      update={kind:'snapshot',group:{...update.group,ticket:await signGroupTicket(update.group.roomId,targetUid),leaveRequests:undefined,removedNotices:undefined,left:undefined,removed:undefined}};
+    }else if(update.kind==='removed'&&update.adminUid!==activeUid||update.kind==='leave'&&update.memberUid!==activeUid)return {ok:false,error:'Invalid group permission.'};
+    return await sendMessage(GROUP_UPDATE_PREFIX+JSON.stringify(update),'group_update',targetUid);
   };
 
   const transmitStoredFileChunks = async (
@@ -3273,7 +3295,7 @@ export function usePaksapEngine() {
     acceptIncomingCall,
     declineIncomingCall,
     hangupCall,
-    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,
+    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,signGroupTicket,sendManagedGroupUpdate,
     toggleMic,
     toggleCamera,
     toggleSpeaker,

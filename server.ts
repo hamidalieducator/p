@@ -7,6 +7,8 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
 import { cloudflareRelayConfig,cloudflareRelayConfigured,createCloudflareTurnBroker } from './src/server/turnCredentials.ts';
+import {MANAGED_ROOM_ID,groupTicketPayload} from './src/services/managedGroups.ts';
+import {verifyCallPayload} from './src/crypto/paksapCallCrypto.ts';
 import { GroupCallRooms } from './src/server/groupCallRooms.ts';
 import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
 import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
@@ -632,7 +634,17 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       }
 
       // Authenticated group-call membership and scoped peer signaling.
-      if(type==='group:join'){groupCalls.join(ws,senderUid,sender.displayName,msg.roomId);return;}
+      if(type==='group:join'){
+        if(typeof msg.roomId==='string'&&MANAGED_ROOM_ID.test(msg.roomId)){
+          const adminUid=msg.roomId.slice(37);
+          const adminKey=accountStore?.profiles.own(adminUid)?.identityKeyPub||users.get(adminUid)?.identityKeyPub;
+          if(typeof msg.ticket!=='string'||msg.ticket.length>256||!adminKey||
+             !await verifyCallPayload(groupTicketPayload(msg.roomId,adminUid,senderUid),msg.ticket,adminKey)){
+            safeSend(ws,{type:'group:error',reason:'A valid membership invitation is required. Ask the group admin to sync your membership.'});return;
+          }
+        }
+        groupCalls.join(ws,senderUid,sender.displayName,msg.roomId);return;
+      }
       if(type==='group:leave'){groupCalls.leave(ws);return;}
       if(type==='group:signal'){groupCalls.signal(ws,senderUid,msg.roomId,msg.targetUid,msg.signal);return;}
 
