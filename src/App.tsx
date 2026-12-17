@@ -31,6 +31,7 @@ import {
   CloudUpload,
   Image as ImageIcon,
   X,
+  Trash2,Pin,Archive,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
@@ -42,9 +43,11 @@ const AddContactModal = lazy(() => import('./components/AddContactModal').then(m
 const ContactInfoDrawer = lazy(() => import('./components/ContactInfoDrawer').then(module => ({ default: module.ContactInfoDrawer })));
 const SettingsView = lazy(() => import('./components/SettingsView').then(module => ({ default: module.SettingsView })));
 const LinkDeviceScannerModal = lazy(() => import('./components/LinkDeviceScannerModal').then(module => ({ default: module.LinkDeviceScannerModal })));
+const GroupCallsPanel=lazy(()=>import('./components/GroupCallsPanel').then(module=>({default:module.GroupCallsPanel})));
 const ChatExportDialog=lazy(()=>import('./components/ChatExportDialog').then(module=>({default:module.ChatExportDialog})));
 const QuickBackupPanel=lazy(()=>import('./components/BackupPanel').then(module=>({default:module.BackupPanel})));
 import {conversationMessages,messageSearchText,copyChatText} from './services/chatExport';
+import {readThemePreference,persistThemePreference,type ThemePreference} from './services/themePreference';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
 import { applyWhatsAppPrivacyMask, formatLastSeen } from './services/paksapPrivacy';
 
@@ -99,9 +102,20 @@ function parseVoiceMessagePayload(plaintext: string): { mimeType: string; data: 
 function PaksapWorkspace() {
   const engine = usePaksapEngine();
 
+  const [appearance,setAppearance]=useState<ThemePreference>(readThemePreference);
+  useEffect(()=>{
+    const media=matchMedia('(prefers-color-scheme: dark)');
+    const apply=()=>{document.documentElement.dataset.paksapTheme=appearance==='system'?(media.matches?'dark':'light'):appearance;};
+    apply();persistThemePreference(appearance);media.addEventListener('change',apply);
+    return()=>media.removeEventListener('change',apply);
+  },[appearance]);
   const [navTab, setNavTab] = useState<NavTab>('chats');
   const [searchQuery, setSearchQuery] = useState('');
+  const [callFilter,setCallFilter]=useState<'all'|'missed'|'incoming'|'outgoing'>('all');
+  const [callDeleteBusy,setCallDeleteBusy]=useState(false);
+  const [callHistoryNotice,setCallHistoryNotice]=useState('');
   const [unreadOnly,setUnreadOnly]=useState(false);
+  const [archivedOnly,setArchivedOnly]=useState(false);
   const [chatSearchOpen,setChatSearchOpen]=useState(false);
   const [chatSearch,setChatSearch]=useState('');
   const [showChatExport,setShowChatExport]=useState(false);
@@ -142,6 +156,9 @@ function PaksapWorkspace() {
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [groupInvite]=useState(()=>new URLSearchParams(window.location.hash.replace(/^#/, '')).get('group')||'');
+  const [showGroups,setShowGroups]=useState(Boolean(groupInvite));
+  useEffect(()=>{if(engine.isAppLocked||(!engine.activeUid&&!groupInvite))setShowGroups(false);},[engine.isAppLocked,engine.activeUid,groupInvite]);
   const [showLinkScanner, setShowLinkScanner] = useState(false);
   const [blockModalState, setBlockModalState] = useState<{ open: boolean; report: boolean }>({
     open: false,
@@ -159,7 +176,7 @@ function PaksapWorkspace() {
     update();document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);
   },[engine.activePeerUid,engine.isAppLocked,navTab,wideLayout,mobileShowChat,engine.setViewedPeer]);
   useEffect(()=>{if(!engine.lastAlert)return;const timer=window.setTimeout(engine.dismissAlert,6500);return()=>clearTimeout(timer);},[engine.lastAlert,engine.dismissAlert]);
-  const unreadTotal=Object.values(engine.unreadByPeer).reduce((sum,n)=>sum+n,0);
+  const unreadTotal=engine.contacts.reduce((sum,c)=>sum+Math.max(engine.unreadByPeer[c.contactUid]||0,c.manuallyUnread?1:0),0);
 
 
   useEffect(() => {
@@ -301,12 +318,13 @@ function PaksapWorkspace() {
   const copyMessage=async (text:string)=>{try{await copyChatText(text);setActionStatus('Copied to clipboard.');}catch{setActionStatus('Clipboard unavailable. Select the message text to copy it.');}};
   const filteredContacts = engine.contacts.filter(
     (c) =>
-      (navTab!=='chats'||!unreadOnly||Boolean(engine.unreadByPeer[c.contactUid])) &&
+      (navTab!=='chats'||Boolean(c.isArchived)===archivedOnly) &&
+      (navTab!=='chats'||!unreadOnly||Boolean(engine.unreadByPeer[c.contactUid])||c.manuallyUnread) &&
       (c.alias.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.paksapCode.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  ).sort((a,b)=>Number(Boolean(b.isPinned))-Number(Boolean(a.isPinned)));
 
-  const filteredCalls = engine.callHistory.filter((call) =>
+  const filteredCalls = engine.callHistory.filter(call=>callFilter==='all'||(callFilter==='missed'?['missed','declined','silenced'].includes(call.outcome):call.direction===callFilter)).filter((call) =>
     call.peerName.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -515,6 +533,7 @@ function PaksapWorkspace() {
               return (
                 <button
                   key={item.id}
+                  data-nav={item.id} aria-current={active?'page':undefined}
                   onClick={() => {
                     setNavTab(item.id);
                     setMobileShowChat(false);
@@ -574,6 +593,7 @@ function PaksapWorkspace() {
       {navTab === 'settings' ? (
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
+          appearance={appearance} onAppearanceChange={setAppearance}
           profile={engine.profile}
           privateSettings={engine.privateSettings}
           blockedList={engine.blockedList}
@@ -627,6 +647,7 @@ function PaksapWorkspace() {
               </button>
             </header>
 
+            {(navTab==='chats'||navTab==='calls')&&<div className="px-3 pt-3"><button disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="w-full min-h-11 flex items-center justify-center gap-2 bg-[#183C37] border border-[#327B69] rounded-lg text-sm font-semibold text-[#9AF0CF] disabled:opacity-40"><Users size={18}/> Group calls</button></div>}
             {/* Search Bar */}
             <div className="p-3 border-b border-[#2A3942]">
               <div className="flex items-center gap-2.5 px-3 py-2 bg-[#202C33] rounded-lg">
@@ -649,11 +670,11 @@ function PaksapWorkspace() {
                 {!engine.isLinkedPcSession&&<button onClick={()=>setQuickBackup('backup')} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><CloudUpload size={16}/> Back up</button>}
                 {!engine.isLinkedPcSession&&<button onClick={()=>setShowLinkScanner(true)} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><Link2 size={16}/> Link device</button>}
               </div>
-              <div className="flex gap-2" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly} onClick={()=>setUnreadOnly(false)} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly} onClick={()=>setUnreadOnly(true)} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button></div>
+              <div className="flex gap-2" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={archivedOnly} onClick={()=>{setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archived</button></div>
             </div>}
             {/* List Body */}
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#2A3942]/60">
-              {navTab==='chats'&&!filteredContacts.length&&<p className="p-5 text-sm text-[#AEBAC1]">{unreadOnly?'No unread chats.':searchQuery?'No matching contacts.':'Use Connect to start a new conversation.'}</p>}
+              {navTab==='chats'&&!filteredContacts.length&&<p className="p-5 text-sm text-[#AEBAC1]">{archivedOnly?'No archived chats.':unreadOnly?'No unread chats.':searchQuery?'No matching contacts.':'Use Connect to start a new conversation.'}</p>}
               {navTab === 'chats' &&
                 filteredContacts.map((c) => {
                   const isSelected = activeContact?.contactUid === c.contactUid;
@@ -683,6 +704,7 @@ function PaksapWorkspace() {
                       key={c.contactUid}
                       onClick={() => {
                         engine.setActivePeerUid(c.contactUid);
+                        if(c.manuallyUnread)void engine.updateChatOrganization(c,{manuallyUnread:false});
                         setMobileShowChat(true);
                       }}
                       className={`w-full px-4 py-3.5 flex items-center gap-3.5 text-left transition-colors ${
@@ -704,12 +726,12 @@ function PaksapWorkspace() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-sm font-medium text-[#E9EDEF] truncate">
-                            {c.alias}
+                            {c.isPinned&&<Pin size={12} className="inline mr-1 text-[#00A884]"/>}{c.alias}
                           </span>
                           <span className="text-[11px] font-mono text-[#8696A0] shrink-0">
                             {c.paksapCode}
                           </span>
-                          {!!engine.unreadByPeer[c.contactUid]&&<span className="bg-[#00A884] rounded-full px-2 text-xs text-[#0B141A] font-semibold shrink-0">{Math.min(engine.unreadByPeer[c.contactUid],99)}</span>}
+                          {(!!engine.unreadByPeer[c.contactUid]||c.manuallyUnread)&&<span className="bg-[#00A884] rounded-full px-2 text-xs text-[#0B141A] font-semibold shrink-0">{Math.min(Math.max(engine.unreadByPeer[c.contactUid]||0,c.manuallyUnread?1:0),99)}</span>}
                         </div>
                         <div className="flex items-center gap-1.5 text-xs text-[#8696A0] mt-0.5 truncate">
                           {blocked ? (
@@ -732,10 +754,19 @@ function PaksapWorkspace() {
 
               {navTab === 'calls' && (
                 <>
+                  <div className="px-3 pt-3 pb-2 border-b border-[#2A3942] space-y-2">
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter call history">{(['all','missed','incoming','outgoing'] as const).map(filter=><button key={filter} type="button" aria-pressed={callFilter===filter} onClick={()=>setCallFilter(filter)} className={`rounded-full px-3 py-2 text-xs capitalize border ${callFilter===filter?'bg-[#183C37] border-[#327B69] text-[#9AF0CF]':'bg-[#202C33] border-[#2A3942] text-[#AEBAC1]'}`}>{filter}</button>)}</div>
+                    {!engine.isLinkedPcSession&&engine.callHistory.length>0&&<button type="button" disabled={callDeleteBusy} onClick={async()=>{
+                      if(!window.confirm('Clear all call history on this device? Chats and contacts will not be deleted.'))return;
+                      setCallDeleteBusy(true);try{const result=await engine.removeCallHistory();setCallHistoryNotice(result.ok?'Call history cleared.':result.error||'Unable to clear history.');}finally{setCallDeleteBusy(false);}
+                    }} className="w-full py-2.5 inline-flex items-center justify-center gap-2 rounded-lg border border-red-400/30 text-[#EA4335] text-xs font-medium"><Trash2 size={16}/> Clear call history</button>}
+                    {callHistoryNotice&&<p role="status" className="text-xs text-[#AEBAC1]">{callHistoryNotice}</p>}
+                  </div>
+
                   {filteredCalls.length === 0 ? (
                     <div className="p-6 text-center space-y-3">
                       <p className="text-xs text-[#8696A0]">
-                        No encrypted call history yet. Start a voice or video call with any contact.
+                        {engine.callHistory.length?'No calls match this filter.':'No call history on this device yet.'}
                       </p>
                       <button
                         onClick={() => void engine.startCall('video')}
@@ -747,11 +778,11 @@ function PaksapWorkspace() {
                     </div>
                   ) : (
                     filteredCalls.map((call) => {
-                      const blocked = engine.blockedUidSet.has(call.peerUid);
+                      const blocked = engine.blockedUidSet.has(call.peerUid)||!engine.contacts.some(c=>c.contactUid===call.peerUid)&&call.peerUid!=='echo_vault_bot';
                       return (
                         <div
                           key={call.id}
-                          className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#182229]"
+                          className="px-3 sm:px-4 py-3.5 flex items-center justify-between gap-1.5 hover:bg-[#182229]"
                         >
                           <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
                             <div className="w-9 h-9 rounded-full bg-[#202C33] flex items-center justify-center shrink-0">
@@ -773,6 +804,7 @@ function PaksapWorkspace() {
                                 <span>{call.outcome}</span>
                                 <span aria-hidden="true">·</span>
                                 <span>{call.durationSeconds}s</span>
+                                <time className="truncate" title={new Date(call.createdAtMs).toLocaleString()}>{new Date(call.createdAtMs).toLocaleDateString(undefined,{month:'short',day:'numeric'})}</time>
                                 {call.sasCode && (
                                   <>
                                     <span aria-hidden="true">·</span>
@@ -787,7 +819,7 @@ function PaksapWorkspace() {
                               disabled={blocked}
                               onClick={() => {
                                 engine.setActivePeerUid(call.peerUid);
-                                void engine.startCall('audio');
+                                void engine.startCall('audio',call.peerUid);
                               }}
                               aria-label={`Voice call ${call.peerName}`}
                               className="p-2 text-[#00A884] hover:bg-[#202C33] rounded-lg disabled:opacity-30"
@@ -798,13 +830,16 @@ function PaksapWorkspace() {
                               disabled={blocked}
                               onClick={() => {
                                 engine.setActivePeerUid(call.peerUid);
-                                void engine.startCall('video');
+                                void engine.startCall('video',call.peerUid);
                               }}
                               aria-label={`Video call ${call.peerName}`}
                               className="p-2 text-[#00A884] hover:bg-[#202C33] rounded-lg disabled:opacity-30"
                             >
                               <Video className="w-4 h-4" />
                             </button>
+                            {!engine.isLinkedPcSession&&<button type="button" disabled={callDeleteBusy} aria-label={`Delete call with ${call.peerName}`} title="Delete call record" onClick={async()=>{
+                              setCallDeleteBusy(true);try{const result=await engine.removeCallHistory(call.id);setCallHistoryNotice(result.ok?'Call record deleted.':result.error||'Unable to delete call.');}finally{setCallDeleteBusy(false);}
+                            }} className="p-2 text-[#8696A0] hover:text-[#EA4335] rounded-lg"><Trash2 size={16}/></button>}
                           </div>
                         </div>
                       );
@@ -1254,6 +1289,9 @@ function PaksapWorkspace() {
               disappearingSeconds={engine.disappearingSeconds}
               onChangeDisappearing={(s) => void engine.updateConversationDisappearing(s)}
               onToggleMute={() => void engine.toggleContactMuted(activeContact)}
+              onTogglePin={activeContact.isEchoBot||!engine.firebaseUser?undefined:async()=>{const r=await engine.updateChatOrganization(activeContact,{isPinned:!activeContact.isPinned});if(!r.ok)setActionStatus(r.error||'Could not pin chat.');}}
+              onToggleArchive={activeContact.isEchoBot||!engine.firebaseUser?undefined:async()=>{const r=await engine.updateChatOrganization(activeContact,{isArchived:!activeContact.isArchived});if(r.ok){setShowInfoDrawer(false);setArchivedOnly(!activeContact.isArchived);setMobileShowChat(false);}else setActionStatus(r.error||'Could not archive chat.');}}
+              onMarkUnread={activeContact.isEchoBot||!engine.firebaseUser?undefined:async()=>{const r=await engine.updateChatOrganization(activeContact,{manuallyUnread:true});if(r.ok){setShowInfoDrawer(false);setMobileShowChat(false);engine.setActivePeerUid('echo_vault_bot');}else setActionStatus(r.error||'Could not mark unread.');}}
               onOpenSafetyCode={() => setShowSafetyModal(true)}
               onStartVoiceCall={() => void engine.startCall('audio')}
               onStartVideoCall={() => void engine.startCall('video')}
@@ -1280,6 +1318,7 @@ function PaksapWorkspace() {
             return (
               <button
                 key={item.id}
+                data-nav={item.id} aria-current={active?'page':undefined}
                 onClick={() => {setNavTab(item.id);setMobileShowChat(false);}}
                 className={`relative min-w-0 flex flex-col items-center justify-center gap-1 ${
                   active ? 'text-[#00A884]' : 'text-[#8696A0]'
@@ -1350,6 +1389,8 @@ function PaksapWorkspace() {
           />
         )}
       </Suspense>
+
+      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel key={engine.activeUid} owner={engine.activeUid} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers}/></Suspense>}
 
       {engine.activeCall && (
           <Suspense fallback={null}>

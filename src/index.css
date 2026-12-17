@@ -55,3 +55,43 @@ html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
   .paksap-composer { gap: 4px; padding-inline: 6px; }
   .paksap-composer button { width: 40px; }
 }
+
+/* Original PAKSAP palette: subtle color signals, strong contrast, and a
+   bright alternative to the existing dark workspace. */
+.paksap-workspace [data-nav="chats"] { --nav-tone: #2dd4a2; --nav-wash: #194438; }
+.paksap-workspace [data-nav="calls"] { --nav-tone: #75b9ff; --nav-wash: #203d58; }
+.paksap-workspace [data-nav="contacts"] { --nav-tone: #f5c568; --nav-wash: #453b23; }
+.paksap-workspace [data-nav="blocked"] { --nav-tone: #f59b9a; --nav-wash: #492e35; }
+.paksap-workspace [data-nav="settings"] { --nav-tone: #c2a7ff; --nav-wash: #38334c; }
+.paksap-workspace [data-nav][aria-current="page"] { color: var(--nav-tone); }
+.paksap-workspace [data-nav][aria-current="page"] svg { filter: drop-shadow(0 0 5px color-mix(in srgb,var(--nav-tone),transparent 60%)); }
+.paksap-workspace aside [data-nav][aria-current="page"] { background: var(--nav-wash); }
+.paksap-workspace button:focus-visible { outline: 2px solid #38bda1; outline-offset: 2px; }
+html[data-paksap-theme="light"] { color-scheme: light; background:#f3f7fa; }
+html[data-paksap-theme="dark"] { color-scheme: dark; background:#0b141a; }
+/* Scope overrides to the explicitly selected theme. Existing dark classes
+   remain intact; styles apply to lazily mounted dialogs as well. */
+html[data-paksap-theme="light"] :is([class~="bg-[#0B141A]" i],[class~="bg-[#101F25]" i]) { background-color:#f3f7fa; }
+html[data-paksap-theme="light"] :is([class~="bg-[#111B21]" i],[class~="bg-[#182229]" i]) { background-color:#fff; }
+html[data-paksap-theme="light"] :is([class~="bg-[#202C33]" i],[class~="bg-[#1D3038]" i],[class~="bg-[#253C43]" i],[class~="bg-[#2A3942]" i]) { background-color:#e7eef3; }
+html[data-paksap-theme="light"] [class~="bg-[#005C4B]" i] { background-color:#d5f4e6; }
+html[data-paksap-theme="light"] [class~="bg-[#183C37]" i] { background-color:#d5f4e6; }
+html[data-paksap-theme="light"] :is([class~="border-[#2A3942]" i],[class~="border-[#34505b]" i],[class~="border-[#38525B]" i],[class~="border-[#36515A]" i]){border-color:#d1dee5;}
+html[data-paksap-theme="light"] :is([class~="text-[#E9EDEF]" i],[class~="text-[#AEBAC1]" i]){color:#243a47;}
+html[data-paksap-theme="light"] [class~="text-[#8696A0]" i]{color:#536b7a;}
+html[data-paksap-theme="light"] :is([class~="text-[#00A884]" i],[class~="text-[#42dbc0]" i],[class~="text-[#9AF0CF]" i]){color:#086c54;}
+html[data-paksap-theme="light"] [class~="text-[#53BDEB]" i]{color:#1466ac;}
+html[data-paksap-theme="light"] [class~="text-[#EA4335]" i]{color:#ac3029;}
+html[data-paksap-theme="light"] :is([class~="placeholder:text-[#8696A0]" i])::placeholder{color:#647986;}
+html[data-paksap-theme="light"] :is([class~="hover:bg-[#2A3942]" i],[class~="hover:bg-[#182229]" i],[class~="hover:bg-[#354751]" i],[class~="hover:bg-[#202C33]" i]):hover {background:#dee8ee;}
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="chats"] {--nav-tone:#086c54;--nav-wash:#d5f4e6;}
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="calls"] {--nav-tone:#155baf;--nav-wash:#dceafc;}
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="contacts"] {--nav-tone:#936009;--nav-wash:#fff0c9;}
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="blocked"] {--nav-tone:#a42e43;--nav-wash:#fce4e9;}
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="settings"] {--nav-tone:#6748a9;--nav-wash:#eee6fc;}
+html[data-paksap-theme="light"] .paksap-workspace [data-nav][aria-current="page"] {color:var(--nav-tone);}
+html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current="page"] {background:var(--nav-wash);}
+@media(max-width:479px){
+  .paksap-workspace [role="group"] button {min-height:36px;}
+  .paksap-workspace nav[data-nav] {min-width:0;}
+}

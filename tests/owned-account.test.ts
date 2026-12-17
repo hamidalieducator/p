@@ -157,6 +157,19 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     const recallIncoming=waitMessage(wsB,'chat:voice-recall');wsA.send(JSON.stringify({type:'chat:voice-recall',targetUid:bob.account.uid,packet:recall}));
     assert.deepEqual((await recallIncoming).packet,recall);
 
+    // Group signaling is available only after account/device authentication.
+    const groupId='grp_'+'d'.repeat(32);
+    const joinA=waitMessage(wsA,'group:joined');wsA.send(JSON.stringify({type:'group:join',roomId:groupId}));assert.deepEqual((await joinA).peers,[]);
+    const joinB=waitMessage(wsB,'group:joined'),joinedPeer=waitMessage(wsA,'group:peer');
+    wsB.send(JSON.stringify({type:'group:join',roomId:groupId}));
+    assert.equal(((await joinB).peers as any[])[0].uid,alice.account.uid);
+    assert.equal(((await joinedPeer).peer as any).uid,bob.account.uid);
+    const groupOffer=waitMessage(wsB,'group:signal');
+    wsA.send(JSON.stringify({type:'group:signal',roomId:groupId,targetUid:bob.account.uid,signal:{kind:'offer',sdp:{type:'offer',sdp:'test-group-sdp'}}}));
+    assert.equal((await groupOffer).fromUid,alice.account.uid);
+    const groupLeave=waitMessage(wsA,'group:left');wsB.send(JSON.stringify({type:'group:leave',roomId:groupId}));assert.equal((await groupLeave).uid,bob.account.uid);
+    wsA.send(JSON.stringify({type:'group:leave',roomId:groupId}));
+
     const routed=waitMessage(wsB,'rtc:offer');
     wsA.send(JSON.stringify({type:'rtc:offer',targetUid:bob.account.uid,sessionId:'test-session-12345',sdp:'local-test-sdp'}));
     assert.equal((await routed).fromUid,alice.account.uid);

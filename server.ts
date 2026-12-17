@@ -6,6 +6,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
+import { cloudflareRelayConfig,cloudflareRelayConfigured,createCloudflareTurnBroker } from './src/server/turnCredentials.ts';
+import { GroupCallRooms } from './src/server/groupCallRooms.ts';
 import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
 import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
 import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
@@ -94,6 +96,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     if (userB && userB.blocked.has(uidA)) return true;
     return false;
   }
+
+  const groupCalls=new GroupCallRooms<WebSocket>(safeSend,isBlockedEitherWay);
 
   function canViewPresence(viewerUid: string, target: UserSessionRecord): boolean {
     if (isBlockedEitherWay(viewerUid, target.uid)) return false;
@@ -190,9 +194,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   });
 
   app.use('/api', pairingEngine.router());
+  const managedTurn=createCloudflareTurnBroker();
 
   app.get('/api/health', (_req, res) => {
-    const turnConfigured = Boolean(
+    const turnConfigured = cloudflareRelayConfigured(cloudflareRelayConfig()) || Boolean(
       process.env.TURN_URLS?.trim() &&
       (process.env.TURN_SHARED_SECRET?.trim() || (process.env.TURN_USERNAME?.trim() && process.env.TURN_CREDENTIAL?.trim()))
     );
@@ -239,7 +244,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         iceServers.push({ urls: turnUrls, username: process.env.TURN_USERNAME, credential: process.env.TURN_CREDENTIAL });
       }
     }
-    res.json({ iceServers });
+    if(auth&&cloudflareRelayConfigured(cloudflareRelayConfig()))iceServers.push(...await managedTurn(auth.uid,cloudflareRelayConfig()));
+    const relayAvailable=iceServers.some(server=>(Array.isArray(server.urls)?server.urls:[server.urls]).some(url=>typeof url==='string'&&/^turns?:/i.test(url)));
+    res.json({ iceServers, relayAvailable });
   });
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
@@ -365,6 +372,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         if (ws.readyState !== WebSocket.OPEN) return;
         const previousUid = socketToUid.get(ws);
         if (previousUid && previousUid !== uid) {
+          groupCalls.leave(ws);
           const previousUser = users.get(previousUid);
           if (previousUser) {
             previousUser.sockets.delete(ws);
@@ -432,6 +440,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
         users.set(uid, record);
         socketToUid.set(ws, uid);
+        for(const socket of record.sockets)groupCalls.enforcePrivacy(socket,uid);
         if (deviceId) socketToDeviceId.set(ws, deviceId);
         else socketToDeviceId.delete(ws);
 
@@ -568,6 +577,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           ? msg.blocked.filter((b): b is string => typeof b === 'string' && ID_REGEX.test(b))
           : [];
         sender.blocked = new Set(blockedArr);
+        for(const socket of sender.sockets)groupCalls.enforcePrivacy(socket,senderUid);
         broadcastPresenceToContacts(senderUid);
         return;
       }
@@ -604,6 +614,11 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         sendPresence(ws,senderUid,targetUid);
         return;
       }
+
+      // Authenticated group-call membership and scoped peer signaling.
+      if(type==='group:join'){groupCalls.join(ws,senderUid,sender.displayName,msg.roomId);return;}
+      if(type==='group:leave'){groupCalls.leave(ws);return;}
+      if(type==='group:signal'){groupCalls.signal(ws,senderUid,msg.roomId,msg.targetUid,msg.signal);return;}
 
       const targetUid = typeof msg.targetUid === 'string' && ID_REGEX.test(msg.targetUid) ? msg.targetUid : '';
       if (!targetUid) return;
@@ -797,6 +812,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     revalidate.unref();
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
+      groupCalls.leave(ws);
       clearInterval(revalidate);clearInterval(pingTimer);
       socketToPcToken.delete(ws);
       socketToPcValidatedAt.delete(ws);
