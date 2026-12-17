@@ -52,3 +52,22 @@ test('certificate parser accepts old and new apksigner formats but rejects ambig
     assert.notEqual(check('Number of signers: 1\nV2 Signer: certificate SHA-256 digest: '+sha+'\nV3 Signer: certificate SHA-256 digest: '+'b'.repeat(64)+'\n').status,0);
   } finally {rmSync(temp,{recursive:true,force:true});}
 });
+
+test('stable package can coexist with legacy app and disposable previews cannot conflict',()=>{
+  const gradle=read('android/app/build.gradle');
+  const ci=read('.github/workflows/ci.yml');
+  assert.match(gradle,/applicationId \(System\.getenv\("PAKSAP_ANDROID_EXPECTED_CERT"\) \? "com\.paksap\.messenger" : "com\.paksap\.messenger\.preview"\)/);
+  assert.match(ci,/EXPECTED_PACKAGE=com\.paksap\.messenger[\s\S]+EXPECTED_PACKAGE=com\.paksap\.messenger\.preview/);
+  assert.match(ci,/dump badging/);
+  assert.match(ci,/github\.event_name == 'workflow_dispatch'/);
+  assert.match(read('public/downloads.html'),/Do not remove the old app until you can open and verify your restored messages/);
+});
+test('owner signing setup requires recoverable backup, rejects pin mismatch and sends secrets via stdin',()=>{
+  const script=read('scripts/setup-android-release.sh');
+  assert.match(script,/repository certificate is already pinned/);
+  assert.match(script,/Local signing key does not match the repository pin/);
+  assert.match(script,/BACKED UP/);
+  assert.match(script,/base64 < "\$keyfile" \| tr -d .* \| gh secret set PAKSAP_ANDROID_KEYSTORE_BASE64/);
+  assert.match(script,/printf '%s' "\$STORE_PASSWORD" \| gh secret set PAKSAP_ANDROID_KEYSTORE_PASSWORD/);
+  assert.match(script,/gh workflow run ci\.yml --repo "\$repo" --ref main/);
+});

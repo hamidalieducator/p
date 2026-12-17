@@ -42,3 +42,31 @@ installer error. If a security scan blocks installation, resolve through develop
 or the Play Protect developer appeal process; do not instruct users to disable security.
 If an existing preview has a different signature, recover and verify a backup first. Test
 clean installs and same-certificate upgrades on real devices before public rollout.
+
+## Free permanent release and migration
+
+PAKSAP 1.5 assigns permanent signed builds the Android package `com.paksap.messenger`.
+Temporary test builds use `com.paksap.messenger.preview` and never replace a public APK.
+The older package `com.paksap.app` can remain installed while users migrate. This avoids an
+Android conflicting-signature update error, but these packages cannot share private Android
+storage. Export and verify the encrypted backup in the old app, then restore it into the
+new one. Do not delete the old copy before verifying recovery.
+
+On the owner's trusted computer, install the official GitHub CLI and a Java JDK if needed.
+Use Git Bash on Windows (or Bash on Linux/macOS), sign in with `gh auth login`, and from the
+latest checked-out main branch run:
+
+    bash scripts/setup-android-release.sh
+
+This uses the local keystore and a unique password entered privately in the terminal. The
+script refuses to replace an already pinned certificate. After confirming a recoverable
+independent backup, it configures the repository's encrypted Actions secrets and starts
+the main release workflow. The owner must retain the encrypted keystore and password;
+do not upload them to chat, put them in a Git repository or publish them. On Windows use a
+private local user profile, not a shared or synced folder. The script does not disable
+Play Protect, change device settings, or cost money. Manual dispatch can publish only
+after the same certificate verification and build checks as an ordinary main push.
+
+For an APK blocked by Play Protect, the owner can investigate Google's developer appeal
+process. Depending on future Android developer verification rollout, widespread distribution
+may require verification; the website installable web app remains an option without an APK.
