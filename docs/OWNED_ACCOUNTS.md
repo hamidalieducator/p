@@ -31,7 +31,7 @@ reachability or native background operation.
 
 Run `npm run test:browser` with a working Chromium or Google Chrome executable
 (`CHROME_BIN` can point to a specific executable). The runner starts isolated
-loopback-only staging, creates a first-party account, publishes signed public keys,
+loopback-only staging, creates a first-party account, publishes signed public keys, verifies a signed per-socket challenge,
 checks encrypted IndexedDB history and workspace through reload, exercises a real
 WebRTC DataChannel in the browser fixture, verifies decryption and receipts, and
 logs out. It does not replace two independent devices or a native UI test.
@@ -49,8 +49,9 @@ logs out. It does not replace two independent devices or a native UI test.
   distinct networks as well as on one network.
 - Test Android/iOS lifecycle, QR pairing and Windows/browser clients; building
   or installing an app is not proof of successful cross-device communication.
-- Audit device-session binding, key ownership during sign-in/reconnect and
-  receipts. Provide secure opt-in encrypted backup/recovery and a migration
+- Audit device-session binding for linked devices and receipt authenticity.
+  Primary owned WebSockets require the registered identity key to sign a
+  per-socket challenge; captured registrations cannot authenticate new sockets. Provide secure opt-in encrypted backup/recovery and a migration
   path for existing Firebase accounts without changing their fingerprints.
 - Verify signing, platform distribution and public release downloads separately.
 

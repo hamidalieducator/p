@@ -64,6 +64,12 @@ export async function publishOwnedProfile(user:OwnedUser,bundle:StoredIdentityBu
   const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(proofPayload))));
   return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'POST',body:JSON.stringify({identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof})})).profile;
 }
+export async function signOwnedSocketChallenge(user:OwnedUser,bundle:StoredIdentityBundle,deviceId:string,nonce:string):Promise<string>{
+  if(!/^[A-Za-z0-9_-]{43}$/.test(nonce))throw new Error('Invalid account socket challenge.');
+  const key=await importEcdsaPrivate(bundle.identitySignPrivJwk);
+  const payload=new TextEncoder().encode(JSON.stringify(['paksap-socket-v1',user.uid,deviceId,nonce]));
+  return bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,payload)));
+}
 export async function updateOwnedProfile(user:OwnedUser,updates:Partial<UserPublicProfile>):Promise<UserPublicProfile>{
   return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'PATCH',body:JSON.stringify(updates)})).profile;
 }

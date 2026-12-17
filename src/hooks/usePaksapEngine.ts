@@ -83,7 +83,7 @@ const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
 import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, logoutOwned, getOwnedProfile, publishOwnedProfile,
-  updateOwnedProfile, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace } from '../services/ownedAccountClient';
+  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace } from '../services/ownedAccountClient';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
 type PaksapP2PPacket =
@@ -199,6 +199,7 @@ export function usePaksapEngine() {
   const outboxBusyRef = useRef(new Set<string>());
   const outboxAttemptRef = useRef(new Map<string, number>());
   const registeredWsRef = useRef<WebSocket | null>(null);
+  const ownedSocketChallengeRef = useRef<{socket:WebSocket;nonce:string}|null>(null);
   const flushOutboxRef = useRef<() => void>(() => {});
   const deletedPeerRef = useRef(new Set<string>());
   const pendingFileAcksRef = useRef(new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: number }>());
@@ -1102,6 +1103,22 @@ export function usePaksapEngine() {
     }
   };
 
+  const registerOwnedSocket = async (ws:WebSocket,user:OwnedUser) => {
+    const challenge=ownedSocketChallengeRef.current;
+    const identity=activeIdentityRef.current, profile=profileRef.current;
+    if(challenge?.socket!==ws||!identity||!profile||activeUidRef.current!==user.uid)return;
+    try{
+      const deviceId=getOrCreatePrimaryDeviceId(user.uid);
+      const idToken=await user.getIdToken();
+      const deviceProof=await signOwnedSocketChallenge(user,identity,deviceId,challenge.nonce);
+      if(ws.readyState!==WebSocket.OPEN||wsRef.current!==ws||ownedUserRef.current!==user)return;
+      ws.send(JSON.stringify({type:'auth:register',uid:user.uid,idToken,deviceId,deviceProof,
+        paksapCode:profile.paksapCode,displayName:profile.displayName,keyFingerprint:identity.keyFingerprint,
+        identityKeyPub:identity.identitySignPub,ecdhKeyPub:identity.ecdhPub,
+        contacts:contactsRef.current.map(c=>c.contactUid),blocked:[...blockedUidSetRef.current]}));
+    }catch(error){setAuthError(error instanceof Error?error.message:'Device authentication failed.');}
+  };
+
   // Connect & maintain WebSocket signaling
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1126,6 +1143,7 @@ export function usePaksapEngine() {
       p2pTransportRef.current = transport;
 
       ws.onopen = async () => {
+        if(isOwnedUser(firebaseUser))return; // Wait for the server's per-socket challenge.
         const liveUid=activeUidRef.current, liveProfile=profileRef.current, liveIdentity=activeIdentityRef.current;
         if (liveUid && liveProfile && liveIdentity) {
           try {
@@ -1173,6 +1191,11 @@ export function usePaksapEngine() {
         }
         const type = String(msg.type || '');
 
+        if(type==='auth:challenge'&&isOwnedUser(firebaseUser)&&typeof msg.nonce==='string'){
+          ownedSocketChallengeRef.current={socket:ws,nonce:msg.nonce};
+          await registerOwnedSocket(ws,firebaseUser);
+          return;
+        }
         if (type === 'rtc:offer' || type === 'rtc:answer' || type === 'rtc:ice' || type === 'rtc:hangup') {
           const fromUid = typeof msg.fromUid === 'string' ? msg.fromUid : '';
           const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
@@ -1519,6 +1542,7 @@ export function usePaksapEngine() {
       };
 
       ws.onclose = () => {
+        if(ownedSocketChallengeRef.current?.socket===ws)ownedSocketChallengeRef.current=null;
         if (registeredWsRef.current === ws) registeredWsRef.current = null;
         rejectPendingFileAcks('The signaling connection closed during file transfer.');
         if (p2pTransportRef.current === transport) { transport.closeAll(); p2pTransportRef.current = null; }
@@ -1545,6 +1569,7 @@ export function usePaksapEngine() {
     if (!ws || ws.readyState !== WebSocket.OPEN || !activeUid || !profile || !activeIdentity) {
       return;
     }
+    if(isOwnedUser(firebaseUser)){void registerOwnedSocket(ws,firebaseUser);return;}
     void (async () => {
       try {
         const idToken = firebaseUser ? await firebaseUser.getIdToken() : '';

@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
 import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
 import { createOwnedAccountRouter } from './src/server/ownedAccountRouter.ts';
+import { verifyOwnedSocketProof } from './src/server/ownedProfileStore.ts';
 import type { PairingEngineOptions } from './src/server/pairingEngine.ts';
 
 dotenv.config();
@@ -241,6 +242,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     // Bound queued work and close malformed/overloaded clients rather than crashing.
     let queue = Promise.resolve();
     let queued = 0;
+    // Never accept a signed registration captured on a different WebSocket.
+    const ownedNonce = accountStore ? crypto.randomBytes(32).toString('base64url') : '';
+    if (ownedNonce) safeSend(ws,{type:'auth:challenge',nonce:ownedNonce});
     let firebaseToken = '';
     let lastAuthCheck = Date.now();
     let messageCount = 0;
@@ -330,7 +334,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
             if (verifiedUser.authType === 'owned') {
               ownedProfile = accountStore?.profiles.own(uid) || null;
               if (!ownedProfile || msg.identityKeyPub !== ownedProfile.identityKeyPub ||
-                  msg.ecdhKeyPub !== ownedProfile.ecdhKeyPub || msg.keyFingerprint !== ownedProfile.keyFingerprint) {
+                  msg.ecdhKeyPub !== ownedProfile.ecdhKeyPub || msg.keyFingerprint !== ownedProfile.keyFingerprint ||
+                  !deviceId || !verifyOwnedSocketProof(uid,deviceId,ownedNonce,ownedProfile.identityKeyPub,msg.deviceProof)) {
                 throw new Error('Published primary device identity is required.');
               }
             }

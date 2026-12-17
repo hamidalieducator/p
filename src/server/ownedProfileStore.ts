@@ -25,6 +25,16 @@ function checkProof(uid:string, sign:string, exchange:string, signature:unknown,
     throw new AccountError(403,'Device key possession could not be verified.');
   }
 }
+// A unique challenge for every socket prevents replay on a new connection.
+export function ownedSocketProof(uid:string,deviceId:string,nonce:string):string {
+  return JSON.stringify(['paksap-socket-v1',uid,deviceId,nonce]);
+}
+export function verifyOwnedSocketProof(uid:string,deviceId:string,nonce:string,identityKeyPub:string,signature:unknown):boolean {
+  try {
+    return typeof signature === 'string' && /^[A-Za-z0-9_-]{86}$/.test(signature) &&
+      verify('sha256',Buffer.from(ownedSocketProof(uid,deviceId,nonce)),{key:ecPublic(identityKeyPub),dsaEncoding:'ieee-p1363'},Buffer.from(signature,'base64url'));
+  } catch { return false; }
+}
 function validateMetadata(input: Record<string,unknown>, profile: UserPublicProfile): UserPublicProfile {
   const next = {...profile};
   if (input.displayName !== undefined) {

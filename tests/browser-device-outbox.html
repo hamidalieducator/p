@@ -5,7 +5,7 @@ import { saveLocalMessage, readLocalMessages } from '../src/services/localEncryp
 import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
 import { P2PDataChannelTransport } from '../src/services/p2pDataChannel.ts';
 import { generateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope } from '../src/crypto/paksapCrypto.ts';
-import {authenticateOwned,restoreOwnedUser,ownedAccountCapability,publishOwnedProfile,getOwnedProfile,saveOwnedIdentity,loadOwnedIdentity,mutateOwnedWorkspace,loadOwnedWorkspace,logoutOwned} from '../src/services/ownedAccountClient.ts';
+import {authenticateOwned,restoreOwnedUser,ownedAccountCapability,publishOwnedProfile,getOwnedProfile,signOwnedSocketChallenge,saveOwnedIdentity,loadOwnedIdentity,mutateOwnedWorkspace,loadOwnedWorkspace,logoutOwned} from '../src/services/ownedAccountClient.ts';
 window.fixtureBootId = crypto.randomUUID();
 const owner = 'outbox_browser_alice', peer = 'outbox_browser_bob', conversationId = 'browser_test_chat';
 const check = (value, message) => { if (!value) throw new Error(message); };
@@ -81,9 +81,28 @@ window.ownedCreateTest = async () => {
   await saveOwnedIdentity(user.uid,bundle);
   const profile=await publishOwnedProfile(user,bundle);
   check(profile.identityKeyPub===bundle.identitySignPub && profile.ecdhKeyPub===bundle.ecdhPub,'Directory key mismatch');
+  const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/ws');
+  try {
+    await new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('Owned socket proof timed out')),10000);
+      ws.onmessage=async event=>{
+        try{
+          const msg=JSON.parse(event.data);
+          if(msg.type==='auth:challenge'){
+            const deviceId='browser_fixture_device';
+            const deviceProof=await signOwnedSocketChallenge(user,bundle,deviceId,msg.nonce);
+            ws.send(JSON.stringify({type:'auth:register',uid:user.uid,idToken:await user.getIdToken(),deviceId,deviceProof,...profile}));
+          }else if(msg.type==='auth:ready'){clearTimeout(timeout);resolve();}
+          else if(msg.type==='auth:error')throw new Error('Owned socket proof rejected');
+        }catch(error){clearTimeout(timeout);reject(error);}
+      };
+      ws.onerror=()=>{clearTimeout(timeout);reject(new Error('Owned socket connection failed'));};
+      ws.onclose=()=>{clearTimeout(timeout);reject(new Error('Owned socket closed before registration'));};
+    });
+  }finally{ws.close();}
   await mutateOwnedWorkspace(user,w=>({...w,disappearing:{fixture:60}}));
   check(!document.cookie.includes('paksap_account'),'Session cookie exposed to JavaScript');
-  return 'First-party registration, signed public-key directory and encrypted workspace: PASS';
+  return 'First-party registration, signed public-key directory, device-authenticated WebSocket and encrypted workspace: PASS';
 };
 window.ownedRestoreTest = async () => {
   const user=await restoreOwnedUser();

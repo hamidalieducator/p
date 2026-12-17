@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import WebSocket from 'ws';
 import { OwnedAccountStore } from '../src/server/ownedAccountStore.ts';
-import { directoryProof } from '../src/server/ownedProfileStore.ts';
+import { directoryProof, ownedSocketProof } from '../src/server/ownedProfileStore.ts';
 import { createPaksapApp } from '../server.ts';
 
 const credentials={username:'hamid_test',password:'a unique passphrase, for tests!',displayName:'Test User'};
@@ -88,8 +88,10 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
   const request=(route:string,token?:string,method='GET',body?:unknown,headers?:Record<string,string>)=>fetch(origin+route,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{}),...headers},...(body!==undefined?{body:JSON.stringify(body)}:{})});
   const wsOpen=async()=>{
     const ws=new WebSocket(origin.replace('http:','ws:')+'/ws');
+    const received=waitMessage(ws,'auth:challenge');
     await new Promise<void>((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});
-    return ws;
+    const challenge=await received;
+    return {ws,nonce:String(challenge.nonce)};
   };
   const waitMessage=(ws:WebSocket,type:string)=>new Promise<Record<string,unknown>>((resolve,reject)=>{
     const listener=(raw:Buffer)=>{const msg=JSON.parse(raw.toString());if(msg.type===type){clearTimeout(timer);ws.off('message',listener);resolve(msg);}};
@@ -111,26 +113,32 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     assert.ok(bob.account.uid);
     assert.equal(await pairingEngine.authenticateBearer('Bearer legacy'),null);
     assert.equal((await pairingEngine.authenticateBearer('Bearer '+alice.token))?.authType,'owned');
-    const ap=await (await request('/api/account/profile',alice.token,'POST',generateKeys(alice.account.uid).publicFields)).json();
-    const bp=await (await request('/api/account/profile',bob.token,'POST',generateKeys(bob.account.uid).publicFields)).json();
+    const aliceKeys=generateKeys(alice.account.uid),bobKeys=generateKeys(bob.account.uid);
+    const ap=await (await request('/api/account/profile',alice.token,'POST',aliceKeys.publicFields)).json();
+    const bp=await (await request('/api/account/profile',bob.token,'POST',bobKeys.publicFields)).json();
     assert.ok(ap.profile&&bp.profile);
     const lookup=await(await request('/api/account/directory/code/'+bp.profile.paksapCode,alice.token)).json();
     assert.equal(lookup.profile.uid,bob.account.uid);
     assert.equal((await request('/api/account/profile',alice.token,'PATCH',{identityKeyPub:bp.profile.identityKeyPub})).status,400);
-    const wsA=await wsOpen(), wsB=await wsOpen();
-    const register=(session:typeof alice,profile:typeof ap.profile,other:string)=>({type:'auth:register',uid:session.account.uid,idToken:session.token,contacts:[other],deviceId:'phone',...profile});
-    let ready=waitMessage(wsA,'auth:ready');wsA.send(JSON.stringify(register(alice,ap.profile,bob.account.uid)));await ready;
-    ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid)));await ready;
+    const a=await wsOpen(),b=await wsOpen(),wsA=a.ws,wsB=b.ws;
+    const register=(session:typeof alice,profile:typeof ap.profile,other:string,nonce:string,keys:ReturnType<typeof generateKeys>)=>({type:'auth:register',uid:session.account.uid,idToken:session.token,contacts:[other],deviceId:'phone',...profile,
+      deviceProof:sign('sha256',Buffer.from(ownedSocketProof(session.account.uid,'phone',nonce)),{key:keys.key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')});
+    const registerA=register(alice,ap.profile,bob.account.uid,a.nonce,aliceKeys);
+    let ready=waitMessage(wsA,'auth:ready');wsA.send(JSON.stringify(registerA));await ready;
+    ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid,b.nonce,bobKeys)));await ready;
     const routed=waitMessage(wsB,'rtc:offer');
     wsA.send(JSON.stringify({type:'rtc:offer',targetUid:bob.account.uid,sessionId:'test-session-12345',sdp:'local-test-sdp'}));
     assert.equal((await routed).fromUid,alice.account.uid);
-    // A password/session alone cannot advertise another public identity.
-    const forged=await wsOpen(),denied=waitMessage(forged,'auth:error');
-    forged.send(JSON.stringify({...register(alice,ap.profile,bob.account.uid),identityKeyPub:bp.profile.identityKeyPub}));
-    await denied;
-    const spoof=await wsOpen(),uidDenied=waitMessage(spoof,'auth:error');
-    spoof.send(JSON.stringify({...register(alice,ap.profile,bob.account.uid),uid:bob.account.uid}));
-    await uidDenied;
+    const forged=await wsOpen(),denied=waitMessage(forged.ws,'auth:error');
+    forged.ws.send(JSON.stringify({...register(alice,ap.profile,bob.account.uid,forged.nonce,aliceKeys),identityKeyPub:bp.profile.identityKeyPub}));await denied;
+    const spoof=await wsOpen(),uidDenied=waitMessage(spoof.ws,'auth:error');
+    spoof.ws.send(JSON.stringify({...register(alice,ap.profile,bob.account.uid,spoof.nonce,aliceKeys),uid:bob.account.uid}));await uidDenied;
+    // A stolen password/session or captured registration is not enough to
+    // register a new primary socket without possession of the identity key.
+    const replay=await wsOpen(),replayDenied=waitMessage(replay.ws,'auth:error');
+    assert.notEqual(replay.nonce,a.nonce);replay.ws.send(JSON.stringify(registerA));await replayDenied;
+    const thief=await wsOpen(),thiefDenied=waitMessage(thief.ws,'auth:error');
+    thief.ws.send(JSON.stringify(register(alice,ap.profile,bob.account.uid,thief.nonce,bobKeys)));await thiefDenied;
     assert.equal((await request('/api/devices',alice.token)).status,200);
     assert.equal((await request('/api/account/logout',alice.token,'POST',{})).status,200);
     assert.equal((await request('/api/account/session',alice.token)).status,401);
