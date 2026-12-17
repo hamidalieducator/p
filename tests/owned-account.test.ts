@@ -279,3 +279,42 @@ test('preexisting account database gains public session identifiers without losi
     assert.equal(store.verify(first.token),null);assert.ok(store.verify(second.token));
   }finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('explicit primary recovery requires fresh credentials, preserves account code and invalidates old logins',async()=>{
+  const store=new OwnedAccountStore(':memory:');
+  const old=process.env.PAKSAP_OWNED_ONLY;process.env.PAKSAP_OWNED_ONLY='0';
+  const now=Math.floor(Date.now()/1000);
+  const {server,wss}=await createPaksapApp({verifyFirebaseIdToken:async token=>{
+    if(token==='same-fresh')return {uid:'recovery-google',emailVerified:true,provider:'google.com',authTime:now};
+    if(token==='same-stale')return {uid:'recovery-google',emailVerified:true,provider:'google.com',authTime:now-700};
+    if(token==='other-fresh')return {uid:'different-google',emailVerified:true,provider:'google.com',authTime:now};
+    throw Error('Invalid Google token');
+  }},store);
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/account';
+  const request=(path:string,token:string,body:any)=>fetch(url+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  try{
+    const first=store.loginGoogle('recovery-google','Test recovery'),current=store.loginGoogle('recovery-google','Test recovery');
+    const uid=first.account.uid,keys=generateKeys(uid),profile=store.profiles.publish(uid,'Test recovery',keys.publicFields);
+    const nowBefore=Date.now()-100;
+    const replace=generateKeys(uid);
+    const body={confirm:'replace-primary',expectedFingerprint:profile.keyFingerprint,...replace.publicFields};
+    assert.equal((await request('/profile/recover',current.token,{...body,confirm:false,googleIdToken:'same-fresh'})).status,400);
+    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'same-stale'})).status,403);
+    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'other-fresh'})).status,403);
+    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'same-fresh',proof:'wrong'})).status,403);
+    assert.equal(store.profiles.own(uid)?.keyFingerprint,profile.keyFingerprint);assert.ok(store.verify(first.token));
+    const recovered=await request('/profile/recover',current.token,{...body,googleIdToken:'same-fresh'});
+    assert.equal(recovered.status,200);
+    const {profile:newProfile}=await recovered.json();
+    assert.equal(newProfile.paksapCode,profile.paksapCode);assert.equal(newProfile.uid,uid);assert.notEqual(newProfile.keyFingerprint,profile.keyFingerprint);
+    assert.ok(store.verify(current.token));assert.equal(store.verify(first.token),null);
+    assert.equal(store.linkedSessionAllowed(uid,nowBefore),false);assert.equal(store.linkedSessionAllowed(uid,Date.now()+1),true);
+    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'same-fresh'})).status,409);
+    const passwordAccount=await store.register({...credentials,username:'recovery_password'});
+    const pUid=passwordAccount.account.uid,pKeys=generateKeys(pUid),pProfile=store.profiles.publish(pUid,'Password',pKeys.publicFields);
+    const pNew=generateKeys(pUid);
+    assert.equal((await request('/profile/recover',passwordAccount.token,{confirm:'replace-primary',expectedFingerprint:pProfile.keyFingerprint,...pNew.publicFields,password:'incorrect'})).status,403);
+    assert.equal((await request('/profile/recover',passwordAccount.token,{confirm:'replace-primary',expectedFingerprint:pProfile.keyFingerprint,...pNew.publicFields,password:credentials.password})).status,200);
+  }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();if(old===undefined)delete process.env.PAKSAP_OWNED_ONLY;else process.env.PAKSAP_OWNED_ONLY=old;}
+});

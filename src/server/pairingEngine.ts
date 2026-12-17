@@ -81,8 +81,9 @@ export interface PairingEngineOptions {
   pairingTtlMs?: number;
   sessionTtlMs?: number;
   sessionSecret?: string;
+  allowLinkedSession?: (uid:string,issuedAt:number)=>boolean;
   verifyOwnedAccountToken?: (token: string) => Promise<{ uid: string } | null>;
-  verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string }>;
+  verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string; authTime?:number }>;
   onPairingStatusPush?: (pairingId: string, payload: Record<string, unknown>) => void;
   onDeviceRevokedPush?: (uid: string, deviceId: string) => void;
   onSnapshotUpdatedPush?: (uid: string, targetDeviceId: string, encryptedSnapshot: string) => void;
@@ -109,7 +110,7 @@ export class PairingEngine {
   readonly pairingTtlMs: number;
   readonly sessionTtlMs: number;
   private readonly sessionSecret: string;
-  private readonly verifyFirebaseToken: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string }>;
+  private readonly verifyFirebaseToken: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string; authTime?:number }>;
   private readonly options: PairingEngineOptions;
   private readonly storage: PairingStorage;
 
@@ -138,7 +139,7 @@ export class PairingEngine {
     }
   }
 
-  async verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string }> {
+  async verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string; authTime?:number }> {
     if (!idToken || idToken.length > 8192) throw new Error('A valid Firebase ID token is required.');
     const verified = await this.verifyFirebaseToken(idToken);
     if (!verified.uid || !ID_REGEX.test(verified.uid)) throw new Error('Firebase ID token contains an invalid user ID.');
@@ -193,9 +194,10 @@ export class PairingEngine {
     let decoded: { sid?: string; uid?: string; did?: string; iat?: number; exp?: number };
     try { decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')); } catch { return null; }
     if (!decoded.sid || !decoded.uid || !decoded.did || !Number.isFinite(decoded.exp) || !Number.isFinite(decoded.iat)) return null;
+    if(this.options.allowLinkedSession&&!this.options.allowLinkedSession(decoded.uid,decoded.iat as number))return null;
     const now = Date.now();
     return this.storage.validateAndTouchSession(decoded.sid, { uid: decoded.uid, deviceId: decoded.did, expiresAt: decoded.exp as number }, now)
-      .then((session) => session && session.issuedAt === decoded.iat ? session : null)
+      .then((session) => session && session.issuedAt === decoded.iat && (!this.options.allowLinkedSession||this.options.allowLinkedSession(session.uid,session.issuedAt)) ? session : null)
       .catch(() => null);
   }
 
@@ -215,7 +217,7 @@ export class PairingEngine {
 
   async listUserDevices(uid: string, currentDeviceId?: string): Promise<Array<LinkedDeviceRecord & { isCurrent: boolean }>> {
     const devices = await this.storage.listUserDevices(uid, Date.now());
-    return devices.map((dev) => ({ ...dev, isCurrent: Boolean(currentDeviceId && dev.deviceId === currentDeviceId) }))
+    return devices.map((dev) => ({ ...dev, status:!dev.isPrimary&&this.options.allowLinkedSession&&!this.options.allowLinkedSession(uid,dev.linkedAt)?'revoked' as const:dev.status, isCurrent: Boolean(currentDeviceId && dev.deviceId === currentDeviceId) }))
       .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || b.linkedAt - a.linkedAt);
   }
 
@@ -324,6 +326,8 @@ export class PairingEngine {
         if (typeof body.wrappedKeyBundle !== 'string' || body.wrappedKeyBundle.length < 16 || body.wrappedKeyBundle.length > 32768 || typeof body.mobileEcdhPub !== 'string' || body.mobileEcdhPub.length < 32 || body.mobileEcdhPub.length > 512 || typeof body.mobileSignPub !== 'string' || body.mobileSignPub.length < 32 || body.mobileSignPub.length > 512 || (body.encryptedSnapshot !== undefined && (typeof body.encryptedSnapshot !== 'string' || body.encryptedSnapshot.length > 65536))) {
           res.status(400).json({ error: 'Invalid encrypted key or device metadata.' }); return;
         }
+        // Re-check authority after the asynchronous pairing lookup.
+        try{await this.verifyPrimaryToken(auth.slice(7).trim());}catch{res.status(401).json({error:'Sign in again before linking.'});return;}
         const now = Date.now();
         const session: LinkedSessionRecord = { sessionId: crypto.randomUUID(), uid: user.uid, deviceId: p.pcDeviceId, issuedAt: now, expiresAt: now + this.sessionTtlMs, lastActiveAt: now, revoked: false };
         const device: LinkedDeviceRecord = { deviceId: p.pcDeviceId, ownerId: user.uid, deviceName: p.deviceName, deviceType: p.deviceType, browser: p.browser, approxLocation: p.approxLocation, deviceEcdhPub: p.pcEcdhPub, deviceSignPub: p.pcSignPub, deviceFingerprint: p.pcFingerprint, status: 'active', isPrimary: false, linkedAt: now, lastActiveAt: now };

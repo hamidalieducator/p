@@ -54,6 +54,7 @@ interface AuthGateProps {
   authError?: string;
   recoveryOwnerId?:string;
   accountUser?:OwnedUser;
+  onRecoverPrimary?:(password?:string)=>Promise<void>;
   onRecoverySignOut?:()=>Promise<void>;
   signingIn?: boolean;
 }
@@ -68,9 +69,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onPcPaired,
   initialRoomCode,
   authError,
-  recoveryOwnerId,onRecoverySignOut,accountUser,
+  recoveryOwnerId,onRecoverySignOut,accountUser,onRecoverPrimary,
   signingIn,
 }) => {
+  const [showPrimaryRecovery,setShowPrimaryRecovery]=useState(false);
+  const [confirmPrimaryRecovery,setConfirmPrimaryRecovery]=useState(false);
+  const [recoveryPassword,setRecoveryPassword]=useState('');
   const [showBackup,setShowBackup]=useState<'backup'|'restore'|null>(null);
   const embedded=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const installed=embedded||window.matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone===true;
@@ -411,6 +415,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
             {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in · encrypted chat recovery":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore original keys</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
+            {accountUser&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
+              <h2 className="font-semibold text-[#E9EDEF]">Use PAKSAP in this browser</h2>
+              {!showPrimaryRecovery?<><p className="text-sm text-[#AEBAC1]">Don't have the original device or backup? You can activate this browser as your primary device.</p><button type="button" className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold w-full sm:w-auto" onClick={()=>setShowPrimaryRecovery(true)}>Activate this browser</button></>:<>
+                <p className="text-sm text-[#ffce9c]">This changes your account's encryption keys and signs out your other account logins and QR-linked devices. Your PAKSAP ID stays the same. Old chats remain on their original devices; they do not automatically transfer. Contacts may need to verify your new safety code.</p>
+                <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmPrimaryRecovery} onChange={e=>setConfirmPrimaryRecovery(e.target.checked)} className="mt-1"/>I understand and want to activate this browser instead of restoring the original keys.</label>
+                {accountUser.signInMethod==='password'&&<label className="block text-sm">Confirm your PAKSAP passphrase<input type="password" autoComplete="current-password" className="w-full mt-1 p-3 rounded-lg bg-[#0B141A] border border-[#34505b]" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)}/></label>}
+                <div className="flex flex-wrap gap-2"><button disabled={signingIn||!confirmPrimaryRecovery||(accountUser.signInMethod==='password'&&!recoveryPassword)||(embedded&&accountUser.signInMethod==='google')} className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40" onClick={()=>void onRecoverPrimary(recoveryPassword)}>{signingIn?'Verifying…':accountUser.signInMethod==='google'?'Verify with Google and activate':'Verify and activate'}</button><button disabled={signingIn} className="px-4 py-3 border border-[#34505b] rounded-lg" onClick={()=>{setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}}>Cancel</button></div>
+              </>}
+            </section>}
             {accountUser&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
             {!accountUser&&onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
             {!accountUser && legacyGoogle && !embedded && (

@@ -68,7 +68,7 @@ export async function openBackup(file:Blob,passphrase:string):Promise<Archive>{
 }
 export async function createDeviceBackup(ownerId:string,passphrase:string,progress?:(message:string)=>void):Promise<Blob>{
   secret(passphrase);
-  const records=(await readLocalOwnerRecords(ownerId)).filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now();});
+  const records=(await readLocalOwnerRecords(ownerId)).filter(row=>row.id!==`owned-vault:recovery:${ownerId}`).filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now();});
   const echo=records.find(r=>r.id===`owned-vault:echo:${ownerId}`);if(echo&&Array.isArray(echo.payload))echo.payload=echo.payload.filter((m:{expiresAtMs?:number})=>!m.expiresAtMs||m.expiresAtMs>Date.now());
   const identity=records.find(r=>r.id===`owned-vault:identity:${ownerId}`)?.payload as StoredIdentityBundle|undefined;
   if(!identity)throw new Error('Open this account on its primary device before creating a backup.');

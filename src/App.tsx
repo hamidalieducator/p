@@ -31,7 +31,7 @@ import {
   CloudUpload,
   Image as ImageIcon,
   X,
-  Trash2,Pin,Archive,
+  Trash2,Pin,Archive,Smile,
 } from 'lucide-react';
 import {isOwnedUser} from './services/ownedAccountClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -136,6 +136,9 @@ function PaksapWorkspace() {
   const [isSending, setIsSending] = useState(false);
   const [fileProgress, setFileProgress] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef=useRef<HTMLInputElement>(null);
+  const [emojiOpen,setEmojiOpen]=useState(false);
+  useEffect(()=>setEmojiOpen(false),[draftKey,engine.isAppLocked]);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceDraft,setVoiceDraft]=useState<{key:string;payload:string}|null>(null);
   const voiceScopeRef=useRef(draftKey);
@@ -226,6 +229,7 @@ function PaksapWorkspace() {
           authError={engine.authError}
           recoveryOwnerId={engine.recoveryOwnerId}
           accountUser={isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined}
+          onRecoverPrimary={engine.recoveryFingerprint&&isOwnedUser(engine.firebaseUser)?engine.recoverPrimaryBrowser:undefined}
           onRecoverySignOut={engine.firebaseUser&&engine.authError?engine.signOut:undefined}
           signingIn={engine.signingIn}
         /></Suspense>
@@ -333,6 +337,10 @@ function PaksapWorkspace() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!composerText.trim() || isBlockedByMe || isSending) return;
+    if(e.nativeEvent instanceof KeyboardEvent && e.nativeEvent.isComposing)return;
+    // Keep the input focused during the synchronous tap, not after network I/O.
+    composerInputRef.current?.focus({preventScroll:true});
+    setEmojiOpen(false);
     const text = composerText;
     setIsSending(true);
     setComposerError('');
@@ -340,7 +348,12 @@ function PaksapWorkspace() {
     try {
       const result = await engine.sendMessage(text);
       if (result.ok) {
-        setComposerText('');
+        // Never erase a new draft typed while encryption/delivery was pending.
+        setDrafts(previous=>{
+          const current=previous[draftKey]||'';
+          if(current!==text)return previous;
+          return {...previous,[draftKey]:''};
+        });
       } else {
         setComposerError(result.error || 'Message could not be sent. Please retry.');
       }
@@ -501,6 +514,17 @@ function PaksapWorkspace() {
     }, 1800);
   };
 
+  const insertEmoji=(emoji:string)=>{
+    const input=composerInputRef.current;
+    if(!input)return;
+    const start=input.selectionStart??composerText.length,end=input.selectionEnd??start;
+    const next=composerText.slice(0,start)+emoji+composerText.slice(end);
+    if(next.length>2000)return;
+    handleComposerChange(next);
+    input.focus({preventScroll:true});
+    requestAnimationFrame(()=>{if(composerInputRef.current===input)input.setSelectionRange(start+emoji.length,start+emoji.length);});
+  };
+
   const handleCopyMyCode = async () => {
     try {
       await copyChatText(engine.profile!.paksapCode);
@@ -521,7 +545,7 @@ function PaksapWorkspace() {
 
   return (
     <div className="paksap-workspace h-dvh w-full bg-[#0B141A] text-[#E9EDEF] flex flex-col min-[960px]:flex-row overflow-hidden">
-      {actionStatus&&<div role="status" className="fixed bottom-[max(100px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[80] w-max max-w-[90vw] rounded-xl bg-[#17383d] border border-[#396169] px-4 py-3 text-sm shadow-lg">{actionStatus}</div>}
+      {actionStatus&&<div role="status" className="fixed bottom-[max(100px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[80] w-max max-w-[90vw] rounded-xl bg-[#17383d] text-[#f1fffd] border border-[#396169] px-4 py-3 text-sm shadow-lg">{actionStatus}</div>}
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button onClick={engine.dismissAuthError} className="underline shrink-0">Dismiss</button></div>}
       {/* Desktop Left Navigation Rail */}
@@ -1156,7 +1180,7 @@ function PaksapWorkspace() {
                           }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
                           {isMine&&m.status==='queued'&&!m.voiceRecallState&&<button type="button" onClick={()=>engine.retryMessage(m.id)} className="mt-1 ml-2 text-xs underline min-h-9 text-[#E9EDEF]">Retry delivery</button>}
                           <div className="flex items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
-                            {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={15}/></button>}
+                            {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={19} strokeWidth={2.25}/></button>}
                             {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
                             {isMine && (
@@ -1220,31 +1244,44 @@ function PaksapWorkspace() {
                         {composerError}
                       </div>
                     )}
+                    {emojiOpen&&<section aria-label="Emoji picker" className="absolute bottom-full left-2 right-2 z-30 rounded-t-xl border border-[#2A3942] bg-[#202C33] p-2 shadow-xl">
+                      <div className="flex items-center justify-between px-1 text-[#E9EDEF] text-sm font-semibold"><span>Emoji</span><button type="button" aria-label="Close emoji picker" onClick={()=>setEmojiOpen(false)} className="min-h-9 min-w-9 grid place-items-center"><X size={19}/></button></div>
+                      <div className="grid grid-cols-6 sm:grid-cols-10 gap-1 max-h-[35dvh] overflow-y-auto">
+                        {['😀','😂','😊','😍','🥰','😎','😅','🤔','😭','😢','😡','😮','👍','👎','👏','🙏','🙌','🤝','❤️','💚','🔥','🎉','✨','✅','👋','💯','🥳','🤗','😴','🤩','😁','🤣','😇','😉','🌟','🎂'].map(emoji=><button type="button" key={emoji} aria-label={'Insert '+emoji} onPointerDown={e=>{if(document.activeElement===composerInputRef.current)e.preventDefault();}} onClick={()=>insertEmoji(emoji)} className="paksap-emoji min-w-0 min-h-10 rounded-md text-2xl text-[#E9EDEF] hover:bg-[#2A3942]">{emoji}</button>)}
+                      </div>
+                    </section>}
                     <input ref={fileInputRef} type="file" className="hidden" onChange={handleFileSelected} />
+                    <button type="button" aria-label="Open emoji picker" aria-expanded={emojiOpen} title="Emoji" onPointerDown={e=>{if(document.activeElement===composerInputRef.current)e.preventDefault();}} onClick={()=>setEmojiOpen(open=>!open)} className="paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center text-[#E9EDEF] hover:bg-[#2A3942]">
+                      <Smile className="w-6 h-6" strokeWidth={2}/>
+                    </button>
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => {setEmojiOpen(false);fileInputRef.current?.click();}}
                       disabled={isSending || isRecordingVoice}
                       aria-label="Attach file"
                       title="Attach any file type"
-                      className="w-11 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
+                      className="paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
                     >
                       <Paperclip className="w-5 h-5" />
                     </button>
                     <button
                       type="button"
-                      onClick={isRecordingVoice ? stopVoiceRecording : startVoiceRecording}
+                      onClick={()=>{setEmojiOpen(false);void (isRecordingVoice?stopVoiceRecording():startVoiceRecording());}}
                       disabled={isSending}
                       aria-label={isRecordingVoice ? 'Stop and review voice note' : 'Record voice note'}
                       title={isRecordingVoice ? 'Stop and review voice note' : 'Record voice note (up to 20 seconds)'}
-                      className={`w-11 h-11 shrink-0 rounded-lg flex items-center justify-center transition-colors disabled:opacity-40 ${
+                      className={`paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center transition-colors disabled:opacity-40 ${
                         isRecordingVoice ? 'bg-red-600 text-white' : 'bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751]'
                       }`}
                     >
                       {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-5 h-5" />}
                     </button>
                     <input
+                      ref={composerInputRef}
                       type="text"
+                      aria-label="Type a message"
+                      enterKeyHint="send"
+                      autoComplete="off"
                       maxLength={2000}
                       value={composerText}
                       onChange={(e) => handleComposerChange(e.target.value)}
@@ -1253,11 +1290,12 @@ function PaksapWorkspace() {
                     />
                     <button
                       type="submit"
+                      onPointerDown={e=>{if(document.activeElement===composerInputRef.current)e.preventDefault();}}
                       disabled={!composerText.trim() || isSending || isRecordingVoice}
                       aria-label="Send encrypted message"
-                      className="w-11 h-11 shrink-0 bg-[#00A884] text-[#0B141A] rounded-lg font-semibold flex items-center justify-center hover:bg-[#06CF9C] disabled:opacity-40 transition-colors"
+                      className="paksap-composer-tool w-11 h-11 shrink-0 bg-[#00A884] text-[#0B141A] rounded-lg font-semibold flex items-center justify-center hover:bg-[#06CF9C] disabled:opacity-40 transition-colors"
                     >
-                      {isSending ? <span className="text-xs">...</span> : <Send className="w-4 h-4" />}
+                      {isSending ? <span className="text-xs">...</span> : <Send className="w-5 h-5" strokeWidth={2.25}/>}
                     </button>
                   </form>
                 )}

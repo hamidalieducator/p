@@ -120,6 +120,19 @@ export class OwnedProfileStore {
     return next;
   }
 
+  /** Only called by the authenticated, explicitly confirmed recovery transaction. */
+  recover(uid:string,input:Record<string,unknown>):UserPublicProfile {
+    const profile=this.own(uid);
+    if(!profile)throw new AccountError(404,'No registered encryption identity.');
+    if(input.expectedFingerprint!==profile.keyFingerprint)throw new AccountError(409,'The account identity changed. Reload and try again.');
+    const sign=input.identityKeyPub,exchange=input.ecdhKeyPub;
+    if(typeof sign!=='string'||typeof exchange!=='string')throw new AccountError(400,'New public device keys are required.');
+    checkProof(uid,sign,exchange,input.proof);
+    const next={...profile,identityKeyPub:sign,ecdhKeyPub:exchange,keyFingerprint:createHash('sha256').update(sign+':'+exchange).digest('hex').slice(0,32).toUpperCase()};
+    this.db.prepare('UPDATE account_profiles SET profile=? WHERE uid=?').run(JSON.stringify(next),uid);
+    return next;
+  }
+
   byCode(code:string,viewer:string):UserPublicProfile|null {
     if (!CODE.test(code)) return null;
     const row=this.db.prepare('SELECT profile FROM account_profiles WHERE code=?').get(code);

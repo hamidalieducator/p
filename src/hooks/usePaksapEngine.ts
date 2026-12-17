@@ -84,7 +84,7 @@ const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
 import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
-  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
+  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
 type PaksapP2PPacket =
@@ -145,6 +145,7 @@ export function usePaksapEngine() {
   const ownedWorkspaceRef = useRef<OwnedWorkspace | null>(null);
   const [authError, setAuthError] = useState('');
   const [recoveryOwnerId,setRecoveryOwnerId]=useState<string|undefined>();
+  const [recoveryFingerprint,setRecoveryFingerprint]=useState<string|undefined>();
   const [signingIn, setSigningIn] = useState(false);
 
   const [identityBundle, setIdentityBundle] = useState<StoredIdentityBundle | null>(null);
@@ -191,7 +192,7 @@ export function usePaksapEngine() {
   const activeIdentity: StoredIdentityBundle | null = identityBundle || pcDeviceIdentity;
   const isLinkedPcSession = Boolean(!firebaseUser && linkedPcSession);
 
-  useEffect(() => { activeUidRef.current = activeUid; setRecoveryOwnerId(undefined); deletedPeerRef.current.clear(); outboxAttemptRef.current.clear();setUnreadByPeer({});setLastAlert(null); }, [activeUid]);
+  useEffect(() => { activeUidRef.current = activeUid; setRecoveryOwnerId(undefined);setRecoveryFingerprint(undefined); deletedPeerRef.current.clear(); outboxAttemptRef.current.clear();setUnreadByPeer({});setLastAlert(null); }, [activeUid]);
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
   useEffect(() => { peerProfilesRef.current = peerProfiles; }, [peerProfiles]);
   useEffect(() => { profileRef.current = profile; }, [profile]);
@@ -449,9 +450,14 @@ export function usePaksapEngine() {
       try {
         let remote=await getOwnedProfile(user);
         let bundle=await loadOwnedIdentity(user.uid);
+        const pending=await loadPendingRecovery(user.uid);
+        if(remote&&pending&&pending.identitySignPub===remote.identityKeyPub&&pending.ecdhPub===remote.ecdhKeyPub){
+          // Recover after a committed server change whose response was lost.
+          if(!bundle||bundle.identitySignPub===pending.identitySignPub){await saveOwnedIdentity(user.uid,pending);bundle=pending;await clearPendingRecovery(user.uid);}
+        }
         if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
-          if(!stopped&&ownedUserRef.current===user)setRecoveryOwnerId(user.uid);
-          throw new Error('You are signed in to your PAKSAP account. Manage other logins below. To open encrypted chats here, restore the original backup or use QR linking from your existing device.');
+          if(!stopped&&ownedUserRef.current===user){setRecoveryOwnerId(user.uid);setRecoveryFingerprint(remote.keyFingerprint);}
+          throw new Error('Your account is signed in. Restore your original backup or link your existing device to keep your previous security identity. If neither is available, you can verify your account and activate this browser with a new security identity.');
         }
         if(!bundle){
           bundle=await generateIdentityBundle();
@@ -460,7 +466,7 @@ export function usePaksapEngine() {
         if(!remote)remote=await publishOwnedProfile(user,bundle);
         const workspace=await loadOwnedWorkspace(user);
         if(stopped||ownedUserRef.current!==user)return;
-        setRecoveryOwnerId(undefined);setAuthError('');
+        setRecoveryOwnerId(undefined);setRecoveryFingerprint(undefined);setAuthError('');
         setIdentityBundle(bundle);
         setProfile(remote);
         applyOwnedWorkspace(workspace);
@@ -691,6 +697,13 @@ export function usePaksapEngine() {
       cancelled = true;
     };
   }, [authReady, firebaseUser, contacts]);
+
+  useEffect(()=>{
+    if(!isOwnedUser(firebaseUser)||activePeerUid===ECHO_BOT_UID)return;
+    const user=firebaseUser;let cancelled=false;
+    void lookupOwnedPeer(user,'uid',activePeerUid).then(peer=>{if(!cancelled&&ownedUserRef.current===user)setPeerProfiles(prev=>({...prev,[peer.uid]:peer}));}).catch(()=>{});
+    return()=>{cancelled=true;};
+  },[firebaseUser,activePeerUid]);
 
   // Merged contact list always includes Paksap Echo Vault for instant real E2EE & WebRTC verification
   const mergedContacts = useMemo<ContactEntry[]>(() => {
@@ -1746,6 +1759,32 @@ export function usePaksapEngine() {
     } finally {googleExchangeRef.current=false;setSigningIn(false);}
   };
 
+  const recoverPrimaryBrowser=async(password?:string):Promise<void>=>{
+    const user=ownedUserRef.current;
+    if(!user||!recoveryFingerprint){setAuthError('Sign in again before activating this browser.');return;}
+    setSigningIn(true);
+    googleExchangeRef.current=true;
+    try{
+      // Open the Google chooser directly from the user action, not after an async fetch.
+      let credential:{googleIdToken:string}|{password:string};
+      if(user.signInMethod==='google'){
+        const result=await signInWithPopup(auth,googleProvider);
+        credential={googleIdToken:await result.user.getIdToken(true)};
+      }else{if(!password)throw new Error('Enter your PAKSAP passphrase.');credential={password};}
+      if(ownedUserRef.current!==user)throw new Error('The account changed; sign in again.');
+      // Reuse an existing local identity if possible. Never overwrite one with
+      // an unrelated key; use a separate pending record for a brand-new device.
+      let bundle=await loadOwnedIdentity(user.uid);
+      if(!bundle){bundle=await loadPendingRecovery(user.uid)||await generateIdentityBundle();await savePendingRecovery(user.uid,bundle);}
+      const recovered=await recoverOwnedIdentity(user,bundle,recoveryFingerprint,credential);
+      if(recovered.identityKeyPub!==bundle.identitySignPub||recovered.ecdhKeyPub!==bundle.ecdhPub)throw new Error('Recovered keys could not be verified.');
+      await saveOwnedIdentity(user.uid,bundle);await clearPendingRecovery(user.uid);
+      await firebaseSignOut(auth).catch(()=>{});
+      if(ownedUserRef.current===user)location.reload();
+    }catch(error){setAuthError(error instanceof Error?error.message:'Browser activation failed.');}
+    finally{if(user.signInMethod==='google')await firebaseSignOut(auth).catch(()=>{});googleExchangeRef.current=false;setSigningIn(false);}
+  };
+
   const signOut = async () => {
     if (isLinkedPcSession) {
       await logoutLinkedPc();
@@ -1802,6 +1841,16 @@ export function usePaksapEngine() {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Failed to add contact.' };
     }
+  };
+
+  const currentPeerKey=async(contact:ContactEntry):Promise<string|undefined>=>{
+    if(!isOwnedUser(firebaseUser)||contact.isEchoBot||!navigator.onLine)return contact.ecdhKeyPub;
+    const user=firebaseUser;
+    const peer=await lookupOwnedPeer(user,'uid',contact.contactUid);
+    if(ownedUserRef.current!==user)throw new Error('Your account changed. Try again.');
+    setPeerProfiles(prev=>({...prev,[peer.uid]:peer}));
+    if(contact.verifiedFingerprint&&contact.verifiedFingerprint!==peer.keyFingerprint)throw new Error('This contact’s encryption identity changed. Open the safety code and verify before sending or calling.');
+    return peer.ecdhKeyPub;
   };
 
   const sendMessage = async (
@@ -1908,11 +1957,11 @@ export function usePaksapEngine() {
       return { ok: false, error: 'Verify your account before sending.' };
     }
     if (!firebaseUser && !linkedPcSession) return { ok: false, error: 'An authenticated device session is required.' };
-    const peerPub = selectedContact.ecdhKeyPub;
-    if (!peerPub) return { ok: false, error: 'The contact encryption key is missing. Reconnect the contact first.' };
     const peerUid = selectedContact.contactUid;
 
     try {
+      const peerPub=await currentPeerKey(selectedContact);
+      if(!peerPub)throw new Error('The contact encryption key is missing. Reconnect the contact first.');
       const env = await encryptMessageForPeer({
         senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
         ratchetCounter: nextCounter, senderIdentity: activeIdentity, recipientEcdhPub: peerPub,
@@ -2023,12 +2072,14 @@ export function usePaksapEngine() {
     const peerUid = selectedContact.contactUid;
     const conversationId = getDeterministicConvId(firebaseUser.uid, peerUid);
     try {
+      const peerPub=await currentPeerKey(selectedContact);
+      if(!peerPub)throw new Error('The contact encryption key is missing.');
       const manifest = await createEncryptedFileManifest({ file, conversationId, senderUid: firebaseUser.uid, recipientUid: peerUid });
       const nextCounter = ratchetCounter + 1;
       const descriptor = `PAKSAP_FILE_V1:${JSON.stringify(manifest)}`;
       const env = await encryptMessageForPeer({
         senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor,
-        ratchetCounter: nextCounter, senderIdentity: activeIdentity, recipientEcdhPub: selectedContact.ecdhKeyPub,
+        ratchetCounter: nextCounter, senderIdentity: activeIdentity, recipientEcdhPub: peerPub,
       });
       const createdAtMs = Date.now();
       const expiresAtMs = disappearingSeconds > 0 ? createdAtMs + disappearingSeconds * 1000 : 0;
@@ -2305,6 +2356,7 @@ export function usePaksapEngine() {
     if(peerUid&&!target){setAuthError('Reconnect this contact before calling again.');return;}
     if (!activeUid || !activeIdentity || !target) return;
     if (blockedUidSet.has(target.contactUid)) return;
+    if(target.contactUid!==ECHO_BOT_UID){try{await currentPeerKey(target);}catch(error){setAuthError(error instanceof Error?error.message:'Could not verify the contact.');return;}}
     if(target.contactUid!==ECHO_BOT_UID&&registeredWsRef.current!==wsRef.current){setAuthError('Connecting to PAKSAP. Please try again shortly.');return;}
 
     cleanupCallMedia();
@@ -2825,7 +2877,7 @@ export function usePaksapEngine() {
   };
 
   const toggleContactVerified = async (contact:ContactEntry) => {
-    if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isVerified:!c.isVerified,verifiedFingerprint:contact.liveKeyFingerprint||contact.verifiedFingerprint}:c)}));
+    if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isVerified:contact.liveKeyFingerprint!==contact.verifiedFingerprint||!c.isVerified,verifiedFingerprint:contact.liveKeyFingerprint||contact.verifiedFingerprint}:c)}));
   };
   const toggleContactMuted = async (contact:ContactEntry) => {
     if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isMuted:!c.isMuted}:c)}));
@@ -3157,7 +3209,7 @@ export function usePaksapEngine() {
     isLinkedPcSession,
     linkedPcSession,
     linkedDevices,
-    authError,recoveryOwnerId,
+    authError,recoveryOwnerId,recoveryFingerprint,recoverPrimaryBrowser,
     dismissAuthError:()=>setAuthError(''),
     signingIn,
     profile,

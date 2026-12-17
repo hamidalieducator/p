@@ -1,10 +1,10 @@
 import type { ContactEntry, BlockedEntry, CallRecord, UserPrivateSettings, UserPublicProfile } from '../types/paksap';
-import { readLocalMessages, saveLocalMessage } from './localEncryptedHistory';
+import { readLocalMessages, saveLocalMessage, deleteLocalMessage } from './localEncryptedHistory';
 import { bytesToBase64Url, importEcdsaPrivate } from '../crypto/cryptoPrimitives';
 import type { StoredIdentityBundle } from '../crypto/paksapCrypto';
 
 interface Session {
-  account: { uid: string; username: string; displayName: string };
+  account: { uid: string; username: string; displayName: string; signInMethod?:'google'|'password' };
   token: string;
   expiresAt: number;
 }
@@ -14,11 +14,12 @@ export class OwnedUser {
   readonly uid: string;
   readonly displayName: string;
   readonly username: string;
+  readonly signInMethod:'google'|'password';
   readonly email = null;
   readonly emailVerified = false; // No email address has been verified.
   readonly photoURL = null;
   constructor(private session: Session) {
-    this.uid=session.account.uid;this.displayName=session.account.displayName;this.username=session.account.username;
+    this.uid=session.account.uid;this.displayName=session.account.displayName;this.username=session.account.username;this.signInMethod=session.account.signInMethod||(/^(google_)[a-f0-9]{20}$/.test(this.username)?'google':'password');
   }
   async getIdToken(): Promise<string> {
     if (Date.now() >= this.session.expiresAt) throw new Error('Your PAKSAP session expired. Sign in again.');
@@ -79,6 +80,13 @@ export async function publishOwnedProfile(user:OwnedUser,bundle:StoredIdentityBu
   const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(proofPayload))));
   return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'POST',body:JSON.stringify({identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof})})).profile;
 }
+export async function recoverOwnedIdentity(user:OwnedUser,bundle:StoredIdentityBundle,expectedFingerprint:string,credential:{googleIdToken:string}|{password:string}):Promise<UserPublicProfile>{
+  const {identitySignPub,ecdhPub}=bundle,sign=await importEcdsaPrivate(bundle.identitySignPrivJwk);
+  const payload=JSON.stringify(['paksap-directory-key-v1',user.uid,identitySignPub,ecdhPub]);
+  const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(payload))));
+  return (await authorized<{profile:UserPublicProfile}>(user,'/profile/recover',{method:'POST',body:JSON.stringify({confirm:'replace-primary',expectedFingerprint,identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof,...credential})})).profile;
+}
+
 export async function signOwnedSocketChallenge(user:OwnedUser,bundle:StoredIdentityBundle,deviceId:string,nonce:string):Promise<string>{
   if(!/^[A-Za-z0-9_-]{43}$/.test(nonce))throw new Error('Invalid account socket challenge.');
   const key=await importEcdsaPrivate(bundle.identitySignPrivJwk);
@@ -113,6 +121,15 @@ export async function saveOwnedIdentity(uid:string,bundle:StoredIdentityBundle):
   const id=vaultId(uid,'identity');
   await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:bundle});
 }
+// A pending key is deliberately separate from the active vault: a failed
+// recovery never prevents restoring the original backup.
+export async function loadPendingRecovery(uid:string):Promise<StoredIdentityBundle|null>{
+  return (await readLocalMessages<StoredIdentityBundle>(vaultId(uid,'recovery'),uid))[0]?.payload||null;
+}
+export async function savePendingRecovery(uid:string,bundle:StoredIdentityBundle):Promise<void>{
+  const id=vaultId(uid,'recovery');await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:bundle});
+}
+export async function clearPendingRecovery(uid:string):Promise<void>{await deleteLocalMessage(vaultId(uid,'recovery'));}
 export async function loadOwnedWorkspace(user:WorkspaceOwner):Promise<OwnedWorkspace>{
   const id=vaultId(user.uid,'workspace');
   return (await readLocalMessages<OwnedWorkspace>(id,user.uid))[0]?.payload||emptyWorkspace(user);

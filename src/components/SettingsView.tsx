@@ -218,8 +218,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <h2 className="text-base font-semibold text-[#E9EDEF]">{profile.displayName}</h2>
                 <div className="flex items-center gap-2 text-xs text-[#8696A0]">
                   <span className="font-mono text-[#00A884]">{profile.paksapCode}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate max-w-[220px]">{privateSettings.email}</span>
                 </div>
               </div>
             </div>

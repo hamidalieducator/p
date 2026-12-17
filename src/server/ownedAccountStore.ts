@@ -20,7 +20,7 @@ export class AccountError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-export type OwnedAccount = { uid: string; username: string; displayName: string; createdAt: number };
+export type OwnedAccount = { uid: string; username: string; displayName: string; createdAt: number; signInMethod?:'google'|'password' };
 export type OwnedSession = { account: OwnedAccount; token: string; expiresAt: number };
 export type AccountLogin = { id: string; label: string; createdAt: number; expiresAt: number; current: boolean };
 const SESSION_ID = /^[a-f0-9]{32}$/;
@@ -84,6 +84,7 @@ export class OwnedAccountStore {
       );
       CREATE INDEX IF NOT EXISTS account_sessions_owner ON account_sessions(owner,created_at);
       CREATE INDEX IF NOT EXISTS account_sessions_expiry ON account_sessions(expires_at);
+      CREATE TABLE IF NOT EXISTS account_recovery_epochs(owner TEXT PRIMARY KEY REFERENCES accounts(uid) ON DELETE CASCADE, recovered_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS account_limits(
         bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at INTEGER NOT NULL
       );
@@ -149,7 +150,7 @@ export class OwnedAccountStore {
       this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash NOT IN (SELECT token_hash FROM account_sessions WHERE owner=? ORDER BY created_at DESC, rowid DESC LIMIT ?)')
         .run(account.uid, account.uid, MAX_SESSIONS);
     });
-    return { account, token, expiresAt };
+    return { account:{...account,signInMethod:this.db.prepare('SELECT 1 FROM google_identities WHERE owner=?').get(account.uid)?'google':'password'}, token, expiresAt };
   }
 
   async register(input: {username?: unknown; password?: unknown; displayName?: unknown}, ua = ''): Promise<OwnedSession> {
@@ -211,7 +212,7 @@ export class OwnedAccountStore {
     if (!TOKEN.test(token)) return null;
     const row = this.db.prepare(`SELECT a.*, s.expires_at FROM account_sessions s JOIN accounts a ON a.uid=s.owner
       WHERE s.token_hash=? AND s.expires_at>?`).get(tokenHash(token), this.now()) as (AccountRow & {expires_at: number}) | undefined;
-    return row ? { account: publicAccount(row), token, expiresAt: row.expires_at } : null;
+    return row ? { account: {...publicAccount(row),signInMethod:this.db.prepare('SELECT 1 FROM google_identities WHERE owner=?').get(row.uid)?'google':'password'}, token, expiresAt: row.expires_at } : null;
   }
 
   listSessions(token: string): AccountLogin[] {
@@ -236,6 +237,36 @@ export class OwnedAccountStore {
       const result=this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash<>?').run(session.account.uid,current);
       return Number(result.changes);
     });
+  }
+
+  isGoogleIdentity(uid:string,providerUid:string):boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM google_identities WHERE owner=? AND provider_uid=?').get(uid,providerUid));
+  }
+
+  async verifyRecoveryPassword(uid:string,password:unknown):Promise<boolean>{
+    if(!this.rateLimit('recovery-password',uid,5,15*60_000))throw new AccountError(429,'Too many recovery attempts. Try again later.');
+    if(this.db.prepare('SELECT 1 FROM google_identities WHERE owner=?').get(uid))return false;
+    const row=this.db.prepare('SELECT * FROM accounts WHERE uid=?').get(uid) as AccountRow|undefined;
+    const actual=await this.hashPassword(validPassword(password,false),row?.salt||DUMMY_SALT);
+    return Boolean(row&&timingSafeEqual(actual,Buffer.from(row.password_hash)));
+  }
+
+  /** Fresh credential has already been verified by the recovery route. */
+  recoverPrimaryIdentity(token:string,input:Record<string,unknown>){
+    return this.tx(()=>{
+      const session=this.verify(token);
+      if(!session)throw new AccountError(401,'Sign in again before recovering your identity.');
+      const uid=session.account.uid;
+      const profile=this.profiles.recover(uid,input);
+      this.db.prepare('INSERT INTO account_recovery_epochs(owner,recovered_at) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET recovered_at=excluded.recovered_at').run(uid,this.now());
+      this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash<>?').run(uid,tokenHash(token));
+      return profile;
+    });
+  }
+
+  linkedSessionAllowed(uid:string,issuedAt:number):boolean {
+    const row=this.db.prepare('SELECT recovered_at FROM account_recovery_epochs WHERE owner=?').get(uid);
+    return !row||issuedAt>Number(row.recovered_at);
   }
 
   revoke(token: string): void {
