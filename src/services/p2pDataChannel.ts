@@ -33,6 +33,7 @@ interface PendingFragments {
 
 interface PeerSession {
   sessionId: string;
+  startedAt: number;
   pc: RTCPeerConnection;
   channel: RTCDataChannel | null;
   pendingCandidates: RTCIceCandidateInit[];
@@ -83,7 +84,8 @@ export class P2PDataChannelTransport {
     const existing = this.peers.get(peerUid);
     if (existing && existing.pc.connectionState !== 'closed') {
       if (existing.channel?.readyState === 'open') return;
-      throw new Error('A connection attempt is already active for this recipient.');
+      if (Date.now() - existing.startedAt < 15000) return;
+      this.closePeer(peerUid, false);
     }
 
     const sessionId = newSessionId();
@@ -148,7 +150,7 @@ export class P2PDataChannelTransport {
   send(peerUid: string, payload: unknown): void {
     const channel = this.peers.get(peerUid)?.channel;
     if (!channel || channel.readyState !== 'open') {
-      throw new Error('Recipient is not directly connected. Message was not queued.');
+      throw new Error('Recipient is not directly connected.');
     }
     const encoded = JSON.stringify(payload);
     const bytes = new TextEncoder().encode(encoded);
@@ -161,7 +163,7 @@ export class P2PDataChannelTransport {
   async sendWithBackpressure(peerUid: string, payload: unknown, highWaterMark = 4 * 1024 * 1024): Promise<void> {
     const channel = this.peers.get(peerUid)?.channel;
     if (!channel || channel.readyState !== 'open') {
-      throw new Error('Recipient is not directly connected. Message was not queued.');
+      throw new Error('Recipient is not directly connected.');
     }
     const bytes = new TextEncoder().encode(JSON.stringify(payload));
     if (bytes.byteLength > this.maxMessageBytes) {
@@ -207,6 +209,11 @@ export class P2PDataChannelTransport {
       channel.send(JSON.stringify({ kind: FRAGMENT_KIND, id: fragmentId, index, count, data: toBase64Url(part) }));
     }
   }
+  rejectAttempt(peerUid: string, sessionId?: string): void {
+    const session = this.peers.get(peerUid);
+    if (session && !this.isConnected(peerUid) && (!sessionId || sessionId === session.sessionId)) this.closePeer(peerUid, false);
+  }
+
   closePeer(peerUid: string, notify = true): void {
     const session = this.peers.get(peerUid);
     if (!session) return;
@@ -225,12 +232,12 @@ export class P2PDataChannelTransport {
 
   private createSession(peerUid: string, sessionId: string): PeerSession {
     const pc = new RTCPeerConnection({ iceServers: this.options.iceServers });
-    const session: PeerSession = { sessionId, pc, channel: null, pendingCandidates: [], fragments: new Map() };
+    const session: PeerSession = { sessionId, startedAt: Date.now(), pc, channel: null, pendingCandidates: [], fragments: new Map() };
     this.peers.set(peerUid, session);
     pc.onicecandidate = event => {
       if (event.candidate) {
         this.options.sendSignal({
-          type: 'rtc:ice', targetUid: peerUid, sessionId,
+          type: 'rtc:ice', targetUid: peerUid, sessionId: session.sessionId,
           candidate: event.candidate.toJSON(),
         });
       }
@@ -238,7 +245,7 @@ export class P2PDataChannelTransport {
     pc.onconnectionstatechange = () => {
       this.options.onState?.(peerUid, pc.connectionState);
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        this.closePeer(peerUid, false);
+        if (this.peers.get(peerUid) === session) this.closePeer(peerUid, false);
       }
     };
     pc.ondatachannel = event => this.attachChannel(peerUid, session, event.channel);
@@ -248,7 +255,7 @@ export class P2PDataChannelTransport {
   private attachChannel(peerUid: string, session: PeerSession, channel: RTCDataChannel): void {
     session.channel = channel;
     channel.onopen = () => this.options.onState?.(peerUid, session.pc.connectionState);
-    channel.onclose = () => this.options.onState?.(peerUid, 'closed');
+    channel.onclose = () => { if (this.peers.get(peerUid) === session && session.channel === channel) this.closePeer(peerUid, false); };
     channel.onmessage = event => {
       if (typeof event.data !== 'string' || byteLength(event.data) > this.maxMessageBytes) return;
       try {

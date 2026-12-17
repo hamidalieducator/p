@@ -1,0 +1,140 @@
+import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { UserPublicProfile } from '../types/paksap.ts';
+import { AccountError } from './ownedAccountStore.ts';
+export const OWNED_UID = /^pk_[a-f0-9]{32}$/;
+const CODE = /^PK-[A-F0-9]{24}$/;
+const SCOPES = ['everyone','contacts','nobody'];
+const CALL_SCOPES = ['everyone','contacts','silence_unknown'];
+
+export function directoryProof(uid: string, signingKey: string, exchangeKey: string): string {
+  return JSON.stringify(['paksap-directory-key-v1',uid,signingKey,exchangeKey]);
+}
+function ecPublic(value: unknown) {
+  if (typeof value !== 'string' || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new AccountError(400,'Invalid public encryption key.');
+  try {
+    const key = createPublicKey({key:Buffer.from(value,'base64url'),format:'der',type:'spki'});
+    if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('Unsupported key');
+    return key;
+  } catch {throw new AccountError(400,'A valid P-256 public key is required.');}
+}
+function checkProof(uid:string, sign:string, exchange:string, signature:unknown, verifier:string=sign) {
+  ecPublic(sign); ecPublic(exchange);
+  if (typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature) ||
+    !verify('sha256',Buffer.from(directoryProof(uid,sign,exchange)),{key:ecPublic(verifier),dsaEncoding:'ieee-p1363'},Buffer.from(signature,'base64url'))) {
+    throw new AccountError(403,'Device key possession could not be verified.');
+  }
+}
+// A unique challenge for every socket prevents replay on a new connection.
+export function ownedSocketProof(uid:string,deviceId:string,nonce:string):string {
+  return JSON.stringify(['paksap-socket-v1',uid,deviceId,nonce]);
+}
+export function verifyOwnedSocketProof(uid:string,deviceId:string,nonce:string,identityKeyPub:string,signature:unknown):boolean {
+  try {
+    return typeof signature === 'string' && /^[A-Za-z0-9_-]{86}$/.test(signature) &&
+      verify('sha256',Buffer.from(ownedSocketProof(uid,deviceId,nonce)),{key:ecPublic(identityKeyPub),dsaEncoding:'ieee-p1363'},Buffer.from(signature,'base64url'));
+  } catch { return false; }
+}
+function validateMetadata(input: Record<string,unknown>, profile: UserPublicProfile): UserPublicProfile {
+  const next = {...profile};
+  if (input.displayName !== undefined) {
+    if (typeof input.displayName !== 'string' || !input.displayName.trim() || [...input.displayName.trim()].length>64 || /[\u0000-\u001f\u007f]/.test(input.displayName)) throw new AccountError(400,'Invalid display name.');
+    next.displayName=input.displayName.trim();
+  }
+  if (input.about !== undefined) {
+    if (typeof input.about !== 'string' || [...input.about].length>160 || /[\u0000-\u001f\u007f]/.test(input.about)) throw new AccountError(400,'Invalid about text.');
+    next.about=input.about;
+  }
+  for (const field of ['privacyLastSeen','privacyPhoto','privacyAbout'] as const) {
+    const value=input[field];
+    if(value!==undefined) {
+      if(typeof value!=='string'||!SCOPES.includes(value)) throw new AccountError(400,'Invalid privacy setting.');
+      next[field]=value as UserPublicProfile[typeof field];
+    }
+  }
+  if(input.privacyCalls!==undefined) {
+    if(typeof input.privacyCalls!=='string'||!CALL_SCOPES.includes(input.privacyCalls)) throw new AccountError(400,'Invalid call privacy setting.');
+    next.privacyCalls=input.privacyCalls as UserPublicProfile['privacyCalls'];
+  }
+  if(input.readReceipts!==undefined) {
+    if(typeof input.readReceipts!=='boolean') throw new AccountError(400,'Invalid receipt setting.');
+    next.readReceipts=input.readReceipts;
+  }
+  return next;
+}
+
+/** Minimal public directory only. No messages, contacts, private settings,
+ * call records, or private key material are accepted or stored. */
+export class OwnedProfileStore {
+  constructor(private db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS account_profiles(
+      uid TEXT PRIMARY KEY REFERENCES accounts(uid) ON DELETE CASCADE,
+      code TEXT UNIQUE NOT NULL, profile TEXT NOT NULL
+    );`);
+  }
+
+  own(uid: string): UserPublicProfile | null {
+    if (!OWNED_UID.test(uid)) return null;
+    const row=this.db.prepare('SELECT profile FROM account_profiles WHERE uid=?').get(uid);
+    return row ? JSON.parse(String(row.profile)) : null;
+  }
+
+  publish(uid:string, displayName:string, input:Record<string,unknown>): UserPublicProfile {
+    if (!OWNED_UID.test(uid)) throw new AccountError(403,'Invalid account.');
+    if (this.own(uid)) throw new AccountError(409,'This account already has a device identity. Use the original device or link through QR.');
+    const sign=input.identityKeyPub, exchange=input.ecdhKeyPub;
+    if(typeof sign!=='string'||typeof exchange!=='string') throw new AccountError(400,'Public device keys are required.');
+    checkProof(uid,sign,exchange,input.proof);
+    const profile:UserPublicProfile={
+      uid,displayName,paksapCode:'PK-'+randomBytes(12).toString('hex').toUpperCase(),about:'',
+      photoUrl:'',identityKeyPub:sign,ecdhKeyPub:exchange,
+      keyFingerprint:createHash('sha256').update(sign+':'+exchange).digest('hex').slice(0,32).toUpperCase(),
+      // Conservative defaults: users decide whether to expose personal data.
+      privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true
+    };
+    this.db.prepare('INSERT INTO account_profiles(uid,code,profile) VALUES(?,?,?)').run(uid,profile.paksapCode,JSON.stringify(profile));
+    return profile;
+  }
+
+  update(uid:string,input:Record<string,unknown>):UserPublicProfile {
+    const profile=this.own(uid);
+    if(!profile) throw new AccountError(404,'Publish your device identity first.');
+    const allowed=new Set(['displayName','about','privacyLastSeen','privacyPhoto','privacyAbout','privacyCalls','readReceipts']);
+    if(Object.keys(input).some(k=>!allowed.has(k))) throw new AccountError(400,'Unsupported public profile field.');
+    const next=validateMetadata(input,profile);
+    this.db.prepare('UPDATE account_profiles SET profile=? WHERE uid=?').run(JSON.stringify(next),uid);
+    return next;
+  }
+
+  rotate(uid:string,input:Record<string,unknown>):UserPublicProfile {
+    const profile=this.own(uid);
+    if(!profile) throw new AccountError(404,'Publish your device identity first.');
+    const sign=input.identityKeyPub,exchange=input.ecdhKeyPub;
+    if(typeof sign!=='string'||typeof exchange!=='string') throw new AccountError(400,'Public device keys are required.');
+    checkProof(uid,sign,exchange,input.proof);
+    // Replacing public keys requires the currently registered signing key.
+    checkProof(uid,sign,exchange,input.previousProof,profile.identityKeyPub);
+    const next={...profile,identityKeyPub:sign,ecdhKeyPub:exchange,
+      keyFingerprint:createHash('sha256').update(sign+':'+exchange).digest('hex').slice(0,32).toUpperCase()};
+    this.db.prepare('UPDATE account_profiles SET profile=? WHERE uid=?').run(JSON.stringify(next),uid);
+    return next;
+  }
+
+  byCode(code:string,viewer:string):UserPublicProfile|null {
+    if (!CODE.test(code)) return null;
+    const row=this.db.prepare('SELECT profile FROM account_profiles WHERE code=?').get(code);
+    return row ? this.mask(JSON.parse(String(row.profile)),viewer) : null;
+  }
+
+  byUid(uid:string,viewer:string):UserPublicProfile|null {
+    const profile=this.own(uid);
+    return profile ? this.mask(profile,viewer) : null;
+  }
+
+  private mask(profile:UserPublicProfile,viewer:string):UserPublicProfile {
+    if (profile.uid===viewer) return profile;
+    // Contact membership is deliberately device-only. Never disclose a
+    // contacts-only field from the server without membership evidence.
+    return {...profile,about:profile.privacyAbout==='everyone'?profile.about:'',photoUrl:''};
+  }
+}

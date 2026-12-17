@@ -81,6 +81,7 @@ export interface PairingEngineOptions {
   pairingTtlMs?: number;
   sessionTtlMs?: number;
   sessionSecret?: string;
+  verifyOwnedAccountToken?: (token: string) => Promise<{ uid: string } | null>;
   verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean }>;
   onPairingStatusPush?: (pairingId: string, payload: Record<string, unknown>) => void;
   onDeviceRevokedPush?: (uid: string, deviceId: string) => void;
@@ -144,6 +145,20 @@ export class PairingEngine {
     return verified;
   }
 
+  /** Primary account auth is explicitly namespaced. Owned tokens never fall
+   * through to Firebase and cannot be accepted as Firebase identities. */
+  async verifyPrimaryToken(token: string): Promise<{uid:string; authType:'firebase'|'owned'}> {
+    if (!token || token.length > 8192) throw new Error('A primary account token is required.');
+    if (token.startsWith('paksap_account.')) {
+      const owned = await this.options.verifyOwnedAccountToken?.(token);
+      if (!owned || !/^pk_[a-f0-9]{32}$/.test(owned.uid)) throw new Error('Owned account session is invalid.');
+      return {uid:owned.uid, authType:'owned'};
+    }
+    const legacy = await this.verifyFirebaseIdToken(token);
+    if (legacy.emailVerified !== true) throw new Error('A verified legacy account is required.');
+    return {uid:legacy.uid, authType:'firebase'};
+  }
+
   private async checkRateLimit(key: string, max: number, windowMs: number): Promise<boolean> {
     return this.storage.checkRateLimit(key, max, windowMs, Date.now());
   }
@@ -184,7 +199,7 @@ export class PairingEngine {
       .catch(() => null);
   }
 
-  async authenticateBearer(authHeader: string | undefined): Promise<{ uid: string; authType: 'firebase' | 'linked_pc'; deviceId?: string; sessionId?: string } | null> {
+  async authenticateBearer(authHeader: string | undefined): Promise<{ uid: string; authType: 'firebase' | 'owned' | 'linked_pc'; deviceId?: string; sessionId?: string } | null> {
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
     const token = authHeader.slice(7).trim();
     if (!token) return null;
@@ -193,9 +208,8 @@ export class PairingEngine {
       return session ? { uid: session.uid, authType: 'linked_pc', deviceId: session.deviceId, sessionId: session.sessionId } : null;
     }
     try {
-      const decoded = await this.verifyFirebaseIdToken(token);
-      if (!decoded.uid || !ID_REGEX.test(decoded.uid) || decoded.emailVerified !== true) return null;
-      return { uid: decoded.uid, authType: 'firebase' };
+      const decoded = await this.verifyPrimaryToken(token);
+      return { uid: decoded.uid, authType: decoded.authType };
     } catch { return null; }
   }
 
@@ -278,10 +292,9 @@ export class PairingEngine {
         if (!await this.checkRateLimit(`inspect:${this.getClientIp(req)}`, 20, 60_000)) { res.status(429).json({ error: 'Rate limit exceeded.' }); return; }
         const auth = req.headers.authorization;
         if (!auth?.startsWith('Bearer ')) { res.status(401).json({ error: 'Authentication required.' }); return; }
-        let user: { uid: string; email?: string; emailVerified?: boolean };
+        let user: { uid: string; authType: 'firebase' | 'owned' };
         try {
-          user = await this.verifyFirebaseIdToken(auth.slice(7).trim());
-          if (!user.uid || !ID_REGEX.test(user.uid) || user.emailVerified !== true) throw new Error('Verified Firebase account required.');
+          user = await this.verifyPrimaryToken(auth.slice(7).trim());
         } catch { res.status(401).json({ error: 'A valid, verified mobile authentication session is required.' }); return; }
         const pid = typeof req.query.pid === 'string' ? req.query.pid : '';
         const ch = typeof req.query.ch === 'string' ? req.query.ch : '';
@@ -300,11 +313,10 @@ export class PairingEngine {
         if (!await this.checkRateLimit(`approve:${this.getClientIp(req)}`, 15, 60_000)) { res.status(429).json({ error: 'Too many approval attempts.' }); return; }
         const auth = req.headers.authorization;
         if (!auth?.startsWith('Bearer ')) { res.status(401).json({ error: 'Authenticated mobile session required.' }); return; }
-        let user: { uid: string; email?: string; emailVerified?: boolean };
+        let user: { uid: string; authType: 'firebase' | 'owned' };
         try {
-          user = await this.verifyFirebaseIdToken(auth.slice(7).trim());
-          if (!user.uid || !ID_REGEX.test(user.uid) || user.emailVerified !== true) throw new Error('Verified Firebase account required.');
-        } catch { res.status(401).json({ error: 'A valid, verified mobile Firebase ID token is required.' }); return; }
+          user = await this.verifyPrimaryToken(auth.slice(7).trim());
+        } catch { res.status(401).json({ error: 'A valid primary account token is required.' }); return; }
         const body = (req.body || {}) as { pairingId?: string; challenge?: string; wrappedKeyBundle?: string; encryptedSnapshot?: string; mobileEcdhPub?: string; mobileSignPub?: string; mobileProfile?: Record<string, unknown> };
         const pid = typeof body.pairingId === 'string' ? body.pairingId : '';
         const p = await this.storage.getPairing(pid);
@@ -327,10 +339,9 @@ export class PairingEngine {
         if (!await this.checkRateLimit(`reject:${this.getClientIp(req)}`, 10, 60_000)) { res.status(429).json({ error: 'Too many rejection attempts.' }); return; }
         const auth = req.headers.authorization;
         if (!auth?.startsWith('Bearer ')) { res.status(401).json({ error: 'Authentication required.' }); return; }
-        let user: { uid: string; email?: string; emailVerified?: boolean };
+        let user: { uid: string; authType: 'firebase' | 'owned' };
         try {
-          user = await this.verifyFirebaseIdToken(auth.slice(7).trim());
-          if (!user.uid || !ID_REGEX.test(user.uid) || user.emailVerified !== true) throw new Error('Verified Firebase account required.');
+          user = await this.verifyPrimaryToken(auth.slice(7).trim());
         } catch { res.status(401).json({ error: 'A valid, verified mobile session is required.' }); return; }
         const body = (req.body || {}) as { pairingId?: string; challenge?: string };
         const result = await this.storage.rejectPairing(typeof body.pairingId === 'string' ? body.pairingId : '', typeof body.challenge === 'string' ? body.challenge : '', user.uid, Date.now());
@@ -361,7 +372,7 @@ export class PairingEngine {
       try {
         if (!await this.checkRateLimit(`register-device:${this.getClientIp(req)}`, 12, 60_000)) { res.status(429).json({ error: 'Too many device registration attempts.' }); return; }
         const auth = await this.authenticateBearer(req.headers.authorization);
-        if (!auth || auth.authType !== 'firebase') { res.status(401).json({ error: 'Firebase authentication required.' }); return; }
+        if (!auth || auth.authType === 'linked_pc') { res.status(401).json({ error: 'Primary account authentication required.' }); return; }
         const body = (req.body || {}) as { deviceId?: string; deviceName?: string; deviceType?: 'mobile' | 'desktop' | 'tablet' | 'web'; browser?: string; deviceEcdhPub?: string; deviceSignPub?: string; deviceFingerprint?: string };
         if (!body.deviceId || !ID_REGEX.test(body.deviceId)) { res.status(400).json({ error: 'Invalid deviceId.' }); return; }
         const now = Date.now();
@@ -433,7 +444,7 @@ export class PairingEngine {
       try {
         if (!await this.checkRateLimit(`snapshot-sync:${this.getClientIp(req)}`, 30, 60_000)) { res.status(429).json({ error: 'Too many snapshot sync requests.' }); return; }
         const auth = await this.authenticateBearer(req.headers.authorization);
-        if (!auth || auth.authType !== 'firebase') { res.status(401).json({ error: 'Primary mobile authentication required.' }); return; }
+        if (!auth || auth.authType === 'linked_pc') { res.status(401).json({ error: 'Primary mobile authentication required.' }); return; }
         const body = (req.body || {}) as { targetDeviceId?: string; encryptedSnapshot?: string };
         if (!body.targetDeviceId || !ID_REGEX.test(body.targetDeviceId) || typeof body.encryptedSnapshot !== 'string' || body.encryptedSnapshot.length > 65536) { res.status(400).json({ error: 'Invalid sync payload.' }); return; }
         if (!await this.storage.isActiveDevice(auth.uid, body.targetDeviceId)) { res.status(404).json({ error: 'Target linked device is not active.' }); return; }

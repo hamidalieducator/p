@@ -6,6 +6,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
+import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
+import { createOwnedAccountRouter } from './src/server/ownedAccountRouter.ts';
+import { verifyOwnedSocketProof } from './src/server/ownedProfileStore.ts';
 import type { PairingEngineOptions } from './src/server/pairingEngine.ts';
 
 dotenv.config();
@@ -46,7 +49,7 @@ interface RoomPeer {
   ws: WebSocket;
 }
 
-export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptions> = {}) {
+export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptions> = {}, configuredAccountStore?: OwnedAccountStore) {
   // Load .env before importing Firebase Admin modules: those modules resolve
   // credentials/project configuration during initialization.
   dotenv.config();
@@ -131,8 +134,19 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   });
   app.use(express.json({ limit: '128kb' }));
 
+  const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
+  const ownOnly = process.env.PAKSAP_OWNED_ONLY === '1';
+  if (ownOnly && !accountStore) throw new Error('PAKSAP_OWNED_ONLY requires PAKSAP_ACCOUNT_DB.');
+  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly));
+  else app.get('/api/account/capability', (_req,res) => res.json({enabled:false,version:1,legacyGoogle:true}));
+
   const pairingEngine = new PairingEngine({
     ...pairingOptions,
+    ...(ownOnly ? { verifyFirebaseIdToken: async () => { throw new Error('Legacy Firebase sessions are disabled.'); } } : {}),
+    ...(accountStore ? {verifyOwnedAccountToken: async (token: string) => {
+      const session = accountStore.verify(token);
+      return session ? {uid:session.account.uid} : null;
+    }} : {}),
     onPairingStatusPush: (pairingId, payload) => {
       const sockets = pairingSockets.get(pairingId);
       if (!sockets) return;
@@ -182,6 +196,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         websocketSignaling: true,
         qrPairing: durablePairing,
         durablePairing,
+        ownedAccounts: Boolean(accountStore),
         turnRelay: turnConfigured,
       },
       warnings: [
@@ -227,6 +242,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     // Bound queued work and close malformed/overloaded clients rather than crashing.
     let queue = Promise.resolve();
     let queued = 0;
+    // Never accept a signed registration captured on a different WebSocket.
+    const ownedNonce = accountStore ? crypto.randomBytes(32).toString('base64url') : '';
+    if (ownedNonce) safeSend(ws,{type:'auth:challenge',nonce:ownedNonce});
     let firebaseToken = '';
     let lastAuthCheck = Date.now();
     let messageCount = 0;
@@ -287,6 +305,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         // If registering as a linked PC session, strictly validate the HMAC session token
         const pcToken = typeof msg.pcSessionToken === 'string' ? msg.pcSessionToken : '';
         const idToken = typeof msg.idToken === 'string' ? msg.idToken : '';
+        let ownedProfile: import('./src/types/paksap.ts').UserPublicProfile | null = null;
         let uid = typeof msg.uid === 'string' && ID_REGEX.test(msg.uid) ? msg.uid : '';
         let deviceId = typeof msg.deviceId === 'string' && ID_REGEX.test(msg.deviceId) ? msg.deviceId : '';
 
@@ -298,6 +317,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
             return;
           }
           uid = verifiedSession.uid;
+          if (uid.startsWith('pk_') && accountStore) ownedProfile = accountStore.profiles.own(uid);
           deviceId = verifiedSession.deviceId;
           firebaseToken = '';
           socketToPcToken.set(ws, pcToken);
@@ -306,15 +326,23 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           socketToPcToken.delete(ws);
           socketToPcValidatedAt.delete(ws);
           try {
-            const verifiedUser = await pairingEngine.verifyFirebaseIdToken(idToken);
-            if (!verifiedUser.emailVerified || (uid && uid !== verifiedUser.uid)) {
-              throw new Error('Firebase account is unverified or UID does not match.');
+            const verifiedUser = await pairingEngine.verifyPrimaryToken(idToken);
+            if (uid && uid !== verifiedUser.uid) {
+              throw new Error('Account UID does not match.');
             }
             uid = verifiedUser.uid;
+            if (verifiedUser.authType === 'owned') {
+              ownedProfile = accountStore?.profiles.own(uid) || null;
+              if (!ownedProfile || msg.identityKeyPub !== ownedProfile.identityKeyPub ||
+                  msg.ecdhKeyPub !== ownedProfile.ecdhKeyPub || msg.keyFingerprint !== ownedProfile.keyFingerprint ||
+                  !deviceId || !verifyOwnedSocketProof(uid,deviceId,ownedNonce,ownedProfile.identityKeyPub,msg.deviceProof)) {
+                throw new Error('Published primary device identity is required.');
+              }
+            }
             firebaseToken = idToken;
             lastAuthCheck = Date.now();
           } catch {
-            safeSend(ws, { type: 'auth:error', reason: 'A valid, verified Firebase sign-in is required.' });
+            safeSend(ws, { type: 'auth:error', reason: 'A valid primary account sign-in is required.' });
             ws.close(4003, 'Authentication required');
             return;
           }
@@ -336,7 +364,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         }
 
         const existing = users.get(uid);
-        const privacyInput = (msg.privacy && typeof msg.privacy === 'object' ? msg.privacy : {}) as Partial<PrivacySettings>;
+        const privacyInput = (ownedProfile || (msg.privacy && typeof msg.privacy === 'object' ? msg.privacy : {})) as Partial<PrivacySettings>;
         const privacy: PrivacySettings = {
           privacyLastSeen:
             privacyInput.privacyLastSeen === 'contacts' || privacyInput.privacyLastSeen === 'nobody'
@@ -366,7 +394,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
         const record: UserSessionRecord = existing ?? {
           uid,
-          paksapCode: typeof msg.paksapCode === 'string' ? msg.paksapCode.slice(0, 24) : '',
+          paksapCode: typeof msg.paksapCode === 'string' ? msg.paksapCode.slice(0, 32) : '',
           displayName: typeof msg.displayName === 'string' ? msg.displayName.slice(0, 64) : 'Paksap User',
           keyFingerprint: typeof msg.keyFingerprint === 'string' ? msg.keyFingerprint.slice(0, 128) : '',
           identityKeyPub: typeof msg.identityKeyPub === 'string' ? msg.identityKeyPub.slice(0, 512) : '',
@@ -378,8 +406,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           sockets: new Set(),
         };
 
-        record.paksapCode = typeof msg.paksapCode === 'string' ? msg.paksapCode.slice(0, 24) : record.paksapCode;
-        record.displayName = typeof msg.displayName === 'string' ? msg.displayName.slice(0, 64) : record.displayName;
+        record.paksapCode = ownedProfile ? ownedProfile.paksapCode : typeof msg.paksapCode === 'string' ? msg.paksapCode.slice(0, 32) : record.paksapCode;
+        record.displayName = ownedProfile ? ownedProfile.displayName : typeof msg.displayName === 'string' ? msg.displayName.slice(0, 64) : record.displayName;
         record.keyFingerprint = typeof msg.keyFingerprint === 'string' ? msg.keyFingerprint.slice(0, 128) : record.keyFingerprint;
         record.identityKeyPub = typeof msg.identityKeyPub === 'string' ? msg.identityKeyPub.slice(0, 512) : record.identityKeyPub;
         record.ecdhKeyPub = typeof msg.ecdhKeyPub === 'string' ? msg.ecdhKeyPub.slice(0, 512) : record.ecdhKeyPub;
@@ -513,6 +541,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       }
 
       // Authenticated User Events
+      if (firebaseToken.startsWith('paksap_account.') && !accountStore?.verify(firebaseToken)) {
+        ws.close(4003,'Account session expired'); return;
+      }
       const senderUid = socketToUid.get(ws);
       if (!senderUid) return;
       const sender = users.get(senderUid);
@@ -709,8 +740,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           }
         } else if (firebaseToken && Date.now() - lastAuthCheck >= 60_000) {
           const token = firebaseToken;
-          const user = await pairingEngine.verifyFirebaseIdToken(token);
-          if (firebaseToken === token && (!user.emailVerified || user.uid !== socketToUid.get(ws))) {
+          const user = await pairingEngine.verifyPrimaryToken(token);
+          if (firebaseToken === token && (user.uid !== socketToUid.get(ws))) {
             ws.close(4003, 'Authentication required');
           }
           lastAuthCheck = Date.now();
@@ -758,7 +789,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     });
   });
 
-  return { app, server, wss, pairingEngine };
+  return { app, server, wss, pairingEngine, accountStore };
 }
 
 async function startServer() {

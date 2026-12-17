@@ -16,7 +16,9 @@ test('text and voice messages use DataChannels and encrypted local history', () 
   const end = hook.indexOf('const sendFile = async', start);
   assert.ok(start >= 0 && end > start, 'sendMessage section must exist');
   const sendSection = hook.slice(start, end);
-  assert.match(sendSection, /transport\.send\(peerUid/);
+  assert.match(sendSection, /pendingDelivery: true/);
+  assert.match(hook, /transport\.sendWithBackpressure\(peer, \{ kind: 'paksap:message:v1', envelope \}\)/);
+  assert.match(hook, /isPendingDelivery\(current, owner, peer\)/);
   assert.match(sendSection, /saveLocalMessage\(/);
   assert.doesNotMatch(sendSection, /conversations['"]\s*,\s*convId\s*,\s*['"]messages/);
   assert.doesNotMatch(sendSection, /chat:envelope/);

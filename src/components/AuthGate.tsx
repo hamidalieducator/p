@@ -36,6 +36,8 @@ export interface PcPairedPollPayload {
 
 interface AuthGateProps {
   onSignInGoogle: () => Promise<void>;
+  onSignInOwned?: (input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<void>;
+  legacyGoogle?: boolean;
   onJoinDirectRoom: (roomCode: string, displayName: string, mediaType: 'audio' | 'video') => void;
   onPcPaired: (
     payload: PcPairedPollPayload,
@@ -51,12 +53,18 @@ type QrPairingStatus = 'loading' | 'pending' | 'scanned' | 'approved' | 'rejecte
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   onSignInGoogle,
+  onSignInOwned,
+  legacyGoogle=true,
   onJoinDirectRoom,
   onPcPaired,
   initialRoomCode,
   authError,
   signingIn,
 }) => {
+  const [registerOwned,setRegisterOwned]=useState(false);
+  const [accountUsername,setAccountUsername]=useState('');
+  const [accountPassword,setAccountPassword]=useState('');
+  const [accountName,setAccountName]=useState('');
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
   const androidApkUrl = import.meta.env.VITE_ANDROID_APK_URL?.trim() || 'https://github.com/hamidalieducator/p/releases/download/downloads/paksap-android.apk';
   const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html';
@@ -382,7 +390,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </nav>
 
         <button
-          onClick={() => void onSignInGoogle()}
+          onClick={() => onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
         >
@@ -408,20 +416,33 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </h1>
 
             <p className="text-base text-[#8696A0] max-w-xl leading-relaxed">
-              Sign in with Google on a phone or desktop, or approve a one-time QR code from an authenticated device.
+              {onSignInOwned ? 'Sign in with a Paksap account. Link your other devices with a one-time QR code.' : 'Sign in with Google on a phone or desktop, or approve a one-time QR code from an authenticated device.'}
             </p>
 
-            <div className="flex flex-wrap items-center gap-4 pt-2">
-              <button
-                onClick={() => void onSignInGoogle()}
-                disabled={signingIn}
-                className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#00A884] text-[#0B141A] font-semibold text-sm rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap"
-              >
-                <KeyRound className="w-4 h-4" />
-                {signingIn ? 'Generating Device Keys...' : 'Continue with Google'}
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
+            {onSignInOwned && (
+              <form id="paksap-account-form" onSubmit={async(e)=>{
+                e.preventDefault();
+                await onSignInOwned({username:accountUsername,password:accountPassword,...(registerOwned?{displayName:accountName}:{})},registerOwned);
+                setAccountPassword('');
+              }} className="rounded-xl border border-[#2A3942] p-4 space-y-3 bg-[#111B21] max-w-lg">
+                <div className="grid grid-cols-2 gap-1 bg-[#0B141A] rounded-lg p-1">
+                  <button type="button" onClick={()=>setRegisterOwned(false)} className={`rounded-md px-3 py-2 text-sm ${!registerOwned?'bg-[#2A3942] text-[#E9EDEF]':'text-[#8696A0]'}`}>Sign in</button>
+                  <button type="button" onClick={()=>setRegisterOwned(true)} className={`rounded-md px-3 py-2 text-sm ${registerOwned?'bg-[#2A3942] text-[#E9EDEF]':'text-[#8696A0]'}`}>Create account</button>
+                </div>
+                {registerOwned && <label className="block text-xs text-[#AEBAC1]">Display name<input required maxLength={64} value={accountName} onChange={e=>setAccountName(e.target.value)} autoComplete="name" className="mt-1 block w-full rounded-lg border border-[#2A3942] bg-[#0B141A] p-2 text-sm text-[#E9EDEF]"/></label>}
+                <label className="block text-xs text-[#AEBAC1]">Username<input required minLength={3} maxLength={32} value={accountUsername} onChange={e=>setAccountUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} className="mt-1 block w-full rounded-lg border border-[#2A3942] bg-[#0B141A] p-2 text-sm text-[#E9EDEF]"/></label>
+                <label className="block text-xs text-[#AEBAC1]">Passphrase<input required minLength={registerOwned?15:1} maxLength={256} type="password" value={accountPassword} onChange={e=>setAccountPassword(e.target.value)} autoComplete={registerOwned?'new-password':'current-password'} className="mt-1 block w-full rounded-lg border border-[#2A3942] bg-[#0B141A] p-2 text-sm text-[#E9EDEF]"/></label>
+                {registerOwned && <p className="text-xs text-[#AEBAC1]">Choose a unique passphrase of at least 15 characters. Keep it safe: email recovery is not available. Your encryption identity stays on this device; use QR to link other devices.</p>}
+                <button type="submit" disabled={signingIn} className="w-full px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold text-sm disabled:opacity-50">{signingIn?'Connecting…':registerOwned?'Create Paksap account':'Sign in to Paksap'}</button>
+              </form>
+            )}
+            {legacyGoogle && (
+              <div className="flex flex-wrap items-center gap-4 pt-2">
+                <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
+                  <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : onSignInOwned ? 'Sign in to existing Google account' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             <div className="grid sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">

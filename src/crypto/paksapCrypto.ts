@@ -73,7 +73,7 @@ export async function getOrCreateIdentityBundle(uid: string): Promise<StoredIden
   return rotateIdentityBundle(uid);
 }
 
-export async function rotateIdentityBundle(uid: string): Promise<StoredIdentityBundle> {
+export async function generateIdentityBundle(): Promise<StoredIdentityBundle> {
   const signPair = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
     true,
@@ -102,6 +102,11 @@ export async function rotateIdentityBundle(uid: string): Promise<StoredIdentityB
     keyFingerprint,
   };
 
+  return bundle;
+}
+
+export async function rotateIdentityBundle(uid: string): Promise<StoredIdentityBundle> {
+  const bundle = await generateIdentityBundle();
   localStorage.setItem(`${STORAGE_PREFIX}${uid}`, JSON.stringify(bundle));
   return bundle;
 }

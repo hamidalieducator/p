@@ -62,6 +62,7 @@ import {
   encryptLinkedWorkspaceSnapshot,
   encryptMessageForPeer,
   getOrCreateIdentityBundle,
+  generateIdentityBundle,
   getOrCreatePrimaryDeviceId,
   rotateIdentityBundle,
   StoredIdentityBundle,
@@ -81,12 +82,9 @@ const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
-type PaksapLocalMessage = {
-  envelope: EncryptedMessageEnvelope;
-  plaintext: string;
-  verifiedSignature: boolean;
-  fileTransferComplete?: boolean;
-};
+import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, logoutOwned, getOwnedProfile, publishOwnedProfile,
+  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace } from '../services/ownedAccountClient';
+import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
 type PaksapP2PPacket =
   | { kind: 'paksap:message:v1'; envelope: EncryptedMessageEnvelope }
@@ -138,7 +136,11 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 
 export function usePaksapEngine() {
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | OwnedUser | null>(null);
+  const [ownedEnabled, setOwnedEnabled] = useState(false);
+  const [legacyGoogle, setLegacyGoogle] = useState(true);
+  const ownedUserRef = useRef<OwnedUser | null>(null);
+  const ownedWorkspaceRef = useRef<OwnedWorkspace | null>(null);
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
 
@@ -173,7 +175,7 @@ export function usePaksapEngine() {
   const activeIdentity: StoredIdentityBundle | null = identityBundle || pcDeviceIdentity;
   const isLinkedPcSession = Boolean(!firebaseUser && linkedPcSession);
 
-  useEffect(() => { activeUidRef.current = activeUid; }, [activeUid]);
+  useEffect(() => { activeUidRef.current = activeUid; deletedPeerRef.current.clear(); outboxAttemptRef.current.clear(); }, [activeUid]);
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
   useEffect(() => { peerProfilesRef.current = peerProfiles; }, [peerProfiles]);
   useEffect(() => { profileRef.current = profile; }, [profile]);
@@ -194,6 +196,12 @@ export function usePaksapEngine() {
   const wsRef = useRef<WebSocket | null>(null);
   const p2pTransportRef = useRef<P2PDataChannelTransport | null>(null);
   const p2pInboundQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const outboxBusyRef = useRef(new Set<string>());
+  const outboxAttemptRef = useRef(new Map<string, number>());
+  const registeredWsRef = useRef<WebSocket | null>(null);
+  const ownedSocketChallengeRef = useRef<{socket:WebSocket;nonce:string}|null>(null);
+  const flushOutboxRef = useRef<() => void>(() => {});
+  const deletedPeerRef = useRef(new Set<string>());
   const pendingFileAcksRef = useRef(new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: number }>());
   const rejectPendingFileAcks = (reason: string) => {
     for (const pending of pendingFileAcksRef.current.values()) { window.clearTimeout(pending.timer); pending.reject(new Error(reason)); }
@@ -322,14 +330,77 @@ export function usePaksapEngine() {
     setCallStats({ rttMs: null, bitrateKbps: null, resolution: null });
   }, [stopRingtone]);
 
-  // Listen to Firebase Auth state
+  // Prefer the first-party session when the opt-in account service is enabled.
+  // Legacy Google authentication remains available for existing accounts.
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-    });
-    return unsub;
+    let stopped=false;
+    let unsub: (()=>void)|undefined;
+    void (async()=>{
+      const capability=await ownedAccountCapability();
+      if(stopped)return;
+      setOwnedEnabled(capability.enabled);setLegacyGoogle(capability.legacyGoogle);
+      if(capability.enabled){
+        const user=await restoreOwnedUser();
+        if(stopped)return;
+        if(user){
+          ownedUserRef.current=user;
+          setFirebaseUser(user);
+          setAuthReady(true);
+          return;
+        }
+      }
+      if(!capability.legacyGoogle){setAuthReady(true);return;}
+      unsub=onAuthStateChanged(auth,user=>{
+        if(!stopped&&!ownedUserRef.current){setFirebaseUser(user);setAuthReady(true);}
+      });
+    })();
+    return ()=>{stopped=true;unsub?.();};
   }, []);
+
+  const applyOwnedWorkspace = (workspace: OwnedWorkspace) => {
+    ownedWorkspaceRef.current=workspace;
+    setContacts(workspace.contacts);
+    setBlockedList(workspace.blocked);
+    setCallHistory(workspace.calls);
+    setPrivateSettings(workspace.settings);
+  };
+
+  const updateOwnedWorkspace = async (user:OwnedUser, change:(workspace:OwnedWorkspace)=>OwnedWorkspace) => {
+    const workspace=await mutateOwnedWorkspace(user,change);
+    if(ownedUserRef.current===user)applyOwnedWorkspace(workspace);
+    return workspace;
+  };
+
+  // New accounts: a minimal public directory plus encrypted local keys,
+  // contacts, block lists, call records and preferences. Never use Firestore.
+  useEffect(()=>{
+    if(!authReady||!isOwnedUser(firebaseUser))return;
+    const user=firebaseUser;
+    let stopped=false;
+    void (async()=>{
+      try {
+        let remote=await getOwnedProfile(user);
+        let bundle=await loadOwnedIdentity(user.uid);
+        if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
+          throw new Error('Your account identity is on another device. Sign in on that device or use QR linking; keys are never silently replaced.');
+        }
+        if(!bundle){
+          bundle=await generateIdentityBundle();
+          await saveOwnedIdentity(user.uid,bundle);
+        }
+        if(!remote)remote=await publishOwnedProfile(user,bundle);
+        const workspace=await loadOwnedWorkspace(user);
+        if(stopped||ownedUserRef.current!==user)return;
+        setIdentityBundle(bundle);
+        setProfile(remote);
+        applyOwnedWorkspace(workspace);
+        if(workspace.settings.appLockEnabled&&workspace.settings.appLockPinHash)setIsAppLocked(true);
+      }catch(error){
+        if(!stopped)setAuthError(error instanceof Error?error.message:'Cannot open this account.');
+      }
+    })();
+    return()=>{stopped=true;};
+  },[authReady,firebaseUser]);
 
   // Bootstrap User Identity Keys + Firestore Public Profile + Private Settings
   useEffect(() => {
@@ -345,6 +416,7 @@ export function usePaksapEngine() {
       return;
     }
 
+    if (isOwnedUser(firebaseUser)) return;
     let cancelled = false;
     const uid = firebaseUser.uid;
 
@@ -449,7 +521,7 @@ export function usePaksapEngine() {
 
   // Firestore Real-time Listeners (Profile, Private Settings, Contacts, Blocked, Calls)
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+    if (!authReady || !firebaseUser || isOwnedUser(firebaseUser)) return;
     const uid = firebaseUser.uid;
 
     const unsubProfile = onSnapshot(
@@ -674,7 +746,7 @@ export function usePaksapEngine() {
 
   // Fetch public key bundles & privacy profiles for contacts
   useEffect(() => {
-    if (!authReady || !firebaseUser || contacts.length === 0) return;
+    if (!authReady || !firebaseUser || isOwnedUser(firebaseUser) || contacts.length === 0) return;
     let cancelled = false;
     const loadPeers = async () => {
       const next: Record<string, UserPublicProfile> = {};
@@ -841,6 +913,11 @@ export function usePaksapEngine() {
     }) => {
       if (!firebaseUser) return;
       const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      if(isOwnedUser(firebaseUser)){
+        const user=firebaseUser;
+        try {await updateOwnedWorkspace(user,w=>({...w,calls:[{id:callId,ownerId:user.uid,...params,createdAtMs:Date.now()},...w.calls].slice(0,500)}));}catch{/* Local log failure must not interrupt calls. */}
+        return;
+      }
       try {
         await setDoc(doc(db, 'users', firebaseUser.uid, 'calls', callId), {
           ownerId: firebaseUser.uid,
@@ -904,7 +981,7 @@ export function usePaksapEngine() {
   const handleIncomingP2PPacket = async (peerUid: string, payload: unknown) => {
     const ownerUid = activeUidRef.current;
     const identity = activeIdentityRef.current;
-    if (!ownerUid || !identity || !peerUid || blockedUidSetRef.current.has(peerUid)) return;
+    if (!ownerUid || !identity || !peerUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) return;
     if (!payload || typeof payload !== 'object') return;
     const packet = payload as Record<string, unknown>;
     const transport = p2pTransportRef.current;
@@ -959,10 +1036,12 @@ export function usePaksapEngine() {
         const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
         const row = rows.find((item) => item.payload.envelope.id === messageId && item.payload.envelope.senderUid === ownerUid);
         if (!row) return;
-        const updated = { ...row.payload, envelope: { ...row.payload.envelope, status } };
+        const updated = applyDeliveryReceipt(row.payload, ownerUid, peerUid, status);
+        if (!updated || activeUidRef.current !== ownerUid) return;
         await saveLocalMessage({ ...row, payload: updated });
+        outboxAttemptRef.current.delete(ownerUid + ':' + peerUid + ':' + messageId);
         if (activePeerUidRef.current === peerUid) {
-          setMessages((previous) => previous.map((item) => item.id === messageId ? { ...item, status } : item));
+          setMessages((previous) => previous.map((item) => item.id === messageId ? { ...item, status: updated.envelope.status } : item));
         }
       } catch (error) { console.warn('Could not update local P2P receipt:', error); }
       return;
@@ -989,6 +1068,21 @@ export function usePaksapEngine() {
         ? 'read' : 'delivered';
       const storedEnvelope = { ...envelope, status: nextStatus };
       const conversationId = getDeterministicConvId(ownerUid, peerUid);
+      // A retry may arrive after the previous receipt was lost. Re-acknowledge
+      // the original message without replacing its local state.
+      const existing = (await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid))
+        .find(row => row.payload.envelope.id === envelope.id);
+      if (existing) {
+        const prior = existing.payload.envelope;
+        if (prior.senderUid !== peerUid || prior.recipientUid !== ownerUid ||
+            prior.signature !== envelope.signature || prior.ciphertext !== envelope.ciphertext) return;
+        if (envelope.msgType !== 'file' && transport?.isConnected(peerUid)) transport.send(peerUid, {
+          kind: 'paksap:receipt:v1', messageId: envelope.id,
+          status: prior.status === 'read' ? 'read' : 'delivered',
+        } satisfies PaksapP2PPacket);
+        return;
+      }
+      if (activeUidRef.current !== ownerUid) return;
       await saveLocalMessage({
         id: `${ownerUid}:${envelope.id}`, conversationId, createdAt: envelope.createdAtMs, ownerId: ownerUid,
         payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true } satisfies PaksapLocalMessage,
@@ -1001,12 +1095,28 @@ export function usePaksapEngine() {
           expiresAtMs: envelope.expiresAtMs, createdAtMs: envelope.createdAtMs,
         }].sort((a, b) => a.createdAtMs - b.createdAtMs));
       }
-      if (transport?.isConnected(peerUid)) transport.send(peerUid, {
+      if (envelope.msgType !== 'file' && transport?.isConnected(peerUid)) transport.send(peerUid, {
         kind: 'paksap:receipt:v1', messageId: envelope.id, status: nextStatus,
       } satisfies PaksapP2PPacket);
     } catch (error) {
       console.warn('Rejected an invalid incoming P2P message:', error instanceof Error ? error.message : 'decryption failed');
     }
+  };
+
+  const registerOwnedSocket = async (ws:WebSocket,user:OwnedUser) => {
+    const challenge=ownedSocketChallengeRef.current;
+    const identity=activeIdentityRef.current, profile=profileRef.current;
+    if(challenge?.socket!==ws||!identity||!profile||activeUidRef.current!==user.uid)return;
+    try{
+      const deviceId=getOrCreatePrimaryDeviceId(user.uid);
+      const idToken=await user.getIdToken();
+      const deviceProof=await signOwnedSocketChallenge(user,identity,deviceId,challenge.nonce);
+      if(ws.readyState!==WebSocket.OPEN||wsRef.current!==ws||ownedUserRef.current!==user)return;
+      ws.send(JSON.stringify({type:'auth:register',uid:user.uid,idToken,deviceId,deviceProof,
+        paksapCode:profile.paksapCode,displayName:profile.displayName,keyFingerprint:identity.keyFingerprint,
+        identityKeyPub:identity.identitySignPub,ecdhKeyPub:identity.ecdhPub,
+        contacts:contactsRef.current.map(c=>c.contactUid),blocked:[...blockedUidSetRef.current]}));
+    }catch(error){setAuthError(error instanceof Error?error.message:'Device authentication failed.');}
   };
 
   // Connect & maintain WebSocket signaling
@@ -1033,31 +1143,33 @@ export function usePaksapEngine() {
       p2pTransportRef.current = transport;
 
       ws.onopen = async () => {
-        if (activeUid && profile && activeIdentity) {
+        if(isOwnedUser(firebaseUser))return; // Wait for the server's per-socket challenge.
+        const liveUid=activeUidRef.current, liveProfile=profileRef.current, liveIdentity=activeIdentityRef.current;
+        if (liveUid && liveProfile && liveIdentity) {
           try {
             const idToken = firebaseUser ? await firebaseUser.getIdToken() : '';
             if (ws.readyState !== WebSocket.OPEN) return;
             ws.send(
               JSON.stringify({
                 type: 'auth:register',
-                uid: activeUid,
+                uid: liveUid,
                 idToken,
-                deviceId: linkedPcSession?.deviceId || primaryDeviceId || '',
+                deviceId: linkedPcSession?.deviceId || (firebaseUser ? getOrCreatePrimaryDeviceId(liveUid) : primaryDeviceId) || '',
                 pcSessionToken: linkedPcSession?.pcSessionToken || '',
-                paksapCode: profile.paksapCode,
-                displayName: profile.displayName,
-                keyFingerprint: activeIdentity.keyFingerprint,
-                identityKeyPub: activeIdentity.identitySignPub,
-                ecdhKeyPub: activeIdentity.ecdhPub,
+                paksapCode: liveProfile.paksapCode,
+                displayName: liveProfile.displayName,
+                keyFingerprint: liveIdentity.keyFingerprint,
+                identityKeyPub: liveIdentity.identitySignPub,
+                ecdhKeyPub: liveIdentity.ecdhPub,
                 privacy: {
-                  privacyLastSeen: profile.privacyLastSeen,
-                  privacyPhoto: profile.privacyPhoto,
-                  privacyAbout: profile.privacyAbout,
-                  privacyCalls: profile.privacyCalls,
-                  readReceipts: profile.readReceipts,
+                  privacyLastSeen: liveProfile.privacyLastSeen,
+                  privacyPhoto: liveProfile.privacyPhoto,
+                  privacyAbout: liveProfile.privacyAbout,
+                  privacyCalls: liveProfile.privacyCalls,
+                  readReceipts: liveProfile.readReceipts,
                 },
-                contacts: contacts.map((c) => c.contactUid),
-                blocked: blockedList.map((b) => b.blockedUid),
+                contacts: contactsRef.current.map((c) => c.contactUid),
+                blocked: [...blockedUidSetRef.current],
               })
             );
             const currentPeer = activePeerUidRef.current;
@@ -1079,6 +1191,11 @@ export function usePaksapEngine() {
         }
         const type = String(msg.type || '');
 
+        if(type==='auth:challenge'&&isOwnedUser(firebaseUser)&&typeof msg.nonce==='string'){
+          ownedSocketChallengeRef.current={socket:ws,nonce:msg.nonce};
+          await registerOwnedSocket(ws,firebaseUser);
+          return;
+        }
         if (type === 'rtc:offer' || type === 'rtc:answer' || type === 'rtc:ice' || type === 'rtc:hangup') {
           const fromUid = typeof msg.fromUid === 'string' ? msg.fromUid : '';
           const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
@@ -1094,11 +1211,22 @@ export function usePaksapEngine() {
         }
         if (type === 'rtc:unavailable' || type === 'rtc:error') {
           const targetUid = typeof msg.targetUid === 'string' ? msg.targetUid : '';
-          if (targetUid) setP2pConnectionMap((previous) => ({ ...previous, [targetUid]: 'failed' }));
+          if (targetUid) {
+            p2pTransportRef.current?.rejectAttempt(targetUid, typeof msg.sessionId === 'string' ? msg.sessionId : undefined);
+            setP2pConnectionMap((previous) => ({ ...previous, [targetUid]: 'failed' }));
+          }
           return;
         }
 
+        if (type === 'auth:error' && isOwnedUser(firebaseUser)) {
+          registeredWsRef.current=null;ownedUserRef.current=null;ownedWorkspaceRef.current=null;
+          transport.closeAll();cleanupCallMedia();setActiveCall(null);setFirebaseUser(null);setProfile(null);setIdentityBundle(null);setPrivateSettings(null);setContacts([]);setBlockedList([]);setMessages([]);setCallHistory([]);setPeerProfiles({});setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});
+          setAuthError('PAKSAP account authentication failed. Please sign in again.');
+          return;
+        }
         if (type === 'auth:ready') {
+          registeredWsRef.current = ws;
+          flushOutboxRef.current();
           const peer = activePeerUidRef.current;
           if (peer && peer !== ECHO_BOT_UID && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'presence:query', targetUid: peer }));
           return;
@@ -1111,6 +1239,8 @@ export function usePaksapEngine() {
           setPcDeviceIdentity(null);
           setProfile(null);
           setPrivateSettings(null);
+          registeredWsRef.current = null;
+          transport.closeAll();
           setContacts([]);
           setBlockedList([]);
           setCallHistory([]);
@@ -1412,6 +1542,8 @@ export function usePaksapEngine() {
       };
 
       ws.onclose = () => {
+        if(ownedSocketChallengeRef.current?.socket===ws)ownedSocketChallengeRef.current=null;
+        if (registeredWsRef.current === ws) registeredWsRef.current = null;
         rejectPendingFileAcks('The signaling connection closed during file transfer.');
         if (p2pTransportRef.current === transport) { transport.closeAll(); p2pTransportRef.current = null; }
         if (!closedByUnmount) {
@@ -1437,6 +1569,7 @@ export function usePaksapEngine() {
     if (!ws || ws.readyState !== WebSocket.OPEN || !activeUid || !profile || !activeIdentity) {
       return;
     }
+    if(isOwnedUser(firebaseUser)){void registerOwnedSocket(ws,firebaseUser);return;}
     void (async () => {
       try {
         const idToken = firebaseUser ? await firebaseUser.getIdToken() : '';
@@ -1496,8 +1629,8 @@ export function usePaksapEngine() {
     if (activePeerUid === ECHO_BOT_UID) { setMessages(echoMessages); return; }
     let cancelled = false;
     setMessages([]);
-    setDisappearingSeconds(privateSettings?.defaultDisappearingSeconds || 0);
     const conversationId = getDeterministicConvId(activeUid, activePeerUid);
+    setDisappearingSeconds(ownedWorkspaceRef.current?.disappearing[conversationId] ?? privateSettings?.defaultDisappearingSeconds ?? 0);
     void readLocalMessages<PaksapLocalMessage>(conversationId, activeUid).then(async (rows) => {
       if (cancelled) return;
       const now = Date.now();
@@ -1521,6 +1654,7 @@ export function usePaksapEngine() {
           verifiedSignature: row.payload.verifiedSignature, ratchetCounter: row.payload.envelope.ratchetCounter,
           expiresAtMs: row.payload.envelope.expiresAtMs, createdAtMs: row.payload.envelope.createdAtMs,
           fileTransferComplete: row.payload.fileTransferComplete,
+          ...(row.payload.pendingDelivery ? { status: 'queued' as const } : {}),
         }));
       setMessages((previous) => {
         const known = new Set(restored.map((message) => message.id));
@@ -1564,10 +1698,23 @@ export function usePaksapEngine() {
   }, [activeUid, activePeerUid, messages]);
 
   // --- Actions ---
+  const signInOwned = async (input:{username:string;password:string;displayName?:string}, register:boolean) => {
+    setAuthError('');setSigningIn(true);
+    try {
+      const user=await authenticateOwned(input,register);
+      ownedUserRef.current=user;
+      setProfile(null); setPrivateSettings(null);setIdentityBundle(null);setPeerProfiles({});setContacts([]);setBlockedList([]);setCallHistory([]);setMessages([]);setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});ownedWorkspaceRef.current=null;
+      setFirebaseUser(user);
+    }catch(error){setAuthError(error instanceof Error?error.message:'PAKSAP sign-in failed.');}
+    finally{setSigningIn(false);}
+  };
+
   const signInWithGoogle = async () => {
+    if(!legacyGoogle){setAuthError('Use your PAKSAP account to sign in.');return;}
     setAuthError('');
     setSigningIn(true);
     try {
+      if(ownedUserRef.current){await logoutOwned(ownedUserRef.current);ownedUserRef.current=null;setFirebaseUser(null);}
       if (Capacitor.isNativePlatform()) {
         const result = await FirebaseAuthentication.signInWithGoogle({
           skipNativeAuth: true,
@@ -1578,12 +1725,10 @@ export function usePaksapEngine() {
           throw new Error('Google Sign-In did not return an ID token.');
         }
 
-        await signInWithCredential(
-          auth,
-          GoogleAuthProvider.credential(idToken)
-        );
+        const signed = await signInWithCredential(auth,GoogleAuthProvider.credential(idToken));
+        setFirebaseUser(signed.user);
       } else {
-        await signInWithPopup(auth, googleProvider);
+        setFirebaseUser((await signInWithPopup(auth, googleProvider)).user);
       }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
@@ -1599,7 +1744,13 @@ export function usePaksapEngine() {
     }
     cleanupCallMedia();
     setActiveCall(null);
+    if(isOwnedUser(firebaseUser)){
+      try {await logoutOwned(firebaseUser);}catch(error){setAuthError(error instanceof Error?error.message:'Logout failed.');return;}
+      ownedUserRef.current=null;ownedWorkspaceRef.current=null;setFirebaseUser(null);setMessages([]);setContacts([]);setBlockedList([]);setCallHistory([]);setPeerProfiles({});setProfile(null);setIdentityBundle(null);setPrivateSettings(null);setPrimaryDeviceId(null);setLinkedDevices([]);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});
+      return;
+    }
     await firebaseSignOut(auth);
+    setFirebaseUser(null);
   };
 
   const addContactByCode = async (
@@ -1612,6 +1763,19 @@ export function usePaksapEngine() {
       return { ok: false, error: 'You cannot add your own Paksap code.' };
     }
     try {
+      if(isOwnedUser(firebaseUser)){
+        const user=firebaseUser;
+        const peer=await lookupOwnedPeer(user,'code',cleanCode);
+        if(peer.uid===user.uid)throw new Error('Cannot add your own account.');
+        const contact:ContactEntry={id:peer.uid,ownerId:user.uid,contactUid:peer.uid,alias:(alias||peer.displayName).slice(0,64),
+          paksapCode:peer.paksapCode,verifiedFingerprint:peer.keyFingerprint,isVerified:false,isMuted:false,
+          photoUrl:peer.photoUrl,about:peer.about,ecdhKeyPub:peer.ecdhKeyPub,identityKeyPub:peer.identityKeyPub,
+          liveKeyFingerprint:peer.keyFingerprint,privacyLastSeen:peer.privacyLastSeen,privacyPhoto:peer.privacyPhoto,
+          privacyAbout:peer.privacyAbout,privacyCalls:peer.privacyCalls,readReceipts:peer.readReceipts};
+        await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==peer.uid),contact]}));
+        deletedPeerRef.current.delete(peer.uid);setActivePeerUid(peer.uid);
+        return {ok:true};
+      }
       const dirSnap = await getDoc(doc(db, 'directory', cleanCode));
       if (!dirSnap.exists()) {
         return { ok: false, error: `No user registered with code ${cleanCode}.` };
@@ -1631,6 +1795,7 @@ export function usePaksapEngine() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      deletedPeerRef.current.delete(dir.uid);
       setActivePeerUid(dir.uid);
       return { ok: true };
     } catch (err) {
@@ -1742,28 +1907,13 @@ export function usePaksapEngine() {
       return { ok: true };
     }
 
-    if (firebaseUser) {
-      try {
-        await firebaseUser.reload();
-        await firebaseUser.getIdToken(true);
-      } catch (authErr) {
-        return { ok: false, error: authErr instanceof Error ? authErr.message : 'Authentication refresh failed.' };
-      }
-      if (!firebaseUser.emailVerified) {
-        return { ok: false, error: 'Your Google/email account is not verified. Verify your email, then sign in again.' };
-      }
-    } else if (!linkedPcSession) {
-      return { ok: false, error: 'An authenticated device session is required before sending.' };
+    if (firebaseUser && !isOwnedUser(firebaseUser) && !firebaseUser.emailVerified) {
+      return { ok: false, error: 'Verify your account before sending.' };
     }
-
-    // Direct WebRTC DataChannel delivery. No Firestore message write or WS message relay.
+    if (!firebaseUser && !linkedPcSession) return { ok: false, error: 'An authenticated device session is required.' };
     const peerPub = selectedContact.ecdhKeyPub;
-    if (!peerPub) return { ok: false, error: 'The contact encryption key is missing. Refresh the contact profile and try again.' };
+    if (!peerPub) return { ok: false, error: 'The contact encryption key is missing. Reconnect the contact first.' };
     const peerUid = selectedContact.contactUid;
-    const transport = p2pTransportRef.current;
-    if (!presenceMap[peerUid]?.online || !transport?.isConnected(peerUid)) {
-      return { ok: false, error: 'Recipient is offline or the direct connection is not ready. Message was not queued.' };
-    }
 
     try {
       const env = await encryptMessageForPeer({
@@ -1779,20 +1929,16 @@ export function usePaksapEngine() {
       const localId = `${activeUid}:${envelope.id}`;
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: activeUid,
-        payload: { envelope, plaintext: trimmed, verifiedSignature: true } satisfies PaksapLocalMessage,
+        payload: { envelope, plaintext: trimmed, verifiedSignature: true, pendingDelivery: true } satisfies PaksapLocalMessage,
       });
-      if (!presenceMap[peerUid]?.online || !transport.isConnected(peerUid)) {
-        await deleteLocalMessage(localId);
-        return { ok: false, error: 'Recipient disconnected before delivery. Message was not queued.' };
-      }
-      try { transport.send(peerUid, { kind: 'paksap:message:v1', envelope } satisfies PaksapP2PPacket); }
-      catch (sendError) { await deleteLocalMessage(localId); throw sendError; }
+      if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
-      setMessages((previous) => [...previous, {
+      if (activePeerUidRef.current === peerUid) setMessages((previous) => [...previous, {
         id: envelope.id, senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
-        msgType, status: 'sent' as const, verifiedSignature: true, ratchetCounter: nextCounter,
+        msgType, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
         expiresAtMs, createdAtMs,
       }].sort((a, b) => a.createdAtMs - b.createdAtMs));
+      flushOutboxRef.current();
       return { ok: true };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -1815,7 +1961,7 @@ export function usePaksapEngine() {
     let completedBytes = 0;
     onProgress?.(progressStart);
     for (let index = 0; index < manifest.chunkCount; index++) {
-      if (!transport.isConnected(peerUid)) throw new Error('The direct connection closed. The encrypted transfer is saved locally; reconnect and resume it.');
+      if (activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid) || !transport.isConnected(peerUid)) throw new Error('The direct connection closed. The encrypted transfer is saved locally; reconnect and resume it.');
       const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
       const data = encodeEncryptedChunk(encrypted);
       const packet: PaksapP2PPacket = {
@@ -1856,8 +2002,8 @@ export function usePaksapEngine() {
   const markFileTransferComplete = async (conversationId: string, ownerUid: string, messageId: string) => {
     const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
     const row = rows.find(item => item.payload.envelope.id === messageId);
-    if (row) await saveLocalMessage({ ...row, payload: { ...row.payload, fileTransferComplete: true } });
-    setMessages(previous => previous.map(message => message.id === messageId ? { ...message, fileTransferComplete: true } : message));
+    if (row) await saveLocalMessage({ ...row, payload: completeQueuedFile(row.payload) });
+    if (activeUidRef.current === ownerUid) setMessages(previous => previous.map(message => message.id === messageId ? { ...message, fileTransferComplete: true, status: 'delivered' } : message));
   };
 
   const sendFile = async (
@@ -1870,17 +2016,11 @@ export function usePaksapEngine() {
     if (selectedContact.contactUid === ECHO_BOT_UID) return { ok: false, error: 'Files can be sent to real Paksap contacts, not Echo Vault.' };
     if (blockedUidSet.has(selectedContact.contactUid)) return { ok: false, error: 'This contact is blocked.' };
     if (!selectedContact.ecdhKeyPub) return { ok: false, error: 'The contact encryption key is missing. Refresh the contact profile and try again.' };
-    if (!firebaseUser.emailVerified) return { ok: false, error: 'Verify your account email before sending files.' };
+    if (!isOwnedUser(firebaseUser) && !firebaseUser.emailVerified) return { ok: false, error: 'Verify your account email before sending files.' };
 
     const peerUid = selectedContact.contactUid;
     const conversationId = getDeterministicConvId(firebaseUser.uid, peerUid);
-    const transport = p2pTransportRef.current;
-    if (!presenceMap[peerUid]?.online || !transport?.isConnected(peerUid)) {
-      return { ok: false, error: 'Recipient is offline or the direct connection is not ready. File was not queued.' };
-    }
-
     try {
-      await firebaseUser.getIdToken(true);
       const manifest = await createEncryptedFileManifest({ file, conversationId, senderUid: firebaseUser.uid, recipientUid: peerUid });
       const nextCounter = ratchetCounter + 1;
       const descriptor = `PAKSAP_FILE_V1:${JSON.stringify(manifest)}`;
@@ -1906,28 +2046,96 @@ export function usePaksapEngine() {
         });
         onProgress?.(Math.round(((index + 1) / manifest.chunkCount) * 20));
       }
-      if (!transport.isConnected(peerUid)) throw new Error('The direct connection closed while preparing the encrypted file. Reconnect and send the file again.');
       const localId = `${firebaseUser.uid}:${envelope.id}`;
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: firebaseUser.uid,
-        payload: { envelope, plaintext: descriptor, verifiedSignature: true, fileTransferComplete: false } satisfies PaksapLocalMessage,
+        payload: { envelope, plaintext: descriptor, verifiedSignature: true, fileTransferComplete: false, pendingDelivery: true } satisfies PaksapLocalMessage,
       });
-      transport.send(peerUid, { kind: 'paksap:message:v1', envelope } satisfies PaksapP2PPacket);
+      if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
-      setMessages(previous => [...previous, {
+      if (activePeerUidRef.current === peerUid) setMessages(previous => [...previous, {
         id: envelope.id, senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor,
-        msgType: 'file' as const, status: 'sent' as const, verifiedSignature: true, ratchetCounter: nextCounter,
+        msgType: 'file' as const, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
         expiresAtMs, createdAtMs, fileTransferComplete: false,
       }].sort((a, b) => a.createdAtMs - b.createdAtMs));
 
-      await transmitStoredFileChunks(manifest, conversationId, firebaseUser.uid, peerUid, peerUid, transport, onProgress, 20, 80);
-      await markFileTransferComplete(conversationId, firebaseUser.uid, envelope.id);
+      onProgress?.(100);
+      flushOutboxRef.current();
       return { ok: true };
     } catch (error) {
       console.error('Paksap direct P2P file transfer failed:', error);
       return { ok: false, error: error instanceof Error ? error.message : 'The file could not be sent directly.' };
     }
   };
+
+  // Poll encrypted history for pending messages, even if the conversation is
+  // not selected. A successful browser send alone never retires the queue.
+  useEffect(() => {
+    if (!activeUid || !activeIdentity || !authReady) return;
+    const owner = activeUid;
+    let stopped = false;
+    const tick = () => {
+      const transport = p2pTransportRef.current;
+      const socket = wsRef.current;
+      if (stopped || !transport || !socket || registeredWsRef.current !== socket ||
+          socket.readyState !== WebSocket.OPEN || activeUidRef.current !== owner) return;
+      for (const [key, timestamp] of outboxAttemptRef.current) if (Date.now() - timestamp > 60000) outboxAttemptRef.current.delete(key);
+      for (const contact of contactsRef.current) {
+        const peer = contact.contactUid;
+        const key = owner + ':' + peer;
+        if (!peer || peer === ECHO_BOT_UID || blockedUidSetRef.current.has(peer) ||
+            deletedPeerRef.current.has(peer) || outboxBusyRef.current.has(key)) continue;
+        outboxBusyRef.current.add(key);
+        void (async () => {
+          const conversationId = getDeterministicConvId(owner, peer);
+          const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, owner);
+          const pending = rows.filter(row => isPendingDelivery(row, owner, peer));
+          const valid = () => !stopped && activeUidRef.current === owner && p2pTransportRef.current === transport &&
+            !blockedUidSetRef.current.has(peer) && !deletedPeerRef.current.has(peer) &&
+            contactsRef.current.some(c => c.contactUid === peer);
+          if (!valid() || !pending.length) return;
+          if (!transport.isConnected(peer)) {
+            // Presence may be hidden by privacy settings. Try authenticated
+            // signaling, without exposing presence or storing content remotely.
+            if (Date.now() - (outboxAttemptRef.current.get(key) || 0) > 12000) {
+              outboxAttemptRef.current.set(key, Date.now());
+              await transport.connect(peer).catch(() => {});
+            }
+            return;
+          }
+          for (const row of pending) {
+            if (!valid() || !transport.isConnected(peer)) break;
+            const current = (await readLocalMessages<PaksapLocalMessage>(conversationId, owner)).find(r => r.id === row.id);
+            if (!current || !isPendingDelivery(current, owner, peer) || !valid()) continue;
+            const { envelope, plaintext } = current.payload;
+            const messageKey = key + ':' + envelope.id;
+            if (Date.now() - (outboxAttemptRef.current.get(messageKey) || 0) < 12000) continue;
+            outboxAttemptRef.current.set(messageKey, Date.now());
+            await transport.sendWithBackpressure(peer, { kind: 'paksap:message:v1', envelope });
+            if (valid() && activePeerUidRef.current === peer) setMessages(previous => previous.map(message =>
+              message.id === envelope.id && message.status === 'queued' ? { ...message, status: 'sent' } : message));
+            if (envelope.msgType === 'file') {
+              const manifest = JSON.parse(plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
+              if (!isValidFileManifest(manifest) || manifest.storagePath !== `conversations/${conversationId}/files/${owner}/${peer}/${manifest.fileId}`) continue;
+              await transmitStoredFileChunks(manifest, conversationId, owner, peer, peer, transport);
+              if (valid()) { await markFileTransferComplete(conversationId, owner, envelope.id); outboxAttemptRef.current.delete(messageKey); }
+            }
+          }
+        })().catch(error => console.warn('Encrypted outgoing delivery will retry:', error instanceof Error ? error.message : error))
+          .finally(() => outboxBusyRef.current.delete(key));
+      }
+    };
+    flushOutboxRef.current = tick;
+    const timer = window.setInterval(tick, 5000);
+    window.addEventListener('online', tick);
+    tick();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener('online', tick);
+      flushOutboxRef.current = () => {};
+    };
+  }, [activeUid, activeIdentity, authReady]);
 
   const resumeFileTransfer = async (
     descriptor: string,
@@ -1947,6 +2155,7 @@ export function usePaksapEngine() {
       const row = rows.find(item => item.payload.envelope.msgType === 'file' && item.payload.envelope.senderUid === activeUid &&
         item.payload.envelope.recipientUid === peerUid && item.payload.plaintext === descriptor);
       if (!row) throw new Error('The original encrypted file transfer is not available on this device.');
+      if (row.payload.pendingDelivery) { flushOutboxRef.current(); return { ok: true }; }
       if (row.payload.envelope.expiresAtMs > 0 && row.payload.envelope.expiresAtMs <= Date.now()) throw new Error('This file transfer has expired and cannot be resumed.');
       transport.send(peerUid, { kind: 'paksap:message:v1', envelope: row.payload.envelope } satisfies PaksapP2PPacket);
       await transmitStoredFileChunks(manifest, conversationId, activeUid, peerUid, peerUid, transport, onProgress);
@@ -1994,6 +2203,7 @@ export function usePaksapEngine() {
   };
 
   const sendTyping = (isTyping: boolean) => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN || registeredWsRef.current !== wsRef.current) return;
     if (!selectedContact || selectedContact.contactUid === ECHO_BOT_UID) return;
     if (blockedUidSet.has(selectedContact.contactUid)) return;
     wsRef.current?.send(
@@ -2499,6 +2709,12 @@ export function usePaksapEngine() {
   }) => {
     if (!firebaseUser) return;
     try {
+      if(isOwnedUser(firebaseUser)){
+        const user=firebaseUser;
+        p2pTransportRef.current?.closePeer(params.targetUid);
+        await updateOwnedWorkspace(user,w=>({...w,blocked:[...w.blocked.filter(b=>b.blockedUid!==params.targetUid),{ownerId:user.uid,blockedUid:params.targetUid,displayName:params.displayName,reason:params.reason,reported:params.report,createdAt:Date.now()}]}));
+        return;
+      }
       await setDoc(doc(db, 'users', firebaseUser.uid, 'blocked', params.targetUid), {
         ownerId: firebaseUser.uid,
         blockedUid: params.targetUid,
@@ -2515,6 +2731,7 @@ export function usePaksapEngine() {
   const unblockUser = async (blockedUid: string) => {
     if (!firebaseUser) return;
     try {
+      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,blocked:w.blocked.filter(b=>b.blockedUid!==blockedUid)}));return;}
       await deleteDoc(doc(db, 'users', firebaseUser.uid, 'blocked', blockedUid));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${firebaseUser.uid}/blocked/${blockedUid}`);
@@ -2524,6 +2741,7 @@ export function usePaksapEngine() {
   const updateProfileInfo = async (updates: { displayName: string; about: string }) => {
     if (!firebaseUser || !profile) return;
     try {
+      if(isOwnedUser(firebaseUser)){setProfile(await updateOwnedProfile(firebaseUser,updates));return;}
       await updateDoc(doc(db, 'users', firebaseUser.uid), {
         displayName: updates.displayName,
         about: updates.about,
@@ -2549,6 +2767,7 @@ export function usePaksapEngine() {
   }) => {
     if (!firebaseUser) return;
     try {
+      if(isOwnedUser(firebaseUser)){setProfile(await updateOwnedProfile(firebaseUser,updates));return;}
       await updateDoc(doc(db, 'users', firebaseUser.uid), {
         ...updates,
         updatedAt: serverTimestamp(),
@@ -2561,6 +2780,7 @@ export function usePaksapEngine() {
   const updatePrivateSettings = async (updates: Partial<UserPrivateSettings>) => {
     if (!firebaseUser || !privateSettings) return;
     try {
+      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,settings:{...w.settings,...updates,ownerId:w.settings.ownerId,email:w.settings.email}}));return;}
       await updateDoc(doc(db, 'users', firebaseUser.uid, 'private', 'settings'), {
         securityNotifications:
           updates.securityNotifications ?? privateSettings.securityNotifications,
@@ -2579,6 +2799,7 @@ export function usePaksapEngine() {
 
   const rotateMyIdentityKeys = async () => {
     if (!firebaseUser || !profile) return;
+    if(isOwnedUser(firebaseUser)){throw new Error('First-party key rotation is disabled in this pilot until device recovery and queued delivery are validated.');}
     const rotated = await rotateIdentityBundle(firebaseUser.uid);
     setIdentityBundle(rotated);
     try {
@@ -2598,9 +2819,28 @@ export function usePaksapEngine() {
     }
   };
 
+  const deleteContact = async (contact: ContactEntry): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser || contact.contactUid === ECHO_BOT_UID || contact.ownerId !== firebaseUser.uid) {
+      return { ok: false, error: 'Sign in on your primary device to remove this contact.' };
+    }
+    try {
+      deletedPeerRef.current.add(contact.contactUid);
+      p2pTransportRef.current?.closePeer(contact.contactUid);
+      if(isOwnedUser(firebaseUser))await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.filter(c=>c.contactUid!==contact.contactUid)}));
+      else await deleteDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id));
+      setContacts(previous => previous.filter(c => c.contactUid !== contact.contactUid));
+      if (activePeerUidRef.current === contact.contactUid) setActivePeerUid(ECHO_BOT_UID);
+      return { ok: true };
+    } catch (error) {
+      deletedPeerRef.current.delete(contact.contactUid);
+      return { ok: false, error: error instanceof Error ? error.message : 'Contact could not be removed.' };
+    }
+  };
+
   const toggleContactVerified = async (contact: ContactEntry) => {
     if (!firebaseUser || contact.contactUid === ECHO_BOT_UID) return;
     try {
+      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isVerified:!c.isVerified}:c)}));return;}
       await updateDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id), {
         alias: contact.alias,
         verifiedFingerprint: contact.liveKeyFingerprint || contact.verifiedFingerprint,
@@ -2616,6 +2856,7 @@ export function usePaksapEngine() {
   const toggleContactMuted = async (contact: ContactEntry) => {
     if (!firebaseUser || contact.contactUid === ECHO_BOT_UID) return;
     try {
+      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isMuted:!c.isMuted}:c)}));return;}
       await updateDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id), {
         alias: contact.alias,
         verifiedFingerprint: contact.verifiedFingerprint,
@@ -2632,6 +2873,10 @@ export function usePaksapEngine() {
     setDisappearingSeconds(seconds);
     if (!firebaseUser || !selectedContact || selectedContact.contactUid === ECHO_BOT_UID) return;
     const convId = getDeterministicConvId(firebaseUser.uid, selectedContact.contactUid);
+    if (isOwnedUser(firebaseUser)) {
+      await updateOwnedWorkspace(firebaseUser,w=>({...w,disappearing:{...w.disappearing,[convId]:seconds}}));
+      return;
+    }
     const convRef = doc(db, 'conversations', convId);
     try {
       const snap = await getDoc(convRef);
@@ -2667,6 +2912,7 @@ export function usePaksapEngine() {
         localStorage.removeItem(`paksap_echo_msgs_${activeUid}`);
       }
     } else {
+      p2pTransportRef.current?.closePeer(activePeerUid);
       setMessages([]);
       const conversationId = getDeterministicConvId(activeUid, activePeerUid);
       void Promise.all([clearLocalHistory(conversationId, activeUid), clearLocalFiles(conversationId)]).catch((error) => console.error('Could not clear local chat and file history:', error));
@@ -2963,6 +3209,10 @@ export function usePaksapEngine() {
   return {
     authReady,
     firebaseUser,
+    ownedEnabled,
+    legacyGoogle,
+    firstPartyAccount: isOwnedUser(firebaseUser),
+    signInOwned,
     activeUid,
     isLinkedPcSession,
     linkedPcSession,
@@ -3013,6 +3263,7 @@ export function usePaksapEngine() {
     updatePrivacy,
     updatePrivateSettings,
     rotateMyIdentityKeys,
+    deleteContact,
     toggleContactVerified,
     toggleContactMuted,
     updateConversationDisappearing,

@@ -1,0 +1,200 @@
+/**
+ * First-party PAKSAP accounts. SQLite stores salted password hashes and
+ * SHA-256 hashes of random session tokens, never passwords or session secrets.
+ * No message, file, encryption private key, email or phone number is stored.
+ */
+import { DatabaseSync } from 'node:sqlite';
+import { chmodSync, mkdirSync } from 'node:fs';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
+import { OwnedProfileStore } from './ownedProfileStore.ts';
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+
+const USERNAME = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
+const TOKEN = /^paksap_account\.[A-Za-z0-9_-]{43}$/;
+const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
+const MAX_SESSIONS = 10;
+const DUMMY_SALT = Buffer.alloc(24, 81);
+const SCRYPT_OPTIONS = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
+
+export class AccountError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export type OwnedAccount = { uid: string; username: string; displayName: string; createdAt: number };
+export type OwnedSession = { account: OwnedAccount; token: string; expiresAt: number };
+type AccountRow = { uid: string; username: string; display_name: string; created_at: number; salt: Uint8Array; password_hash: Uint8Array };
+
+function canonicalUsername(value: unknown): string {
+  if (typeof value !== 'string' || !USERNAME.test(value.trim().toLowerCase())) {
+    throw new AccountError(400, 'Use a username of 3–32 letters, numbers, dots, underscores or hyphens.');
+  }
+  return value.trim().toLowerCase();
+}
+
+function validPassword(value: unknown, registration: boolean): string {
+  // No composition tricks, forced trimming, or silent password truncation.
+  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 256 ||
+      (registration && [...value].length < 15) || !value.length) {
+    throw new AccountError(400, registration ? 'Choose a passphrase of at least 15 characters (maximum 256 UTF-8 bytes).' : 'Invalid username or passphrase.');
+  }
+  return value;
+}
+
+function publicAccount(row: AccountRow): OwnedAccount {
+  return { uid: row.uid, username: row.username, displayName: row.display_name, createdAt: row.created_at };
+}
+
+function tokenHash(token: string) { return createHash('sha256').update(token).digest('hex'); }
+
+export class OwnedAccountStore {
+  private readonly db: DatabaseSync;
+  readonly profiles: OwnedProfileStore;
+  private kdfInFlight = 0;
+  private lastCleanup = 0;
+  constructor(filename: string, private readonly now: () => number = Date.now) {
+    if (filename !== ':memory:') {
+      if (!isAbsolute(filename)) throw new Error('Account database requires an absolute path.');
+      mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
+    }
+    this.db = new DatabaseSync(filename);
+    if (filename !== ':memory:') chmodSync(filename, 0o600);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA secure_delete = ON;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS accounts(
+        uid TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL,
+        salt BLOB NOT NULL, password_hash BLOB NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS account_sessions(
+        token_hash TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS account_sessions_owner ON account_sessions(owner,created_at);
+      CREATE INDEX IF NOT EXISTS account_sessions_expiry ON account_sessions(expires_at);
+      CREATE TABLE IF NOT EXISTS account_limits(
+        bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS account_limits_expiry ON account_limits(expires_at);
+    `);
+    this.profiles = new OwnedProfileStore(this.db);
+  }
+
+  close() { this.db.close(); }
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  rateLimit(scope: string, key: string, max: number, window: number): boolean {
+    const now = this.now();
+    const bucket = tokenHash(scope + '\0' + key);
+    return this.tx(() => {
+      if (now >= this.lastCleanup + 60000) {
+        this.db.prepare('DELETE FROM account_limits WHERE expires_at <= ?').run(now);
+        this.db.prepare('DELETE FROM account_sessions WHERE expires_at <= ?').run(now);
+        this.lastCleanup = now;
+      }
+      const row = this.db.prepare('SELECT attempts, expires_at FROM account_limits WHERE bucket = ?').get(bucket);
+      if (row && Number(row.expires_at) > now && Number(row.attempts) >= max) return false;
+      if (row && Number(row.expires_at) > now) this.db.prepare('UPDATE account_limits SET attempts=attempts+1 WHERE bucket=?').run(bucket);
+      else this.db.prepare('INSERT INTO account_limits(bucket,attempts,expires_at) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET attempts=1,expires_at=excluded.expires_at').run(bucket, now + window);
+      return true;
+    });
+  }
+
+  private async hashPassword(password: string, salt: Uint8Array): Promise<Buffer> {
+    // Bound concurrent memory-hard operations to protect small hosting plans.
+    if (this.kdfInFlight >= 3) throw new AccountError(429, 'Sign-in is busy. Please retry shortly.');
+    this.kdfInFlight++;
+    try {
+      return await new Promise<Buffer>((resolve, reject) => scrypt(password, salt, 64, SCRYPT_OPTIONS,
+        (error, key) => error ? reject(error) : resolve(key)));
+    } finally { this.kdfInFlight--; }
+  }
+
+  private findUsername(username: string): AccountRow | undefined {
+    return this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as AccountRow | undefined;
+  }
+
+  private mintSession(account: OwnedAccount): OwnedSession {
+    const token = 'paksap_account.' + randomBytes(32).toString('base64url');
+    const now = this.now();
+    const expiresAt = now + SESSION_TTL;
+    this.tx(() => {
+      this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND expires_at<=?').run(account.uid, now);
+      this.db.prepare('INSERT INTO account_sessions(token_hash,owner,created_at,expires_at) VALUES(?,?,?,?)')
+        .run(tokenHash(token), account.uid, now, expiresAt);
+      this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash NOT IN (SELECT token_hash FROM account_sessions WHERE owner=? ORDER BY created_at DESC, rowid DESC LIMIT ?)')
+        .run(account.uid, account.uid, MAX_SESSIONS);
+    });
+    return { account, token, expiresAt };
+  }
+
+  async register(input: {username?: unknown; password?: unknown; displayName?: unknown}): Promise<OwnedSession> {
+    const username = canonicalUsername(input.username);
+    const password = validPassword(input.password, true);
+    const displayName = typeof input.displayName === 'string' ? input.displayName.trim() : '';
+    if (!displayName || [...displayName].length > 64 || /[\u0000-\u001f\u007f]/.test(displayName)) {
+      throw new AccountError(400, 'Enter a display name of 1–64 characters.');
+    }
+    const salt = randomBytes(24);
+    const passwordHash = await this.hashPassword(password, salt);
+    const account = {uid: 'pk_' + randomUUID().replace(/-/g, ''), username, displayName, createdAt: this.now()};
+    // The caller cannot choose a UID, overwrite an account, or claim another
+    // user's Firebase identity. Legacy migration requires a separate verified flow.
+    try {
+      this.db.prepare('INSERT INTO accounts(uid,username,display_name,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)')
+        .run(account.uid, username, displayName, salt, passwordHash, account.createdAt);
+    } catch (error) {
+      if (this.findUsername(username)) throw new AccountError(409, 'This username is unavailable.');
+      throw error;
+    }
+    return this.mintSession(account);
+  }
+
+  async login(input: {username?: unknown; password?: unknown}): Promise<OwnedSession> {
+    const username = canonicalUsername(input.username);
+    const password = validPassword(input.password, false);
+    // Limit by normalized username as well as the request IP (at router level).
+    // Both existing/non-existing accounts take the same KDF path.
+    if (!this.rateLimit('login-user', username, 8, 15 * 60_000)) throw new AccountError(429, 'Too many sign-in attempts. Try again later.');
+    const row = this.findUsername(username);
+    const actual = await this.hashPassword(password, row?.salt || DUMMY_SALT);
+    const expected = row ? Buffer.from(row.password_hash) : Buffer.alloc(64);
+    if (!timingSafeEqual(actual, expected) || !row) throw new AccountError(401, 'Invalid username or passphrase.');
+    return this.mintSession(publicAccount(row));
+  }
+
+  verify(token: string): OwnedSession | null {
+    if (!TOKEN.test(token)) return null;
+    const row = this.db.prepare(`SELECT a.*, s.expires_at FROM account_sessions s JOIN accounts a ON a.uid=s.owner
+      WHERE s.token_hash=? AND s.expires_at>?`).get(tokenHash(token), this.now()) as (AccountRow & {expires_at: number}) | undefined;
+    return row ? { account: publicAccount(row), token, expiresAt: row.expires_at } : null;
+  }
+
+  revoke(token: string): void {
+    if (TOKEN.test(token)) this.db.prepare('DELETE FROM account_sessions WHERE token_hash=?').run(tokenHash(token));
+  }
+
+  revokeAll(uid: string): void {
+    this.db.prepare('DELETE FROM account_sessions WHERE owner=?').run(uid);
+  }
+}
+
+export function openConfiguredAccountStore(): OwnedAccountStore | undefined {
+  const filename = process.env.PAKSAP_ACCOUNT_DB;
+  if (!filename) return undefined;
+  const production = process.env.NODE_ENV === 'production';
+  if (production && (!isAbsolute(filename) || filename === ':memory:')) throw new Error('Set PAKSAP_ACCOUNT_DB to an absolute persistent database path.');
+  if (production && process.env.RAILWAY_ENVIRONMENT_ID && (
+      !process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+      !resolve(filename).startsWith(resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) + sep))) {
+    throw new Error('The production account database must reside inside the Railway volume.');
+  }
+  return new OwnedAccountStore(filename);
+}

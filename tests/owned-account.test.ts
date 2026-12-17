@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { AddressInfo } from 'node:net';
+import WebSocket from 'ws';
+import { OwnedAccountStore } from '../src/server/ownedAccountStore.ts';
+import { directoryProof, ownedSocketProof } from '../src/server/ownedProfileStore.ts';
+import { createPaksapApp } from '../server.ts';
+
+const credentials={username:'hamid_test',password:'a unique passphrase, for tests!',displayName:'Test User'};
+function generateKeys(uid:string){
+  const key=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const ecdh=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const identityKeyPub=key.publicKey.export({type:'spki',format:'der'}).toString('base64url');
+  const ecdhKeyPub=ecdh.publicKey.export({type:'spki',format:'der'}).toString('base64url');
+  const payload=directoryProof(uid,identityKeyPub,ecdhKeyPub);
+  const proof=sign('sha256',Buffer.from(payload),{key:key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+  return {key,publicFields:{identityKeyPub,ecdhKeyPub,proof}};
+}
+test('durable sessions store only hashes; username uniqueness, expiration, logout and bad password', async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'paksap-owned-')), file=join(dir,'account.sqlite');
+  let now=Date.now(),store=new OwnedAccountStore(file,()=>now);
+  try {
+    const account=await store.register(credentials);
+    assert.match(account.account.uid,/^pk_[a-f0-9]{32}$/);
+    assert.equal(store.verify(account.token)?.account.uid,account.account.uid);
+    await assert.rejects(store.register({...credentials,username:'HAMID_TEST'}),/unavailable/);
+    await assert.rejects(store.login({...credentials,password:'incorrect'}),/Invalid username/);
+    await assert.rejects(store.login({...credentials,username:'unknown'}),/Invalid username/);
+    // Validate the database schema and that neither plaintext credential is present.
+    const db=new DatabaseSync(file,{readOnly:true});
+    const user=db.prepare('SELECT * FROM accounts WHERE uid=?').get(account.account.uid)!;
+    assert.equal(Buffer.from(user.password_hash as Uint8Array).length,64);
+    assert.equal(Buffer.from(user.salt as Uint8Array).length,24);
+    assert.ok(!JSON.stringify(user).includes(credentials.password));
+    const session=db.prepare('SELECT * FROM account_sessions WHERE owner=?').get(account.account.uid)!;
+    assert.ok(!JSON.stringify(session).includes(account.token));
+    db.close();
+    store.close();store=new OwnedAccountStore(file,()=>now);
+    assert.equal(store.verify(account.token)?.account.uid,account.account.uid);
+    const second=await store.login(credentials);
+    assert.notEqual(second.token,account.token);
+    store.revoke(account.token);assert.equal(store.verify(account.token),null);
+    assert.ok(store.verify(second.token));
+    now=second.expiresAt+1;assert.equal(store.verify(second.token),null);
+    assert.equal(store.verify('paksap_account.invalid'),null);
+    assert.equal(store.rateLimit('test','ip',1,60000),true);assert.equal(store.rateLimit('test','ip',1,60000),false);
+  } finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('public directory requires key possession, preserves identity, masks privacy and denies injected data',async()=>{
+  const store=new OwnedAccountStore(':memory:');
+  try{
+    const {account}=await store.register(credentials);
+    const keys=generateKeys(account.uid);
+    assert.throws(()=>store.profiles.publish(account.uid,account.displayName,{...keys.publicFields,proof:'wrong'}),/possession/);
+    const profile=store.profiles.publish(account.uid,account.displayName,keys.publicFields);
+    assert.match(profile.paksapCode,/^PK-[A-F0-9]{24}$/);
+    assert.throws(()=>store.profiles.publish(account.uid,account.displayName,keys.publicFields),/already/);
+    assert.throws(()=>store.profiles.update(account.uid,{uid:'other'}),/Unsupported/);
+    assert.throws(()=>store.profiles.update(account.uid,{messages:'private message'}),/Unsupported/);
+    assert.throws(()=>store.profiles.update(account.uid,{identityKeyPub:'evil'}),/Unsupported/);
+    store.profiles.update(account.uid,{about:'Private profile',privacyAbout:'contacts'});
+    assert.equal(store.profiles.byCode(profile.paksapCode,'other')?.about,'');
+    assert.equal(store.profiles.own(account.uid)?.about,'Private profile');
+    store.profiles.update(account.uid,{privacyAbout:'everyone'});
+    assert.equal(store.profiles.byCode(profile.paksapCode,'other')?.about,'Private profile');
+    const replacement=generateKeys(account.uid);
+    assert.throws(()=>store.profiles.rotate(account.uid,replacement.publicFields),/possession/);
+    const previousProof=sign('sha256',Buffer.from(directoryProof(account.uid,replacement.publicFields.identityKeyPub,replacement.publicFields.ecdhKeyPub)),{key:keys.key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+    const rotated=store.profiles.rotate(account.uid,{...replacement.publicFields,previousProof});
+    assert.equal(rotated.paksapCode,profile.paksapCode);
+    assert.notEqual(rotated.keyFingerprint,profile.keyFingerprint);
+    assert.throws(()=>store.profiles.rotate(account.uid,{...keys.publicFields,previousProof}),/possession/);
+  }finally{store.close();}
+});
+
+test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated signaling and injection denial',async()=>{
+  const store=new OwnedAccountStore(':memory:');
+  const old=process.env.PAKSAP_OWNED_ONLY;process.env.PAKSAP_OWNED_ONLY='1';
+  const {server,wss,pairingEngine}=await createPaksapApp({verifyFirebaseIdToken:async()=>{throw Error('Legacy verifier not permitted');}},store);
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
+  const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+  const request=(route:string,token?:string,method='GET',body?:unknown,headers?:Record<string,string>)=>fetch(origin+route,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{}),...headers},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+  const wsOpen=async()=>{
+    const ws=new WebSocket(origin.replace('http:','ws:')+'/ws');
+    const received=waitMessage(ws,'auth:challenge');
+    await new Promise<void>((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});
+    const challenge=await received;
+    return {ws,nonce:String(challenge.nonce)};
+  };
+  const waitMessage=(ws:WebSocket,type:string)=>new Promise<Record<string,unknown>>((resolve,reject)=>{
+    const listener=(raw:Buffer)=>{const msg=JSON.parse(raw.toString());if(msg.type===type){clearTimeout(timer);ws.off('message',listener);resolve(msg);}};
+    const timer=setTimeout(()=>{ws.off('message',listener);reject(new Error('Expected '+type));},2500);
+    ws.on('message',listener);
+  });
+  try{
+    const capability=await (await request('/api/account/capability')).json();assert.equal(capability.enabled,true);assert.equal(capability.legacyGoogle,false);
+    assert.equal((await request('/api/account/profile')).status,401);
+    assert.equal((await request('/api/account/register',undefined,'POST',credentials,{Origin:'https://evil.invalid'})).status,403);
+    const signup=await request('/api/account/register',undefined,'POST',{...credentials,uid:'victim'});
+    assert.equal(signup.status,200);
+    assert.match(signup.headers.get('set-cookie')||'',/HttpOnly/i);
+    const alice=await signup.json();assert.notEqual(alice.account.uid,'victim');
+    assert.equal((await request('/api/account/session',alice.token)).status,200);
+    const cookie=(signup.headers.get('set-cookie')||'').split(';')[0];
+    assert.equal((await request('/api/account/session',undefined,'GET',undefined,{Cookie:cookie})).status,200);
+    const bob=await (await request('/api/account/register',undefined,'POST',{...credentials,username:'bob_test'})).json();
+    assert.ok(bob.account.uid);
+    assert.equal(await pairingEngine.authenticateBearer('Bearer legacy'),null);
+    assert.equal((await pairingEngine.authenticateBearer('Bearer '+alice.token))?.authType,'owned');
+    const aliceKeys=generateKeys(alice.account.uid),bobKeys=generateKeys(bob.account.uid);
+    const ap=await (await request('/api/account/profile',alice.token,'POST',aliceKeys.publicFields)).json();
+    const bp=await (await request('/api/account/profile',bob.token,'POST',bobKeys.publicFields)).json();
+    assert.ok(ap.profile&&bp.profile);
+    const lookup=await(await request('/api/account/directory/code/'+bp.profile.paksapCode,alice.token)).json();
+    assert.equal(lookup.profile.uid,bob.account.uid);
+    assert.equal((await request('/api/account/profile',alice.token,'PATCH',{identityKeyPub:bp.profile.identityKeyPub})).status,400);
+    const a=await wsOpen(),b=await wsOpen(),wsA=a.ws,wsB=b.ws;
+    const register=(session:typeof alice,profile:typeof ap.profile,other:string,nonce:string,keys:ReturnType<typeof generateKeys>)=>({type:'auth:register',uid:session.account.uid,idToken:session.token,contacts:[other],deviceId:'phone',...profile,
+      deviceProof:sign('sha256',Buffer.from(ownedSocketProof(session.account.uid,'phone',nonce)),{key:keys.key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')});
+    const registerA=register(alice,ap.profile,bob.account.uid,a.nonce,aliceKeys);
+    let ready=waitMessage(wsA,'auth:ready');wsA.send(JSON.stringify(registerA));await ready;
+    ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid,b.nonce,bobKeys)));await ready;
+    const routed=waitMessage(wsB,'rtc:offer');
+    wsA.send(JSON.stringify({type:'rtc:offer',targetUid:bob.account.uid,sessionId:'test-session-12345',sdp:'local-test-sdp'}));
+    assert.equal((await routed).fromUid,alice.account.uid);
+    const forged=await wsOpen(),denied=waitMessage(forged.ws,'auth:error');
+    forged.ws.send(JSON.stringify({...register(alice,ap.profile,bob.account.uid,forged.nonce,aliceKeys),identityKeyPub:bp.profile.identityKeyPub}));await denied;
+    const spoof=await wsOpen(),uidDenied=waitMessage(spoof.ws,'auth:error');
+    spoof.ws.send(JSON.stringify({...register(alice,ap.profile,bob.account.uid,spoof.nonce,aliceKeys),uid:bob.account.uid}));await uidDenied;
+    // A stolen password/session or captured registration is not enough to
+    // register a new primary socket without possession of the identity key.
+    const replay=await wsOpen(),replayDenied=waitMessage(replay.ws,'auth:error');
+    assert.notEqual(replay.nonce,a.nonce);replay.ws.send(JSON.stringify(registerA));await replayDenied;
+    const thief=await wsOpen(),thiefDenied=waitMessage(thief.ws,'auth:error');
+    thief.ws.send(JSON.stringify(register(alice,ap.profile,bob.account.uid,thief.nonce,bobKeys)));await thiefDenied;
+    assert.equal((await request('/api/devices',alice.token)).status,200);
+    assert.equal((await request('/api/account/logout',alice.token,'POST',{})).status,200);
+    assert.equal((await request('/api/account/session',alice.token)).status,401);
+    assert.equal((await request('/api/devices',alice.token)).status,401);
+    assert.ok(store.verify(bob.token));
+  }finally{
+    for(const ws of wss.clients)ws.terminate();
+    await new Promise<void>(resolve=>wss.close(()=>resolve()));
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    store.close();
+    if(old===undefined)delete process.env.PAKSAP_OWNED_ONLY;else process.env.PAKSAP_OWNED_ONLY=old;
+  }
+});
