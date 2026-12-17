@@ -101,6 +101,15 @@ try {
   await evaluate("Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Suggest a strong passphrase').click()");
   await waitUntil(()=>evaluate("document.getElementById('account-password').value.length===24&&document.getElementById('account-password').value===document.getElementById('account-confirmPassword').value"),'local password suggestion');
   console.log('Sign-up examples, four inline errors with icons, 320px layout and local passphrase suggestion: PASS');
+  const originalUserAgent=await evaluate('navigator.userAgent');
+  await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent+' PAKSAPAndroid/3'});
+  await send('Page.reload',{ignoreCache:true});
+  await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
+  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore from Drive'),qr:page.textContent.includes('Link this device or join a room')}})()`);
+  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks||!nativeUi.restore||!nativeUi.qr)throw new Error('Installed app opened website-style landing: '+JSON.stringify(nativeUi));
+  console.log('Installed-client sign-in shell (not website download screen): PASS');
+  await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent});
+
   await send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});
   await ready();
   await evaluate('ownedLoginForLayout()');
