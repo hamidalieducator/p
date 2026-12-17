@@ -1,6 +1,6 @@
 // Test-only: exercise PAKSAP's actual authenticated ICE endpoint and WebSocket
 // call routing. The test runner provisions an isolated coturn instance.
-import {authenticateOwned,publishOwnedProfile,signOwnedSocketChallenge,logoutOwned} from '../src/services/ownedAccountClient.ts';
+import {OwnedUser,publishOwnedProfile,signOwnedSocketChallenge,logoutOwned} from '../src/services/ownedAccountClient.ts';
 import {generateIdentityBundle} from '../src/crypto/paksapCrypto.ts';
 import {generateEphemeralCallKey,signCallPayload,verifyCallPayload,deriveCallSessionSecrets} from '../src/crypto/paksapCallCrypto.ts';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -11,11 +11,20 @@ async function until(fn,label,timeout=18000){
   throw new Error(label);
 }
 async function connect(label){
-  const user=await authenticateOwned({username:'relay_fixture_'+label,displayName:'Relay fixture '+label,password:'Isolated relay fixture passphrase 2026'},true);
+  // Two independent test devices are represented in one browser page. Omit
+  // cookies when registering each; the real registration route deliberately
+  // revokes any previous cookie session on the same device.
+  const registration=await fetch('/api/account/register',{
+    method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:'relay_fixture_'+label,displayName:'Relay fixture '+label,password:'Isolated relay fixture passphrase 2026'}),
+  });
+  check(registration.ok,'Independent relay account registration failed: '+registration.status);
+  const user=new OwnedUser(await registration.json());
   const identity=await generateIdentityBundle(),profile=await publishOwnedProfile(user,identity);
   const token=await user.getIdToken();
   const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/ws');
-  const client={user,identity,profile,ws,token,receive:()=>{}};
+  const client={user,identity,profile,ws,token,closed:null,receive:()=>{}};
+  ws.onclose=e=>{client.closed=e.code;};
   try{
     await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(new Error('Relay registration timed out')),10000);
@@ -25,7 +34,7 @@ async function connect(label){
           if(m.type==='auth:challenge'){
             const deviceId='relay_fixture_'+label;
             ws.send(JSON.stringify({type:'auth:register',uid:user.uid,idToken:token,deviceId,deviceProof:await signOwnedSocketChallenge(user,identity,deviceId,m.nonce),...profile}));
-          }else if(m.type==='auth:ready'){clearTimeout(timer);resolve();}
+          }else if(m.type==='auth:ready'){check(m.uid===user.uid,'Unexpected authenticated relay identity');clearTimeout(timer);resolve();}
           else if(m.type==='auth:error')throw new Error('Relay socket authentication rejected');
         }catch(e){clearTimeout(timer);reject(e);}
       };
@@ -49,8 +58,9 @@ export async function setupRelayFixture(){
   // Default call privacy is contacts-only. Wait for both authenticated
   // contact subscriptions before dialing rather than bypassing privacy.
   for(const [client,other] of [[pair[0],pair[1]],[pair[1],pair[0]]])await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>reject(new Error('Contact subscription timed out')),8000);
+    const timer=setTimeout(()=>reject(new Error('Contact subscription timed out; socket state '+client.ws.readyState+', close code '+client.closed)),8000);
     client.receive=m=>{
+      if(m.type==='account:revoked'){clearTimeout(timer);reject(new Error('Independent fixture session was revoked'));}
       if(m.type==='presence:update'&&m.uid===other.user.uid){clearTimeout(timer);client.receive=()=>{};resolve();}
     };
     client.ws.send(JSON.stringify({type:'contacts:sync',contacts:[other.user.uid]}));
