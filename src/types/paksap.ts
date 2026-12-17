@@ -88,7 +88,7 @@ export interface EncryptedMessageEnvelope {
   ephemeralPub: string;
   signature: string;
   ratchetCounter: number;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update';
   status: 'sent' | 'delivered' | 'read';
   expiresAtMs: number;
   createdAtMs: number;
@@ -99,7 +99,7 @@ export interface DecryptedMessage {
   senderUid: string;
   recipientUid: string;
   plaintext: string;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update';
   status: 'queued' | 'sent' | 'delivered' | 'read';
   verifiedSignature: boolean;
   ratchetCounter: number;

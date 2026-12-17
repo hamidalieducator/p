@@ -224,6 +224,20 @@ try {
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='dark').click()`);
   await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='dark'`),'Dark appearance');
   console.log('Call log individual and clear-all deletion, light/dark setting and narrow-screen lock alignment: PASS');
+  // Create a persistent group without requesting the microphone or entering a call.
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=chats]').click()`);
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Group calls').click()`);
+  await waitUntil(()=>evaluate(`!!document.getElementById('new-group-name')`),'Group creation screen');
+  await evaluate(`(()=>{const input=document.getElementById('new-group-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Mobile group fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate(`!Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Create group').disabled`),'Group name entered');
+  const beforePermissionTests=await evaluate('window.permissionTests.length');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Create group').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Group settings"]')&&document.querySelector('[aria-label="Group settings"]').textContent.includes('Admin')`),'Creator is admin');
+  if(await evaluate('window.permissionTests.length')!==beforePermissionTests)throw Error('Group creation activated microphone without calling');
+  const groupSaved=await evaluate(`(async()=>{const {restoreOwnedUser}=await import('/src/services/ownedAccountClient.ts');const {loadSavedGroups}=await import('/src/services/managedGroups.ts');const u=await restoreOwnedUser();return (await loadSavedGroups(u.uid)).some(g=>g.name==='Mobile group fixture'&&g.adminUid===u.uid&&g.members.length===1&&g.ticket.length>20)})()`);
+  if(!groupSaved)throw Error('Creator group data not saved locally');
+  await evaluate(`document.querySelector('[aria-label="Close group calls"]').click()`);
+  console.log('Managed group creation, local admin role and settings, no implicit microphone capture: PASS');
   // Simulate a valid signed-in user whose original browser keys are absent.
   // Only a deliberate re-verification may activate the new browser.
   const lost=await evaluate(`(async()=>{const {authenticateOwned,publishOwnedProfile}=await import('/src/services/ownedAccountClient.ts');const {generateIdentityBundle}=await import('/src/crypto/paksapCrypto.ts');const user=await authenticateOwned({username:'recovery_fixture',displayName:'Recovery Fixture',password:'Recovery fixture passphrase 2026'},true);const p=await publishOwnedProfile(user,await generateIdentityBundle());return {uid:user.uid,code:p.paksapCode,fingerprint:p.keyFingerprint};})()`);

@@ -1,7 +1,7 @@
 // A deliberately bounded peer-to-peer meeting. Large events require an SFU
 // and are not advertised as supported by this mesh transport.
 export const GROUP_CALL_MAX_PARTICIPANTS=6;
-export const GROUP_ROOM_ID=/^grp_[a-f0-9]{32}$/;
+export const GROUP_ROOM_ID=/^(?:grp_[a-f0-9]{32}|gpm_[a-f0-9]{32}_[a-zA-Z0-9_-]{1,128})$/;
 export type GroupPeer={uid:string;name:string};
 export type GroupSignal={kind:'offer'|'answer';sdp:RTCSessionDescriptionInit}|{kind:'ice';candidate:RTCIceCandidateInit};
 export function validGroupSignal(v:unknown):v is GroupSignal{

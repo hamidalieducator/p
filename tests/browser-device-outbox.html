@@ -5,6 +5,8 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {CallOverlay} from '../src/components/CallOverlay.tsx';
 import {GroupCallsPanel} from '../src/components/GroupCallsPanel.tsx';
+import {GROUP_UPDATE_PREFIX,groupTicketPayload,newGroupRoomId,receiveGroupUpdate,loadSavedGroups} from '../src/services/managedGroups.ts';
+import {signCallPayload} from '../src/crypto/paksapCallCrypto.ts';
 import {GroupCallRooms} from '../src/server/groupCallRooms.ts';
 import { saveLocalMessage, readLocalMessages, clearLocalHistory, mutateLocalMessage } from '../src/services/localEncryptedHistory.ts';
 import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
@@ -122,6 +124,28 @@ window.ownedCreateTest = async () => {
       ws.onerror=()=>{clearTimeout(timeout);reject(new Error('Owned socket connection failed'));};
       ws.onclose=()=>{clearTimeout(timeout);reject(new Error('Owned socket closed before registration'));};
     });
+    const ask=(packet,expected)=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Managed group signaling timed out: '+expected)),8000);
+      ws.onmessage=event=>{const m=JSON.parse(event.data);if(m.type===expected){clearTimeout(timer);resolve(m);}};
+      ws.send(JSON.stringify(packet));
+    });
+    const roomId=newGroupRoomId(user.uid);
+    await ask({type:'group:join',roomId},'group:error');
+    const wrong=await signCallPayload(groupTicketPayload(roomId,user.uid,'another_member'),bundle);
+    await ask({type:'group:join',roomId,ticket:wrong},'group:error');
+    const ticket=await signCallPayload(groupTicketPayload(roomId,user.uid,user.uid),bundle);
+    await ask({type:'group:join',roomId,ticket},'group:joined');
+    ws.send(JSON.stringify({type:'group:leave',roomId}));
+    const gid='grp_'+crypto.randomUUID().replaceAll('-','');
+    const recipient='managed_group_test_member';
+    const memberTicket=await signCallPayload(groupTicketPayload(roomId,user.uid,recipient),bundle);
+    const group={id:gid,name:'Managed group test',description:'Group details',adminUid:user.uid,members:[{uid:user.uid,name:'Creator'},{uid:recipient,name:'Member'}],revision:1,roomId,ticket:memberTicket};
+    const payload=GROUP_UPDATE_PREFIX+JSON.stringify({kind:'snapshot',group});
+    await receiveGroupUpdate(recipient,user.uid,payload);
+    check((await loadSavedGroups(recipient)).some(g=>g.id===gid&&g.adminUid===user.uid),'Member group data not persisted');
+    await receiveGroupUpdate(recipient,user.uid,GROUP_UPDATE_PREFIX+JSON.stringify({kind:'removed',id:gid,adminUid:user.uid,revision:2}));
+    await receiveGroupUpdate(recipient,user.uid,payload);
+    check((await loadSavedGroups(recipient)).find(g=>g.id===gid)?.removed===true,'Delayed update resurrected removed member');
   }finally{ws.close();}
   await mutateOwnedWorkspace(user,w=>({...w,disappearing:{fixture:60}}));
   check(!document.cookie.includes('paksap_account'),'Session cookie exposed to JavaScript');
@@ -161,7 +185,7 @@ window.groupCallTest=async()=>{
     const root=createRoot(host),client={uid,name,host,root,listener:null};
     clients.push(client);
     const send=message=>{if(message.type==='group:join')registry.join(client,uid,name,message.roomId);else if(message.type==='group:leave')registry.leave(client);else if(message.type==='group:signal')registry.signal(client,uid,message.roomId,message.targetUid,message.signal);return true;};
-    root.render(React.createElement(GroupCallsPanel,{owner:uid,initialInvite:id,onClose:()=>{},send,subscribe:listener=>{client.listener=listener;return()=>{client.listener=null}},iceServers:()=>[]}));
+    root.render(React.createElement(GroupCallsPanel,{owner:uid,ownerName:name,contacts:[],signTicket:async()=>'',queueUpdate:async()=>({ok:false}),initialInvite:id,onClose:()=>{},send,subscribe:listener=>{client.listener=listener;return()=>{client.listener=null}},iceServers:()=>[]}));
     return client;
   };
   try{
