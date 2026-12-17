@@ -146,7 +146,17 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
   await evaluate(`(()=>{const input=document.querySelector('.paksap-composer input[type=text]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Quick tools fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await waitUntil(()=>evaluate("!document.querySelector('[aria-label=\"Send encrypted message\"]').disabled"),'composer ready');
-  await evaluate("document.querySelector('[aria-label=\"Send encrypted message\"]').click()");
+  await evaluate("document.querySelector('[aria-label=\"Type a message\"]').focus()");
+  const sendButton=await evaluate(`(()=>{const r=document.querySelector('[aria-label="Send encrypted message"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...sendButton});
+  await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...sendButton});
+  await waitUntil(()=>evaluate(`document.activeElement===document.querySelector('[aria-label="Type a message"]')&&document.activeElement.value===''`),'Send keeps message field focused and clears the sent draft');
+  await evaluate(`document.querySelector('[aria-label="Open emoji picker"]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Emoji picker"]')`),'Emoji picker opens');
+  await evaluate(`document.querySelector('[aria-label="Insert 😀"]').click()`);
+  await waitUntil(()=>evaluate(`document.activeElement===document.querySelector('[aria-label="Type a message"]')&&document.activeElement.value==='😀'`),'Emoji inserts into focused composer');
+  await evaluate(`document.querySelector('[aria-label="Close emoji picker"]').click();const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));`);
+  console.log('Message send retains input focus; emoji picker inserts into composer: PASS');
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('main p')).some(p=>p.textContent==='Quick tools fixture')"),'test message visible');
   await evaluate("Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.trim()==='Find').click()");
   await waitUntil(()=>evaluate("!!document.querySelector('[aria-label=\"Find messages in this chat\"]')"),'chat search field');
@@ -191,6 +201,26 @@ try {
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='dark').click()`);
   await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='dark'`),'Dark appearance');
   console.log('Call log individual and clear-all deletion, light/dark setting and narrow-screen lock alignment: PASS');
+  // Simulate a valid signed-in user whose original browser keys are absent.
+  // Only a deliberate re-verification may activate the new browser.
+  const lost=await evaluate(`(async()=>{const {authenticateOwned,publishOwnedProfile}=await import('/src/services/ownedAccountClient.ts');const {generateIdentityBundle}=await import('/src/crypto/paksapCrypto.ts');const user=await authenticateOwned({username:'recovery_fixture',displayName:'Recovery Fixture',password:'Recovery fixture passphrase 2026'},true);const p=await publishOwnedProfile(user,await generateIdentityBundle());return {uid:user.uid,code:p.paksapCode,fingerprint:p.keyFingerprint};})()`);
+  await send('Page.reload',{ignoreCache:true});
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Activate this browser"]')`),'Signed-in browser without the original keys');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Activate this browser').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Activate this browser"] input[type=password]')`),'Explicit identity recovery confirmation');
+  const initiallyDisabled=await evaluate(`Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').disabled`);
+  if(!initiallyDisabled)throw new Error('Recovery enabled without explicit confirmation');
+  await evaluate(`(()=>{const panel=document.querySelector('[aria-label="Activate this browser"]');panel.querySelector('input[type=checkbox]').click();const pass=panel.querySelector('input[type=password]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(pass,'Recovery fixture passphrase 2026');pass.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate(`!Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').disabled`),'Recovery confirmed');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('.paksap-mobile-nav [data-nav=settings]')&&!document.querySelector('[aria-label="Activate this browser"]')`),'Recovery opens the full messaging app');
+  const recovered=accountStore.profiles.own(lost.uid);
+  if(!recovered||recovered.paksapCode!==lost.code||recovered.keyFingerprint===lost.fingerprint)throw new Error('Recovery did not preserve PAKSAP ID and update registered keys');
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Recovered settings');
+  const identifierHidden=await evaluate(`!document.body.textContent.includes('@recovery_fixture')`);
+  if(!identifierHidden)throw new Error('Internal account identifier is visible');
+  console.log('Missing-key browser recovery, explicit confirmation, full app access, stable account code, hidden internal identifier: PASS');
   console.log('PAKSAP real-browser fixture: PASS');
 } finally {
   if(socket) socket.close();

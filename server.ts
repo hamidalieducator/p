@@ -151,12 +151,13 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
   const ownOnly = process.env.PAKSAP_OWNED_ONLY === '1';
   if (ownOnly && !accountStore) throw new Error('PAKSAP_OWNED_ONLY requires PAKSAP_ACCOUNT_DB.');
-  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token), uid=>{
+  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token), (uid,recovered)=>{
     const sockets=users.get(uid)?.sockets;
     if(!sockets)return;
     for(const sock of sockets){
       const token=socketToOwnedToken.get(sock);
-      if(token&&!accountStore.verify(token)){
+      if(recovered&&socketToPcToken.has(sock)){safeSend(sock,{type:'session:revoked'});sock.close(4001,'Account identity recovered');}
+      else if(token&&(recovered||!accountStore.verify(token))){
         safeSend(sock,{type:'account:revoked'});
         sock.close(4003,'Account session revoked');
       }
@@ -167,7 +168,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const pairingEngine = new PairingEngine({
     ...pairingOptions,
     ...(ownOnly ? { verifyFirebaseIdToken: async () => { throw new Error('Legacy Firebase sessions are disabled.'); } } : {}),
-    ...(accountStore ? {verifyOwnedAccountToken: async (token: string) => {
+    ...(accountStore ? {allowLinkedSession:(uid:string,issuedAt:number)=>accountStore.linkedSessionAllowed(uid,issuedAt),verifyOwnedAccountToken: async (token: string) => {
       const session = accountStore.verify(token);
       return session ? {uid:session.account.uid} : null;
     }} : {}),

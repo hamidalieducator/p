@@ -53,7 +53,7 @@ html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
 .paksap-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (max-width: 359px) {
   .paksap-composer { gap: 4px; padding-inline: 6px; }
-  .paksap-composer button { width: 40px; }
+  .paksap-composer > .paksap-composer-tool { width: 40px; }
 }
 
 /* Original PAKSAP palette: subtle color signals, strong contrast, and a
@@ -95,3 +95,5 @@ html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current=
   .paksap-workspace [role="group"] button {min-height:36px;}
   .paksap-workspace nav[data-nav] {min-width:0;}
 }
+
+.paksap-emoji { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, sans-serif; }

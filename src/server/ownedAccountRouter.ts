@@ -21,7 +21,7 @@ function safeRequest(req: Request): boolean {
   return true;
 }
 
-export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=true, verifyGoogle?: (token:string)=>Promise<{uid:string;emailVerified?:boolean;provider?:string;displayName?:string}>, onSessionsChanged?: (uid:string)=>void) {
+export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=true, verifyGoogle?: (token:string)=>Promise<{uid:string;emailVerified?:boolean;provider?:string;displayName?:string;authTime?:number}>, onSessionsChanged?: (uid:string, recovered?:boolean)=>void) {
   const router = express.Router();
   const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' as const, path: '/' };
   const issue = (res: Response, session: OwnedSession) => {
@@ -137,6 +137,28 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       if(!store.rateLimit('profile-rotate',session.account.uid,3,60_000)) throw new AccountError(429,'Too many key rotations.');
       res.json({profile:store.profiles.rotate(session.account.uid,req.body||{})});
     } catch(error) {errorResponse(res,error);}
+  });
+  router.post('/profile/recover',async(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON requests required.'});return;}
+    try{
+      const token=bearer(req)||sessionCookie(req),session=store.verify(token);
+      if(!session)throw new AccountError(401,'Sign in again before recovery.');
+      if(req.body?.confirm!=='replace-primary')throw new AccountError(400,'Explicit recovery confirmation is required.');
+      const uid=session.account.uid;
+      if(!store.rateLimit('identity-recovery',uid,5,15*60_000))throw new AccountError(429,'Too many recovery attempts. Try again later.');
+      const google=req.body?.googleIdToken;
+      let verified=false;
+      if(typeof google==='string'&&google.length>0&&google.length<=8192&&verifyGoogle&&legacyGoogle){
+        try{
+          const user=await verifyGoogle(google),at=Number(user.authTime)*1000,now=Date.now();
+          verified=user.emailVerified===true&&user.provider==='google.com'&&store.isGoogleIdentity(uid,user.uid)&&Number.isFinite(at)&&at>=now-300000&&at<=now+60000;
+        }catch{/* Fail closed. */}
+      }else if(typeof req.body?.password==='string')verified=await store.verifyRecoveryPassword(uid,req.body.password);
+      if(!verified)throw new AccountError(403,'Verify the same account again before recovering encryption. If using Google, choose your original Google account.');
+      const profile=store.recoverPrimaryIdentity(token,req.body);
+      onSessionsChanged?.(uid,true);
+      res.json({profile});
+    }catch(error){errorResponse(res,error);}
   });
   router.get('/directory/:kind/:value', (req,res) => {
     try {
