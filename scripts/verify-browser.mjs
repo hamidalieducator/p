@@ -136,15 +136,15 @@ try {
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))"),'signed-in workspace');
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Paksap Echo Vault')).click()");
-  for(const [width,height] of [[320,640],[360,740],[390,844],[768,1024],[960,720],[1440,900]]){
+  for(const [width,height] of [[280,620],[320,640],[360,740],[375,667],[390,844],[430,932],[768,1024],[960,720],[1440,900]]){
     await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await sleep(250);
-    const report=await evaluate(`(()=>{const form=document.querySelector('.paksap-composer'),button=form?.querySelector('[aria-label="Send encrypted message"]'),input=form?.querySelector('input[type=text]');if(!form||!button||!input)return null;const b=button.getBoundingClientRect(),i=input.getBoundingClientRect(),f=form.getBoundingClientRect();return {width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,buttonRight:b.right,buttonBottom:b.bottom,buttonWidth:b.width,inputWidth:i.width,formRight:f.right};})()`);
+    const report=await evaluate(`(()=>{const form=document.querySelector('.paksap-composer'),button=form?.querySelector('[aria-label="Send encrypted message"]'),input=form?.querySelector('textarea');if(!form||!button||!input)return null;const b=button.getBoundingClientRect(),i=input.getBoundingClientRect(),f=form.getBoundingClientRect();return {width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,buttonRight:b.right,buttonBottom:b.bottom,buttonWidth:b.width,inputWidth:i.width,formRight:f.right};})()`);
     if(!report||report.scrollWidth>width+1||report.buttonRight>width+1||report.formRight>width+1||report.buttonBottom>height+1||report.buttonWidth<39||report.inputWidth<40) throw new Error('Responsive composer overflow: '+JSON.stringify(report));
     console.log('Responsive signed-in composer '+width+'x'+height+': PASS');
   }
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
-  await evaluate(`(()=>{const input=document.querySelector('.paksap-composer input[type=text]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Quick tools fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await evaluate(`(()=>{const input=document.querySelector('.paksap-composer textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Quick tools fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await waitUntil(()=>evaluate("!document.querySelector('[aria-label=\"Send encrypted message\"]').disabled"),'composer ready');
   await evaluate("document.querySelector('[aria-label=\"Type a message\"]').focus()");
   const sendButton=await evaluate(`(()=>{const r=document.querySelector('[aria-label="Send encrypted message"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
@@ -155,8 +155,18 @@ try {
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Emoji picker"]')`),'Emoji picker opens');
   await evaluate(`document.querySelector('[aria-label="Insert 😀"]').click()`);
   await waitUntil(()=>evaluate(`document.activeElement===document.querySelector('[aria-label="Type a message"]')&&document.activeElement.value==='😀'`),'Emoji inserts into focused composer');
-  await evaluate(`document.querySelector('[aria-label="Close emoji picker"]').click();const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));`);
+  await evaluate(`document.querySelector('[aria-label="Close emoji picker"]').click();const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));`);
   console.log('Message send retains input focus; emoji picker inserts into composer: PASS');
+  // Long natural-language and unbroken text stays inside the composer and bubbles.
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:380,deviceScaleFactor:1,mobile:false});
+  const longText='Large mobile draft '+('unbroken'.repeat(160))+' end';
+  await evaluate(`(()=>{const field=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(longText)});field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();})()`);
+  await waitUntil(()=>evaluate(`(()=>{const t=document.querySelector('[aria-label="Type a message"]'),b=document.querySelector('[aria-label="Send encrypted message"]');return t.value.length>1000&&t.clientHeight>44&&t.clientHeight<=113&&b.getBoundingClientRect().bottom<=innerHeight+1&&b.getBoundingClientRect().right<=innerWidth+1&&document.documentElement.scrollWidth<=innerWidth+1})()`),'Long text composer and reduced keyboard viewport');
+  await evaluate(`document.querySelector('[aria-label="Send encrypted message"]').click()`);
+  await waitUntil(()=>evaluate(`(()=>{const bubble=[...document.querySelectorAll('.paksap-message-bubble')].find(b=>b.textContent.includes('Large mobile draft'));return !!bubble&&bubble.getBoundingClientRect().left>=0&&bubble.getBoundingClientRect().right<=innerWidth+1&&bubble.scrollWidth<=bubble.clientWidth+1})()`),'Unbroken long message stays within its bubble');
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
+  console.log('Long draft wraps, long message stays within bubble, composer fits shortened viewport: PASS');
+
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('main p')).some(p=>p.textContent==='Quick tools fixture')"),'test message visible');
   await evaluate("Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.trim()==='Find').click()");
   await waitUntil(()=>evaluate("!!document.querySelector('[aria-label=\"Find messages in this chat\"]')"),'chat search field');

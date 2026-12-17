@@ -262,6 +262,8 @@ export function usePaksapEngine() {
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const pendingIceCallIdRef = useRef<string>('');
   const pendingIcePeerRef=useRef('');
+  const acceptingCallRef=useRef('');
+  const processingAnswerRef=useRef<RTCPeerConnection|null>(null);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -357,6 +359,7 @@ export function usePaksapEngine() {
     pendingIceCandidatesRef.current = [];
     pendingIceCallIdRef.current = '';
     pendingIcePeerRef.current='';
+    processingAnswerRef.current=null;acceptingCallRef.current='';
     callEphPrivRef.current = null;
     callFrameKeyRef.current = null;
     roomTargetPeerIdRef.current = '';
@@ -1353,6 +1356,9 @@ export function usePaksapEngine() {
             String(msg.callId || '') !== activeCallRef.current.callId || String(msg.fromUid||'')!==activeCallRef.current.peerUid ||
             String(msg.callId || '') !== pendingIceCallIdRef.current
           ) return;
+          if(processingAnswerRef.current===pc||pc.signalingState!=='have-local-offer')return;
+          processingAnswerRef.current=pc;
+          const answeringCallId=activeCallRef.current.callId;
           stopRingtone();
           try {
             if (typeof msg.ephemeralCallPub === 'string' && callEphPrivRef.current) {
@@ -1378,14 +1384,19 @@ export function usePaksapEngine() {
                 prev ? { ...prev, status: pc.connectionState==='connected'?'connected':'connecting', startedAtMs: pc.connectionState==='connected'?Date.now():null } : null
               );
             }
+            if(pcRef.current!==pc||activeCallRef.current?.callId!==answeringCallId)return;
             await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
             for (const cand of pendingIceCandidatesRef.current) {
               await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(()=>{});
             }
             pendingIceCandidatesRef.current = [];
-          } catch {
-            if(pcRef.current===pc){setAuthError('Call negotiation failed. Please try again.');cleanupCallMedia();setActiveCall(null);}
-          }
+          } catch(error) {
+            if(pcRef.current===pc){
+              if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'call:hangup',targetUid:activeCallRef.current?.peerUid,callId:msg.callId}));
+              setAuthError('Could not complete call setup. Please update PAKSAP on both devices and try again.');
+              cleanupCallMedia();setActiveCall(null);
+            }
+          } finally {if(processingAnswerRef.current===pc)processingAnswerRef.current=null;}
           return;
         }
 
@@ -2361,7 +2372,7 @@ export function usePaksapEngine() {
 
     cleanupCallMedia();
 
-    const callId = `call_${Date.now()}`;
+    const callId = `call_${crypto.randomUUID()}`;
     pendingIceCallIdRef.current = callId;
     pendingIcePeerRef.current=target.contactUid;
     pendingIceCandidatesRef.current = [];
@@ -2447,6 +2458,7 @@ export function usePaksapEngine() {
     }
 
     // Real P2P WebRTC Call via WebSocket Signaling
+    try {
     const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
     pcRef.current = pc;
     pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed')callConnectionFailed(pc);};
@@ -2466,7 +2478,7 @@ export function usePaksapEngine() {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
-    setActiveCall({
+    const outgoing:ActiveCallSession={
       callId,
       peerUid: target.contactUid,
       peerName: target.alias,
@@ -2481,7 +2493,8 @@ export function usePaksapEngine() {
       isCameraOff: stream.getVideoTracks().length===0,
       isScreenSharing: false,
       isSpeakerMuted: false,
-    });
+    };
+    activeCallRef.current=outgoing;setActiveCall(outgoing);
     startRingtone('outgoing');
 
     wsRef.current?.send(
@@ -2496,12 +2509,16 @@ export function usePaksapEngine() {
       })
     );
     offerSent=true;localCandidates.splice(0).forEach(sendCallIce);
+    }catch{
+      if(pendingIceCallIdRef.current===callId){cleanupCallMedia();setActiveCall(null);setAuthError('Could not start the call. Check your connection and try again.');}
+    }
   };
 
   // Accept incoming WebRTC call
   const acceptIncomingCall = async (asVideo: boolean) => {
     const call = activeCallRef.current;
-    if (!call || !call.incomingOfferSdp || !activeIdentity) return;
+    if (!call || !call.incomingOfferSdp || !activeIdentity || acceptingCallRef.current===call.callId || call.status!=='ringing') return;
+    acceptingCallRef.current=call.callId;
     stopRingtone();
 
     let stream: MediaStream;
@@ -2514,13 +2531,17 @@ export function usePaksapEngine() {
       try {
         stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
         if(asVideo)setAuthError('Camera unavailable. You can still see the caller’s video; your camera is off.');
-      }catch{setAuthError('Microphone or camera permission was denied. Allow access and try again.');startRingtone('incoming');return;}
+      }catch{acceptingCallRef.current='';setAuthError('Microphone or camera permission was denied. Allow access and try again.');startRingtone('incoming');return;}
     }
 
+    if(activeCallRef.current?.callId!==call.callId||acceptingCallRef.current!==call.callId){stream.getTracks().forEach(t=>t.stop());return;}
     localStreamRef.current = stream;
     setLocalStream(stream);
 
-    const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
+    try {
+    const iceServers=await refreshCallIce();
+    if(activeCallRef.current?.callId!==call.callId||acceptingCallRef.current!==call.callId){stream.getTracks().forEach(t=>t.stop());return;}
+    const pc = new RTCPeerConnection({ iceServers });
     pcRef.current = pc;
     pendingIceCallIdRef.current = call.callId;
     pendingIcePeerRef.current=call.peerUid;
@@ -2562,6 +2583,7 @@ export function usePaksapEngine() {
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
 
+    if(pcRef.current!==pc||activeCallRef.current?.callId!==call.callId||acceptingCallRef.current!==call.callId){pc.close();stream.getTracks().forEach(t=>t.stop());return;}
     wsRef.current?.send(
       JSON.stringify({
         type: 'call:answer',
@@ -2582,6 +2604,12 @@ export function usePaksapEngine() {
       frameCipherMode,
       isCameraOff: stream.getVideoTracks().length===0,
     });
+    }catch{
+      if(acceptingCallRef.current===call.callId){
+        if(wsRef.current?.readyState===WebSocket.OPEN)wsRef.current.send(JSON.stringify({type:'call:hangup',targetUid:call.peerUid,callId:call.callId}));
+        cleanupCallMedia();setActiveCall(null);setAuthError('Could not accept this call. Update PAKSAP on both devices and try again.');
+      }
+    }
   };
 
   const declineIncomingCall = () => {

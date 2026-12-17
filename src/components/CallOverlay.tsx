@@ -151,10 +151,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   // Minimized floating compact call bar
   if (minimized) {
     return (
-      <div className="fixed bottom-4 right-4 z-50 bg-[#111B21] border border-[#2A3942] rounded-xl px-4 py-3 shadow-2xl flex items-center gap-4">
+      <div className="fixed bottom-4 right-3 left-3 sm:left-auto max-w-full z-50 bg-[#111B21] border border-[#2A3942] rounded-xl px-4 py-3 shadow-2xl flex items-center justify-between gap-2">
         <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-full bg-[#202C33] overflow-hidden flex items-center justify-center text-sm font-semibold text-[#E9EDEF]">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <div className="w-9 shrink-0 h-9 rounded-full bg-[#202C33] overflow-hidden flex items-center justify-center text-sm font-semibold text-[#E9EDEF]">
             {call.peerPhoto ? (
               <img
                 src={call.peerPhoto}
@@ -166,8 +166,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               call.peerName.slice(0, 1).toUpperCase()
             )}
           </div>
-          <div>
-            <p className="text-sm font-semibold text-[#E9EDEF] leading-tight">{call.peerName}</p>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-[#E9EDEF] leading-tight truncate">{call.peerName}</p>
             <p className="text-xs text-[#00A884] font-mono tabular-nums">
               {call.status === 'connected' ? formatTimer(elapsedSeconds) : call.status}
             </p>
@@ -267,12 +267,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const hasRemoteVideoTrack = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0);
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0B141A] flex flex-col">
+    <div className="paksap-call-overlay fixed inset-0 z-50 bg-[#0B141A] flex flex-col min-w-0 overflow-hidden">
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       {/* Top Scrim Header */}
-      <header className="relative z-20 flex items-center justify-between gap-4 px-5 py-4 bg-gradient-to-b from-black/80 to-transparent">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="relative z-20 flex items-center justify-between gap-2 px-2 sm:px-5 py-3 bg-gradient-to-b from-black/80 to-transparent">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
           <button
             onClick={() => setMinimized(true)}
             aria-label="Minimize call"
@@ -284,14 +284,14 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <div className="flex items-center gap-2">
               <h2 className="text-base font-semibold text-[#E9EDEF] truncate">{call.peerName}</h2>
               {call.isLoopbackEcho && (
-                <span className="text-xs text-[#00A884] font-medium whitespace-nowrap">
+                <span className="hidden sm:inline text-xs text-[#00A884] font-medium whitespace-nowrap">
                   · WebRTC Echo Test
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 text-xs text-[#8696A0]">
+            <div className="flex flex-wrap items-center gap-1 text-xs text-[#8696A0]">
               <Lock className="w-3 h-3 text-[#00A884] shrink-0" />
-              <span>End-to-end encrypted</span>
+              <span>Encrypted</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-[#E9EDEF]">
                 {call.status === 'connected' ? formatTimer(elapsedSeconds) : call.status}
@@ -329,7 +329,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
       {/* Optional SAS & Cipher Verification Popover */}
       {showSasInfo && (
-        <div className="absolute top-16 right-5 z-30 w-80 bg-[#111B21] border border-[#2A3942] rounded-xl p-4 shadow-2xl space-y-2.5">
+        <div className="absolute top-16 right-2 sm:right-5 z-30 w-[min(20rem,calc(100%-1rem))] max-w-[calc(100%-1rem)] bg-[#111B21] border border-[#2A3942] rounded-xl p-4 shadow-2xl space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#E9EDEF]">Call Security Verification</span>
             <span className="text-xs font-mono text-[#00A884]">{call.sasCode}</span>
@@ -339,7 +339,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             confirm there is no man-in-the-middle interception.
           </p>
           <div className="pt-2 border-t border-[#2A3942] text-xs space-y-1 text-[#8696A0]">
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-1">
               <span>Media Cipher</span>
               <span className="font-mono text-[#E9EDEF]">{call.frameCipherMode}</span>
             </div>
@@ -372,7 +372,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             className="w-full h-full object-cover bg-[#0B141A]"
           />
         ) : (
-          <div className="flex flex-col items-center justify-center text-center space-y-6 px-6">
+          <div className="flex flex-col items-center justify-center text-center space-y-4 px-4 max-w-full min-w-0">
             <div className="relative">
               <div className="w-32 h-32 rounded-full bg-[#202C33] border border-[#2A3942] overflow-hidden flex items-center justify-center text-4xl font-semibold text-[#E9EDEF]">
                 {call.peerPhoto ? (
@@ -389,7 +389,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <h3 className="text-2xl font-semibold text-[#E9EDEF]">{call.peerName}</h3>
+              <h3 className="text-xl sm:text-2xl font-semibold text-[#E9EDEF] break-words [overflow-wrap:anywhere]">{call.peerName}</h3>
               <p className="text-sm text-[#8696A0]">
                 {call.status === 'calling'
                   ? 'Ringing securely...'

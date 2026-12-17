@@ -12,6 +12,7 @@ import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
 import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
 import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
 import { createOwnedAccountRouter } from './src/server/ownedAccountRouter.ts';
+import { DirectCallRouter } from './src/server/directCallRouter.ts';
 import { verifyOwnedSocketProof } from './src/server/ownedProfileStore.ts';
 import type { PairingEngineOptions } from './src/server/pairingEngine.ts';
 
@@ -99,6 +100,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   }
 
   const groupCalls=new GroupCallRooms<WebSocket>(safeSend,isBlockedEitherWay);
+  const directCalls=new DirectCallRouter<WebSocket>(safeSend,socket=>socket.readyState===WebSocket.OPEN&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES);
 
   function canViewPresence(viewerUid: string, target: UserSessionRecord): boolean {
     if (isBlockedEitherWay(viewerUid, target.uid)) return false;
@@ -756,7 +758,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         if (target && target.privacy.privacyCalls === 'contacts' && !target.contacts.has(senderUid)) {
           safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});return;
         }
-        sendToUser(targetUid, {
+        const routed=directCalls.offer(ws,senderUid,targetUid,[...target.sockets].filter(sock=>sock.readyState===WebSocket.OPEN&&sock.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES), {
           type: 'call:incoming',
           callId: msg.callId,
           fromUid: senderUid,
@@ -768,6 +770,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           signature: msg.signature,
           identityKeyPub: sender.identityKeyPub,
         });
+        if(!routed)safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});
         return;
       }
 
@@ -780,10 +783,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         type === 'call:media_state' ||
         type === 'call:upgrade_video'
       ) {
-        sendToUser(targetUid, {
-          ...msg,
-          fromUid: senderUid,
-        });
+        directCalls.route(ws,senderUid,targetUid,msg);
       }
     };
     ws.on('message', (raw) => {
@@ -828,6 +828,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     revalidate.unref();
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
+      directCalls.disconnect(ws);
       groupCalls.leave(ws);
       clearInterval(revalidate);clearInterval(pingTimer);socketToOwnedToken.delete(ws);
       socketToPcToken.delete(ws);

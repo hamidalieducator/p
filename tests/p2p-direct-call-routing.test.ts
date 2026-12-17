@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DirectCallRouter} from '../src/server/directCallRouter';
+test('direct call belongs to first answering device; sibling responses and unrelated sessions cannot interrupt it',()=>{
+  const events:Array<{socket:string;signal:Record<string,unknown>}>=[];
+  const r=new DirectCallRouter<string>((socket,signal)=>events.push({socket,signal}),()=>true);
+  const callId='call_fixture';
+  const offer={type:'call:incoming',callId,sdp:{type:'offer',sdp:'offer'}};
+  assert.ok(r.offer('caller1','a','b',['callee1','callee2','callee3'],offer));
+  assert.equal(events.length,3);
+  r.route('callee3','b','a',{type:'call:busy',callId});assert.equal(events.length,3);
+  r.route('caller2','a','b',{type:'call:hangup',callId});assert.equal(events.length,3);
+  r.route('callee1','b','a',{type:'call:answer',callId,sdp:{type:'answer',sdp:'one'}});
+  assert.deepEqual(events.slice(3).map(x=>[x.socket,x.signal.type]),[['callee2','call:hangup'],['caller1','call:answer']]);
+  r.route('callee2','b','a',{type:'call:answer',callId,sdp:{type:'answer',sdp:'two'}});
+  r.route('callee1','b','a',{type:'call:answer',callId,sdp:{type:'answer',sdp:'one'}});
+  r.route('callee2','b','a',{type:'call:hangup',callId});assert.equal(events.length,5);
+  r.route('caller1','a','b',{type:'call:ice',callId,candidate:{candidate:'ice'}});
+  assert.equal(events.at(-1)?.socket,'callee1');
+  r.route('callee1','b','a',{type:'call:ice',callId,candidate:{candidate:'answer-ice'}});
+  assert.equal(events.at(-1)?.socket,'caller1');
+  r.disconnect('callee1');assert.equal(events.at(-1)?.signal.type,'call:hangup');
+});
