@@ -828,17 +828,25 @@ export function usePaksapEngine() {
     let cancelled=false, busy=false;
     let history:CallStatsHistory=new Map();
     let sampledPc:RTCPeerConnection|null=null;
+    let preferResolution=true, weakSamples=0,goodSamples=0;
     const sample=async()=>{
       const pc=pcRef.current;
       if(!pc||busy)return;
       busy=true;
       try{
-        if(sampledPc!==pc){sampledPc=pc;history=new Map();await configureVideoQuality(pc);}
+        if(sampledPc!==pc){sampledPc=pc;history=new Map();await configureVideoQuality(pc,true,activeCall.isScreenSharing);}
         const reports=await pc.getStats();
         if(cancelled||pcRef.current!==pc)return;
         const result=summarizeCallStats(reports.values(),history,pc.connectionState,activeCall.mediaType==='video'&&!activeCall.isCameraOff);
         history=result.history;
         setCallStats(result.stats);
+        // Hysteresis avoids rapid encoder switches during short network spikes.
+        weakSamples=result.stats.quality==='weak'?weakSamples+1:0;
+        goodSamples=result.stats.quality==='good'?goodSamples+1:0;
+        if((preferResolution&&weakSamples>=2)||(!preferResolution&&goodSamples>=3)){
+          preferResolution=!preferResolution;
+          await configureVideoQuality(pc,preferResolution,activeCall.isScreenSharing);
+        }
       }catch{
         if(!cancelled&&pcRef.current===pc)setCallStats({...EMPTY_CALL_STATS,quality:pc.connectionState==='disconnected'||pc.connectionState==='failed'?'weak':'measuring'});
       }finally{busy=false;}
@@ -2804,7 +2812,7 @@ export function usePaksapEngine() {
       } else {
         pc.addTrack(screenTrack, displayStream);
       }
-      void configureVideoQuality(pc);
+      void configureVideoQuality(pc,true,true);
       setLocalStream(displayStream);
       setActiveCall((prev) =>
         prev ? { ...prev, isScreenSharing: true, mediaType: 'video', isCameraOff: false } : null

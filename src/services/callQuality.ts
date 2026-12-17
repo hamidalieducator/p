@@ -16,19 +16,20 @@ export const EMPTY_CALL_STATS: CallStats = {
 };
 
 // Let the browser's congestion control adjust the actual bitrate and resolution.
-// Set a generous HD ceiling, not a minimum: weak connections must preserve voice.
-export async function configureVideoQuality(pc: RTCPeerConnection): Promise<void> {
+// Prefer crisp frames on healthy links, but switch to balanced adaptation on
+// weak links. The ceiling is never a minimum; congestion control remains active.
+export async function configureVideoQuality(pc: RTCPeerConnection, preferResolution=true, screenSharing=false): Promise<void> {
   await Promise.all(pc.getSenders().filter(sender=>sender.track?.kind==='video').map(async sender=>{
     try {
       const track=sender.track!;
-      if (!track.contentHint) track.contentHint='motion';
+      track.contentHint=preferResolution||screenSharing?'detail':'motion';
       const parameters=sender.getParameters();
       if (!parameters.encodings?.length) return;
       for (const encoding of parameters.encodings) {
-        encoding.maxBitrate=track.contentHint==='detail'?3_000_000:4_000_000;
+        encoding.maxBitrate=screenSharing?3_000_000:4_000_000;
         encoding.maxFramerate=30;
       }
-      parameters.degradationPreference='balanced';
+      parameters.degradationPreference=preferResolution?'maintain-resolution':'balanced';
       await sender.setParameters(parameters);
     } catch {
       // Older WebViews may not support one or more parameters. Native WebRTC
