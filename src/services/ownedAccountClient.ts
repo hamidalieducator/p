@@ -27,11 +27,12 @@ export class OwnedUser {
 }
 export function isOwnedUser(user: unknown): user is OwnedUser { return user instanceof OwnedUser; }
 
+export class AccountHttpError extends Error { constructor(readonly status:number,message:string){super(message);} }
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response=await fetch('/api/account'+path, {...options,credentials:'same-origin',cache:'no-store',signal:options.signal??AbortSignal.timeout(15_000),
     headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});
   const payload=await response.json() as T & {error?:string};
-  if (!response.ok) throw new Error(payload.error||'Account service is unavailable.');
+  if (!response.ok) throw new AccountHttpError(response.status,payload.error||'Account service is unavailable.');
   return payload;
 }
 export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGoogle:boolean}>{
@@ -56,6 +57,17 @@ export async function logoutOwned(user:OwnedUser):Promise<void>{
 }
 async function authorized<T>(user:OwnedUser,path:string,options:RequestInit={}):Promise<T>{
   return request<T>(path,{...options,headers:{Authorization:'Bearer '+await user.getIdToken(),...options.headers}});
+}
+export interface AccountLogin {id:string;label:string;createdAt:number;expiresAt:number;current:boolean}
+export async function checkOwnedSession(user:OwnedUser):Promise<boolean>{
+  try {await authorized<Session>(user,'/session');return true;}
+  catch(error){if(error instanceof AccountHttpError&&error.status===401)return false;if(error instanceof Error&&error.message.includes('session expired'))return false;throw error;}
+}
+export async function listOwnedSessions(user:OwnedUser):Promise<AccountLogin[]>{
+  return (await authorized<{sessions:AccountLogin[]}>(user,'/sessions')).sessions;
+}
+export async function revokeOwnedSessions(user:OwnedUser,sessionId?:string):Promise<{revoked:number;sessions:AccountLogin[]}>{
+  return authorized(user,'/sessions/revoke',{method:'POST',body:JSON.stringify(sessionId?{sessionId}:{allOther:true})});
 }
 export async function getOwnedProfile(user:OwnedUser):Promise<UserPublicProfile|null>{
   return (await authorized<{profile:UserPublicProfile|null}>(user,'/profile')).profile;

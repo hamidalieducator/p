@@ -129,6 +129,33 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     const bSeesA=waitMessage(wsB,'presence:update',m=>m.uid===alice.account.uid&&m.online===true);
     ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid,b.nonce,bobKeys)));await ready;
     assert.equal((await aSeesB).hidden,false);assert.equal((await bSeesA).hidden,false);
+    // A different authenticated browser on the same account can revoke this
+    // account session even without access to its encryption keys.
+    const sameAccount=await (await request('/api/account/login',undefined,'POST',credentials,{'User-Agent':'Android Chrome'})).json();
+    const listed=await (await request('/api/account/sessions',sameAccount.token)).json();
+    assert.equal(listed.sessions.length,2);
+    assert.equal(listed.sessions[0].current,true);
+    assert.equal(listed.sessions[0].label,'Android · Chrome');
+    assert.ok(!JSON.stringify(listed).includes(alice.token));
+    const otherId=listed.sessions.find((s:any)=>!s.current).id;
+    assert.equal((await request('/api/account/sessions/revoke',bob.token,'POST',{sessionId:otherId})).status,404);
+    assert.equal((await request('/api/account/sessions/revoke',sameAccount.token,'POST',{sessionId:listed.sessions[0].id})).status,404);
+    assert.equal((await request('/api/account/sessions/revoke',sameAccount.token,'POST',{sessionId:otherId},{Origin:'https://evil.invalid'})).status,403);
+    // Keep the established socket for the legacy transport tests below.
+    const temporary=await (await request('/api/account/login',undefined,'POST',credentials)).json();
+    const thirdList=await(await request('/api/account/sessions',alice.token)).json();
+    const temporaryId=thirdList.sessions.find((s:any)=>!s.current&&s.id!==listed.sessions[0].id).id;
+    const extra=await wsOpen(),extraReady=waitMessage(extra.ws,'auth:ready');
+    extra.ws.send(JSON.stringify(register(temporary,ap.profile,bob.account.uid,extra.nonce,aliceKeys)));await extraReady;
+    const deleted=waitMessage(extra.ws,'account:revoked');
+    assert.equal((await request('/api/account/sessions/revoke',alice.token,'POST',{sessionId:temporaryId})).status,200);
+    await deleted;
+    assert.equal((await request('/api/account/session',temporary.token)).status,401);
+    const all=await (await request('/api/account/sessions/revoke',alice.token,'POST',{allOther:true})).json();
+    assert.equal(all.revoked,1);assert.equal(all.sessions.length,1);assert.equal(all.sessions[0].current,true);
+    assert.equal((await request('/api/account/session',sameAccount.token)).status,401);
+    assert.equal((await request('/api/account/session',alice.token)).status,200);
+    assert.equal((await request('/api/account/session',bob.token)).status,200);
     const pong=waitMessage(wsA,'presence:pong');wsA.send(JSON.stringify({type:'presence:ping'}));await pong;
     // Text works over an ephemeral encrypted relay even before RTC opens.
     const envelope={id:'message-test',senderUid:alice.account.uid,recipientUid:bob.account.uid,msgType:'text',status:'sent',ciphertext:'encrypted-ciphertext',iv:'iv',ephemeralPub:'ephemeral',signature:'signed',ratchetCounter:1,createdAtMs:Date.now(),expiresAtMs:0,plaintext:'must-not-forward'};
@@ -225,5 +252,30 @@ test('Google-provider identity creates a first-party account without Firestore, 
     const first=await one.json(),second=await(await login('verified-google')).json();
     assert.match(first.account.uid,/^pk_[a-f0-9]{32}$/);assert.equal(first.account.uid,second.account.uid);
     assert.notEqual(first.token,second.token);assert.equal(store.verify(first.token)?.account.displayName,'Google Tester');
+    const accountURL=url.replace('/google','');
+    const sessions=await(await fetch(accountURL+'/sessions',{headers:{Authorization:'Bearer '+second.token}})).json();
+    assert.equal(sessions.sessions.length,2);assert.ok(sessions.sessions[0].current);
+    const response=await fetch(accountURL+'/sessions/revoke',{method:'POST',headers:{Authorization:'Bearer '+second.token,'Content-Type':'application/json'},body:JSON.stringify({allOther:true})});
+    assert.equal(response.status,200);assert.equal(store.verify(first.token),null);assert.ok(store.verify(second.token));
+    const third=await(await login('verified-google')).json();assert.equal(third.account.uid,second.account.uid);assert.ok(store.verify(third.token));
   }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();if(old!==undefined)process.env.PAKSAP_OWNED_ONLY=old;}
+});
+
+test('preexisting account database gains public session identifiers without losing active credentials',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'paksap-session-migrate-')),file=join(dir,'accounts.sqlite');
+  let store=new OwnedAccountStore(file);
+  try{
+    const first=store.loginGoogle('migration-fixture','Migration');
+    store.close();
+    const db=new DatabaseSync(file);
+    db.exec('DROP INDEX account_sessions_public_id; ALTER TABLE account_sessions DROP COLUMN session_id; ALTER TABLE account_sessions DROP COLUMN device_label;');
+    db.close();
+    store=new OwnedAccountStore(file);
+    const list=store.listSessions(first.token);
+    assert.equal(list.length,1);assert.equal(list[0].current,true);assert.match(list[0].id,/^[a-f0-9]{32}$/);
+    const second=store.loginGoogle('migration-fixture','Migration','iPhone Safari');
+    assert.equal(store.listSessions(second.token).length,2);
+    assert.equal(store.revokeOtherSessions(second.token,list[0].id),1);
+    assert.equal(store.verify(first.token),null);assert.ok(store.verify(second.token));
+  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });

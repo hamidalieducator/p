@@ -21,7 +21,7 @@ function safeRequest(req: Request): boolean {
   return true;
 }
 
-export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=true, verifyGoogle?: (token:string)=>Promise<{uid:string;emailVerified?:boolean;provider?:string;displayName?:string}>) {
+export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=true, verifyGoogle?: (token:string)=>Promise<{uid:string;emailVerified?:boolean;provider?:string;displayName?:string}>, onSessionsChanged?: (uid:string)=>void) {
   const router = express.Router();
   const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' as const, path: '/' };
   const issue = (res: Response, session: OwnedSession) => {
@@ -40,7 +40,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
     if (!safeRequest(req) || !req.is('application/json')) { res.status(403).json({error:'Same-origin JSON requests required.'}); return; }
     try {
       if (!store.rateLimit('register-ip',req.ip || req.socket.remoteAddress || 'unknown',4,60*60_000)) throw new AccountError(429,'Too many account registrations. Try again later.');
-      const session = await store.register(req.body || {});
+      const session = await store.register(req.body || {},req.get('user-agent')||'');
       store.revoke(sessionCookie(req));
       issue(res,session);
     } catch(error) { errorResponse(res,error); }
@@ -50,7 +50,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
     try {
       if (!store.rateLimit('login-ip',req.ip || req.socket.remoteAddress || 'unknown',20,15*60_000)) throw new AccountError(429,'Too many sign-in attempts. Try again later.');
       const previous = sessionCookie(req);
-      const session = await store.login(req.body || {});
+      const session = await store.login(req.body || {},req.get('user-agent')||'');
       store.revoke(previous);
       issue(res,session);
     } catch(error) { errorResponse(res,error); }
@@ -65,7 +65,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       let user;
       try{user=await verifyGoogle(token);}catch{throw new AccountError(401,'Google authentication could not be verified. Try again or use a PAKSAP account.');}
       if(user.emailVerified!==true||user.provider!=='google.com')throw new AccountError(401,'A verified Google account is required.');
-      const session=store.loginGoogle(user.uid,user.displayName||'Paksap User');
+      const session=store.loginGoogle(user.uid,user.displayName||'Paksap User',req.get('user-agent')||'');
       store.revoke(sessionCookie(req));issue(res,session);
     }catch(error){errorResponse(res,error);}
   });
@@ -84,6 +84,24 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       res.clearCookie(COOKIE,cookieOptions);
       res.json({ok:true});
     } catch(error) { errorResponse(res,error); }
+  });
+  router.get('/sessions',(req,res)=>{
+    if(!safeRequest(req)){res.status(403).json({error:'Same-origin request required.'});return;}
+    try {res.json({sessions:store.listSessions(bearer(req)||sessionCookie(req))});}
+    catch(error){errorResponse(res,error);}
+  });
+  router.post('/sessions/revoke',(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON requests required.'});return;}
+    try {
+      const token=bearer(req)||sessionCookie(req),current=store.verify(token);
+      if(!current)throw new AccountError(401,'Sign in required.');
+      if(!store.rateLimit('session-revoke',current.account.uid,20,60_000))throw new AccountError(429,'Too many session changes. Try again shortly.');
+      const all=req.body?.allOther===true, target=req.body?.sessionId;
+      if(all ? target!==undefined : typeof target!=='string')throw new AccountError(400,'Choose another session or all other logins.');
+      const revoked=store.revokeOtherSessions(token,all?undefined:target);
+      onSessionsChanged?.(current.account.uid);
+      res.json({revoked,sessions:store.listSessions(token)});
+    }catch(error){errorResponse(res,error);}
   });
   // Directory operations require a live owned session, not user-provided UIDs.
   router.get('/profile', (req,res) => {

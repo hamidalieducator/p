@@ -33,6 +33,7 @@ import {
   X,
   Trash2,Pin,Archive,
 } from 'lucide-react';
+import {isOwnedUser} from './services/ownedAccountClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
 const AppLockScreen = lazy(() => import('./components/AppLockScreen').then(module => ({ default: module.AppLockScreen })));
@@ -224,6 +225,7 @@ function PaksapWorkspace() {
           initialRoomCode={initialRoomCode}
           authError={engine.authError}
           recoveryOwnerId={engine.recoveryOwnerId}
+          accountUser={isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined}
           onRecoverySignOut={engine.firebaseUser&&engine.authError?engine.signOut:undefined}
           signingIn={engine.signingIn}
         /></Suspense>
@@ -608,6 +610,7 @@ function PaksapWorkspace() {
           onUpdatePrivateSettings={engine.updatePrivateSettings}
           onUnblockUser={engine.unblockUser}
           firstPartyAccount={engine.firstPartyAccount}
+          accountUser={isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined}
           onRotateIdentityKeys={engine.rotateMyIdentityKeys}
           onLockNow={() => engine.setIsAppLocked(true)}
           onSignOut={engine.signOut}

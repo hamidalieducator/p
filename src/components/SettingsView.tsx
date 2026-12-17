@@ -27,6 +27,8 @@ import {
 import { hashPin } from '../crypto/paksapCrypto';
 import { LinkedDevicesSection } from './LinkedDevicesSection';
 import {BackupPanel} from './BackupPanel';
+import {AccountSessions} from './AccountSessions';
+import type {OwnedUser} from '../services/ownedAccountClient';
 import {requestDeviceNotifications,notificationPermission} from '../services/deviceNotifications';
 
 interface SettingsViewProps {
@@ -52,6 +54,7 @@ interface SettingsViewProps {
   onUpdatePrivateSettings: (updates: Partial<UserPrivateSettings>) => Promise<void>;
   onUnblockUser: (blockedUid: string) => Promise<void>;
   firstPartyAccount?: boolean;
+  accountUser?:OwnedUser;
   onRotateIdentityKeys: () => Promise<void>;
   onLockNow: () => void;
   onSignOut: () => Promise<void>;
@@ -72,7 +75,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdatePrivacy,
   onUpdatePrivateSettings,
   onUnblockUser,
-  firstPartyAccount=false,
+  firstPartyAccount=false,accountUser,
   onRotateIdentityKeys,
   onLockNow,
   onSignOut,
@@ -263,6 +266,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </section>
 
+        {accountUser&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
         {/* Section 2: Linked Devices & QR Login */}
         <LinkedDevicesSection
           devices={linkedDevices}

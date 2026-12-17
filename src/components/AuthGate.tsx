@@ -24,6 +24,8 @@ import {
 } from '../crypto/paksapCrypto';
 import {BackupPanel} from './BackupPanel';
 import {AccountForm} from './AccountForm';
+import {AccountSessions} from './AccountSessions';
+import type {OwnedUser} from '../services/ownedAccountClient';
 
 export interface PcPairedPollPayload {
   pairingId: string;
@@ -51,6 +53,7 @@ interface AuthGateProps {
   initialRoomCode?: string;
   authError?: string;
   recoveryOwnerId?:string;
+  accountUser?:OwnedUser;
   onRecoverySignOut?:()=>Promise<void>;
   signingIn?: boolean;
 }
@@ -65,7 +68,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onPcPaired,
   initialRoomCode,
   authError,
-  recoveryOwnerId,onRecoverySignOut,
+  recoveryOwnerId,onRecoverySignOut,accountUser,
   signingIn,
 }) => {
   const [showBackup,setShowBackup]=useState<'backup'|'restore'|null>(null);
@@ -376,14 +379,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </nav>}
 
         <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore from Drive</button><button
-          onClick={() => onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
+          onClick={() => accountUser?document.getElementById('account-logins')?.scrollIntoView({behavior:'smooth'}): onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
         >
-          {signingIn ? 'Connecting...' : 'Sign In'}
+          {accountUser?'Manage logins':signingIn ? 'Connecting...' : 'Sign In'}
         </button></div>
       </header>
-      {showBackup&&<BackupPanel ownerId={showBackup==='backup'?recoveryOwnerId:undefined} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
+      {showBackup&&<BackupPanel ownerId={accountUser?.uid||(showBackup==='backup'?recoveryOwnerId:undefined)} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
 
       <main className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-6 py-8 grid grid-cols-1 gap-8 items-start ${installed?(showCompanion?"max-w-5xl lg:grid-cols-12":"max-w-lg"):"max-w-6xl lg:py-14 lg:grid-cols-12"}`}>
         {/* Left Hero Column */}
@@ -407,14 +410,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </p>
 
             {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
-            {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">Unable to continue</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore original keys</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
-            {onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
-            {legacyGoogle && !embedded && (
+            {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in · encrypted chat recovery":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore original keys</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
+            {accountUser&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
+            {!accountUser&&onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
+            {!accountUser && legacyGoogle && !embedded && (
               <div className="flex flex-wrap items-center gap-4 pt-2">
                 <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
                   <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
                 </button>
-                {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Google sign-in creates or opens a PAKSAP account on the new account service. Older Firebase contacts and keys are not automatically transferred.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
+                {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Choose any Google account already signed in to your browser. The same Google account opens the same PAKSAP account. Restore encrypted chats separately on a new device. Older Firebase contacts and keys are not automatically transferred.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
               </div>
             )}
             {!legacyGoogle&&<p className="text-sm text-[#AEBAC1]">Google sign-in is unavailable for this deployment. Create or sign in to your PAKSAP account instead.</p>}
