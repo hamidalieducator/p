@@ -24,14 +24,20 @@ import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.io.ByteArrayInputStream;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Standalone PAKSAP activity. The trusted HTTPS application is rendered inside
- * this process; opening PAKSAP never launches Chrome or finishes the activity. */
+/** Standalone PAKSAP activity with a bundled application shell. The HTTPS origin
+ * is retained for the authenticated API and local encrypted storage; HTML, CSS,
+ * JavaScript and static artwork are served from the signed APK, not a website. */
 public class MainActivity extends Activity {
     private static final String HOST = "paksap-production.up.railway.app";
     private static final String APP_URL = "https://" + HOST + "/";
@@ -67,7 +73,7 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " PAKSAPAndroid/2");
+        settings.setUserAgentString(settings.getUserAgentString() + " PAKSAPAndroid/3");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         WebView.setWebContentsDebuggingEnabled(false);
@@ -81,6 +87,36 @@ public class MainActivity extends Activity {
             manager.createNotificationChannel(messages);manager.createNotificationChannel(calls);
         }
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                // Keep the same production HTTPS origin so existing local keys,
+                // cookies, IndexedDB and authenticated API calls remain valid.
+                Uri url=request.getUrl();
+                if(!trusted(url)||!"GET".equals(request.getMethod()))return null;
+                String path=url.getPath();
+                if(path==null)return null;
+                if(path.equals("/")||path.equals("/index.html"))path="/index.html";
+                else if(!path.startsWith("/assets/")&&!path.startsWith("/src/assets/")&&!path.equals("/downloads.html")&&!path.equals("/offline.html")&&!path.equals("/manifest.webmanifest")&&!path.equals("/paksap-icon-192.png")&&!path.equals("/paksap-icon-512.png")&&!path.equals("/paksap-maskable-512.png"))return null;
+                if(!path.matches("/[A-Za-z0-9_./-]+")||path.contains(".."))return null;
+                String mime="application/octet-stream";
+                if(path.endsWith(".html"))mime="text/html";
+                else if(path.endsWith(".js")||path.endsWith(".mjs"))mime="text/javascript";
+                else if(path.endsWith(".css"))mime="text/css";
+                else if(path.endsWith(".json")||path.endsWith(".webmanifest"))mime="application/json";
+                else if(path.endsWith(".png"))mime="image/png";
+                else if(path.endsWith(".jpg")||path.endsWith(".jpeg"))mime="image/jpeg";
+                else if(path.endsWith(".svg"))mime="image/svg+xml";
+                else if(path.endsWith(".webp"))mime="image/webp";
+                else if(path.endsWith(".woff2"))mime="font/woff2";
+                else if(path.endsWith(".woff"))mime="font/woff";
+                Map<String,String> headers=new HashMap<>();headers.put("Cache-Control","no-store");headers.put("X-Content-Type-Options","nosniff");
+                try {
+                    InputStream stream=getAssets().open("paksap-web"+path);
+                    return new WebResourceResponse(mime,mime.startsWith("text/")||mime.contains("json")?"UTF-8":null,200,"OK",headers,stream);
+                } catch(Exception missing) {
+                    // Never load a version-mismatched bundle from the network.
+                    return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",headers,new ByteArrayInputStream("Application asset unavailable. Update PAKSAP.".getBytes(StandardCharsets.UTF_8)));
+                }
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return !trusted(request.getUrl());
                 if (trusted(request.getUrl())) return false;

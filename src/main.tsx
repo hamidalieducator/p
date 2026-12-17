@@ -12,7 +12,10 @@ window.addEventListener('vite:preloadError',event=>{
 createRoot(document.getElementById('root')!).render(<App />);
 
 // Installability without caching user data or authenticated traffic.
-if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol === 'https:') {
+if (/PAKSAPAndroid\/3/.test(navigator.userAgent)&&'serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then(registrations=>Promise.all(registrations.map(r=>r.unregister()))).catch(()=>{});
+}
+if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol === 'https:' && !/PAKSAPAndroid\/3/.test(navigator.userAgent)) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => undefined);
   });

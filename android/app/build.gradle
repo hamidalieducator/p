@@ -17,8 +17,8 @@ android {
     defaultConfig {
         applicationId "com.paksap.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 3
-        versionName "1.2"
+        versionCode 4
+        versionName "1.3"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -26,6 +26,7 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir("generated/paksapAssets").get().asFile
     signingConfigs {
         release {
             if (System.getenv("PAKSAP_ANDROID_KEYSTORE")) {
@@ -67,3 +68,17 @@ try {
 }
 
 */
+
+
+// Package the verified Vite production assets into the actual APK.
+// This is not a browser launcher; the WebView reads its application shell
+// directly from its own signed installed assets while the API remains HTTPS.
+def bundlePaksapUi = tasks.register("bundlePaksapUi", Sync) {
+    from(rootProject.file("../dist"))
+    into(layout.buildDirectory.dir("generated/paksapAssets/paksap-web"))
+    exclude("stats.html", "sw.js")
+    doFirst {
+        if(!rootProject.file("../dist/index.html").isFile()) throw new GradleException("Build PAKSAP's web assets with npm run build before creating the Android application.")
+    }
+}
+tasks.named("preBuild").configure { dependsOn(bundlePaksapUi) }
