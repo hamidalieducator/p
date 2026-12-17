@@ -174,6 +174,8 @@ function PaksapWorkspace() {
           onPcPaired={engine.completePcQrLogin}
           initialRoomCode={initialRoomCode}
           authError={engine.authError}
+          recoveryOwnerId={engine.recoveryOwnerId}
+          onRecoverySignOut={engine.firebaseUser&&engine.authError?engine.signOut:undefined}
           signingIn={engine.signingIn}
         /></Suspense>
         {engine.activeCall && (
@@ -453,9 +455,7 @@ function PaksapWorkspace() {
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
-          <div className="w-10 h-10 rounded-xl bg-[#00A884]/15 flex items-center justify-center text-[#00A884]">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
+          <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-11 h-11 rounded-xl object-contain"/>
 
           <nav className="flex flex-col items-center gap-2 w-full px-2">
             {navItems.map((item) => {

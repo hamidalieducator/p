@@ -107,6 +107,18 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk release-android/paksap-android.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$APKSIGNER" verify --verbose release-android/paksap-android.apk
+          python3 - <<'PY'
+          import zipfile,re
+          with zipfile.ZipFile('release-android/paksap-android.apk') as apk:
+              names=set(apk.namelist())
+              shell='assets/paksap-web/'
+              assert shell+'index.html' in names,'No bundled APK application shell'
+              html=apk.read(shell+'index.html').decode('utf-8')
+              refs=re.findall(r'(?:src|href)="(/assets/[^"]+)"',html)
+              assert refs and all(shell+ref.lstrip('/') in names for ref in refs),'Missing bundled JS or CSS'
+              assert shell+'paksap-icon-512.png' in names,'Missing owner logo'
+              print('Bundled Android application shell and its entry assets verified.')
+          PY
 
       - name: Upload web build
         uses: actions/upload-artifact@v4
@@ -167,6 +179,12 @@ jobs:
         run: |
           npx cap add ios
           npx cap sync ios
+          # Keep the owner's PAKSAP logo in the simulator app icon as well.
+          find ios/App/App/Assets.xcassets/AppIcon.appiconset -name '*.png' -print0 | while IFS= read -r -d '' icon; do
+            width=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/{print $2}')
+            height=$(sips -g pixelHeight "$icon" | awk '/pixelHeight:/{print $2}')
+            sips -z "$height" "$width" public/paksap-icon-512.png --out "$icon" >/dev/null
+          done
       - name: Confirm Xcode and Swift toolchain
         run: |
           xcodebuild -version

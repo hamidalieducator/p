@@ -23,6 +23,7 @@ import {
   DeviceIdentityBundle,
 } from '../crypto/paksapCrypto';
 import {BackupPanel} from './BackupPanel';
+import {AccountForm} from './AccountForm';
 
 export interface PcPairedPollPayload {
   pairingId: string;
@@ -39,7 +40,7 @@ export interface PcPairedPollPayload {
 
 interface AuthGateProps {
   onSignInGoogle: (useLegacy?:boolean) => Promise<void>;
-  onSignInOwned?: (input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<void>;
+  onSignInOwned?: (input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<boolean>;
   legacyGoogle?: boolean;
   onJoinDirectRoom: (roomCode: string, displayName: string, mediaType: 'audio' | 'video') => void;
   onPcPaired: (
@@ -49,6 +50,8 @@ interface AuthGateProps {
   ) => Promise<void>;
   initialRoomCode?: string;
   authError?: string;
+  recoveryOwnerId?:string;
+  onRecoverySignOut?:()=>Promise<void>;
   signingIn?: boolean;
 }
 
@@ -62,16 +65,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onPcPaired,
   initialRoomCode,
   authError,
+  recoveryOwnerId,onRecoverySignOut,
   signingIn,
 }) => {
-  const [showBackup,setShowBackup]=useState(false);
-  const [registerOwned,setRegisterOwned]=useState(false);
-  const [accountUsername,setAccountUsername]=useState('');
-  const [accountPassword,setAccountPassword]=useState('');
-  const [accountName,setAccountName]=useState('');
+  const [showBackup,setShowBackup]=useState<'backup'|'restore'|null>(null);
+  const embedded=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
   const androidApkUrl = import.meta.env.VITE_ANDROID_APK_URL?.trim() || 'https://github.com/hamidalieducator/p/releases/download/downloads/paksap-android.apk';
-  const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html';
+  const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html#ios';
   const [guestName, setGuestName] = useState('');
   const [roomInput, setRoomInput] = useState(initialRoomCode || '');
 
@@ -354,28 +355,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       {/* Top Bar Contract: 3 zones */}
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 lg:px-10 py-4 border-b border-[#2A3942] bg-[#111B21]">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <svg
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-            className="text-[#00A884]"
-          >
-            <path
-              d="M12 2L4 5.5V11.5C4 16.8 7.4 21.6 12 23C16.6 21.6 20 16.8 20 11.5V5.5L12 2Z"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M9.5 12L11.2 13.7L14.8 10.1"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          <img src="/paksap-icon-192.png" alt="PAKSAP logo" className="w-12 h-12 rounded-xl object-contain shrink-0" />
           <span className="text-lg font-bold tracking-tight text-[#E9EDEF] font-display">
             Paksap
           </span>
@@ -393,7 +373,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </a>
         </nav>
 
-        <div className="flex flex-wrap items-center gap-2"><a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a><button onClick={()=>setShowBackup(true)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore from Drive</button><button
+        <div className="flex flex-wrap items-center gap-2"><a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a><button onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore from Drive</button><button
           onClick={() => onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
@@ -401,13 +381,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {signingIn ? 'Connecting...' : 'Sign In'}
         </button></div>
       </header>
-      {showBackup&&<BackupPanel onClose={()=>setShowBackup(false)}/>}
+      {showBackup&&<BackupPanel ownerId={showBackup==='backup'?recoveryOwnerId:undefined} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 lg:py-14 grid lg:grid-cols-12 gap-10 items-stretch">
+      <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto px-3 sm:px-6 py-8 lg:py-14 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         {/* Left Hero Column */}
-        <div className="lg:col-span-7 flex flex-col justify-between space-y-8">
+        <div className="lg:col-span-7 min-w-0 flex flex-col justify-between space-y-8">
           <div className="space-y-5">
-            <div className="flex items-center gap-2 text-xs text-[#00A884] font-medium">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#00A884] font-medium">
               <Lock className="w-3.5 h-3.5" />
               <span>ECDH P-256</span>
               <span aria-hidden="true">·</span>
@@ -424,24 +404,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               {onSignInOwned ? 'Sign in with a Paksap account. Link your other devices with a one-time QR code.' : 'Sign in with Google on a phone or desktop, or approve a one-time QR code from an authenticated device.'}
             </p>
 
-            {onSignInOwned && (
-              <form id="paksap-account-form" onSubmit={async(e)=>{
-                e.preventDefault();
-                await onSignInOwned({username:accountUsername,password:accountPassword,...(registerOwned?{displayName:accountName}:{})},registerOwned);
-                setAccountPassword('');
-              }} className="rounded-xl border border-[#2A3942] p-4 space-y-3 bg-[#111B21] max-w-lg">
-                <div className="grid grid-cols-2 gap-1 bg-[#0B141A] rounded-lg p-1">
-                  <button type="button" onClick={()=>setRegisterOwned(false)} className={`rounded-md px-3 py-2 text-sm ${!registerOwned?'bg-[#2A3942] text-[#E9EDEF]':'text-[#8696A0]'}`}>Sign in</button>
-                  <button type="button" onClick={()=>setRegisterOwned(true)} className={`rounded-md px-3 py-2 text-sm ${registerOwned?'bg-[#2A3942] text-[#E9EDEF]':'text-[#8696A0]'}`}>Create account</button>
-                </div>
-                {registerOwned && <label className="block text-xs text-[#AEBAC1]">Display name<input required maxLength={64} value={accountName} onChange={e=>setAccountName(e.target.value)} autoComplete="name" className="mt-1 block w-full rounded-lg border border-[#2A3942] bg-[#0B141A] p-2 text-sm text-[#E9EDEF]"/></label>}
-                <label className="block text-xs text-[#AEBAC1]">Username<input required minLength={3} maxLength={32} value={accountUsername} onChange={e=>setAccountUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} className="mt-1 block w-full rounded-lg border border-[#2A3942] bg-[#0B141A] p-2 text-sm text-[#E9EDEF]"/></label>
-                <label className="block text-xs text-[#AEBAC1]">Passphrase<input required minLength={registerOwned?15:1} maxLength={256} type="password" value={accountPassword} onChange={e=>setAccountPassword(e.target.value)} autoComplete={registerOwned?'new-password':'current-password'} className="mt-1 block w-full rounded-lg border border-[#2A3942] bg-[#0B141A] p-2 text-sm text-[#E9EDEF]"/></label>
-                {registerOwned && <p className="text-xs text-[#AEBAC1]">Choose a unique passphrase of at least 15 characters. Keep it safe: email recovery is not available. Your encryption identity stays on this device; use QR to link other devices.</p>}
-                <button type="submit" disabled={signingIn} className="w-full px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold text-sm disabled:opacity-50">{signingIn?'Connecting…':registerOwned?'Create Paksap account':'Sign in to Paksap'}</button>
-              </form>
-            )}
-            {legacyGoogle && !/PAKSAPAndroid\/2|PAKSAPDesktop\//.test(navigator.userAgent) && (
+            <div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Android APK</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>
+            {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">Unable to continue</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore original keys</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
+            {onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
+            {legacyGoogle && !embedded && (
               <div className="flex flex-wrap items-center gap-4 pt-2">
                 <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
                   <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
@@ -449,7 +415,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Google sign-in creates or opens a PAKSAP account on the new account service. Older Firebase contacts and keys are not automatically transferred.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
               </div>
             )}
-            {legacyGoogle && /PAKSAPAndroid\/2|PAKSAPDesktop\//.test(navigator.userAgent) && <p className="text-xs text-[#AEBAC1]">Use a PAKSAP username or link this app via QR from a signed-in browser. Google does not permit embedded WebView sign-in.</p>}
+            {!legacyGoogle&&<p className="text-sm text-[#AEBAC1]">Google sign-in is unavailable for this deployment. Create or sign in to your PAKSAP account instead.</p>}
+            {legacyGoogle && embedded && <p className="text-xs text-[#AEBAC1]">Google sign-in is not available inside this installed app. Create a PAKSAP username and passphrase above, or link this device by QR from a signed-in browser. To use your Google account, open PAKSAP in your regular browser.</p>}
 
             <div className="grid sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
@@ -461,8 +428,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <a
                     href={androidApkUrl}
                     className="inline-flex text-xs font-semibold text-[#00A884] hover:text-[#06CF9C]"
-                    target="_blank"
-                    rel="noreferrer"
+
                   >
                     Download Paksap APK
                   </a>
@@ -479,8 +445,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <a
                     href={iosInstallUrl}
                     className="inline-flex text-xs font-semibold text-[#00A884] hover:text-[#06CF9C]"
-                    target="_blank"
-                    rel="noreferrer"
+
                   >
                     Install from Safari
                   </a>
@@ -493,9 +458,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <div className="grid sm:grid-cols-2 gap-3"><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Windows PC</div><a className="text-xs font-semibold text-[#42dbc0]" href="https://github.com/hamidalieducator/p/releases/download/downloads/paksap-windows.zip">Download desktop app</a></div><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Mac & Linux</div><a className="text-xs font-semibold text-[#42dbc0]" href="/downloads.html#desktop">Install web app</a></div></div>
             <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Android, Windows, iPhone, Mac, Linux and web <ArrowRight className="w-4 h-4" /></a>
 
-            {authError && (
-              <p className="text-xs text-[#EA4335] pt-1">{authError}</p>
-            )}
+
           </div>
 
           {/* Feature Architecture Strip */}
@@ -531,7 +494,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </div>
 
         {/* Right Card: Link with Phone (QR) OR Join Encrypted Room */}
-        <div className="lg:col-span-5 flex flex-col bg-[#111B21] border border-[#2A3942] rounded-xl overflow-hidden">
+        <div className="lg:col-span-5 min-w-0 flex flex-col bg-[#111B21] border border-[#2A3942] rounded-xl overflow-hidden">
           <div className="grid grid-cols-2 border-b border-[#2A3942] bg-[#202C33]">
             <button
               onClick={() => setRightTab('qr')}

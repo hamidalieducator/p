@@ -4,6 +4,7 @@ import {
   deriveCallSessionSecrets
 } from '../crypto/paksapCallCrypto';
 import { notifyDevice, clearCallNotification } from '../services/deviceNotifications';
+import { explainGoogleAuthError } from '../services/accountForm';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
@@ -139,6 +140,7 @@ export function usePaksapEngine() {
   const ownedUserRef = useRef<OwnedUser | null>(null);
   const ownedWorkspaceRef = useRef<OwnedWorkspace | null>(null);
   const [authError, setAuthError] = useState('');
+  const [recoveryOwnerId,setRecoveryOwnerId]=useState<string|undefined>();
   const [signingIn, setSigningIn] = useState(false);
 
   const [identityBundle, setIdentityBundle] = useState<StoredIdentityBundle | null>(null);
@@ -183,7 +185,7 @@ export function usePaksapEngine() {
   const activeIdentity: StoredIdentityBundle | null = identityBundle || pcDeviceIdentity;
   const isLinkedPcSession = Boolean(!firebaseUser && linkedPcSession);
 
-  useEffect(() => { activeUidRef.current = activeUid; deletedPeerRef.current.clear(); outboxAttemptRef.current.clear();setUnreadByPeer({});setLastAlert(null); }, [activeUid]);
+  useEffect(() => { activeUidRef.current = activeUid; setRecoveryOwnerId(undefined); deletedPeerRef.current.clear(); outboxAttemptRef.current.clear();setUnreadByPeer({});setLastAlert(null); }, [activeUid]);
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
   useEffect(() => { peerProfilesRef.current = peerProfiles; }, [peerProfiles]);
   useEffect(() => { profileRef.current = profile; }, [profile]);
@@ -448,9 +450,12 @@ export function usePaksapEngine() {
           }else if(snap.exists())throw new Error('Your identity is on another device. Restore your backup or link this device by QR.');
           else bundle=await generateIdentityBundle();
         }
-        if(snap.exists()&&(snap.data().ecdhKeyPub!==bundle.ecdhPub||snap.data().identityKeyPub!==bundle.identitySignPub))throw new Error('This device does not have the registered identity. Restore a backup or use the original device.');
+        const mismatched=snap.exists()&&(snap.data().ecdhKeyPub!==bundle.ecdhPub||snap.data().identityKeyPub!==bundle.identitySignPub);
+        // Preserve the actual older local keys even if the directory key has changed.
+        // Never silently publish them, overwrite remote identity or delete history.
         await saveOwnedIdentity(uid,bundle);
         localStorage.removeItem(oldKey);
+        if(mismatched&&!cancelled)setRecoveryOwnerId(uid);
         let remote=snap.exists()?snap.data() as UserPublicProfile:null;
         if(!remote){
           remote={uid,displayName:(user.displayName||'Paksap User').slice(0,64),paksapCode,about:'',photoUrl:'',identityKeyPub:bundle.identitySignPub,ecdhKeyPub:bundle.ecdhPub,keyFingerprint:bundle.keyFingerprint,privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true};
@@ -476,6 +481,11 @@ export function usePaksapEngine() {
             calls:calls.docs.map(d=>{const data=d.data();return {id:d.id,ownerId:String(data.ownerId),peerUid:String(data.peerUid||''),peerName:String(data.peerName||'Unknown'),mediaType:data.mediaType==='video'?'video' as const:'audio' as const,direction:data.direction==='incoming'?'incoming' as const:'outgoing' as const,outcome:data.outcome as CallRecord['outcome'],durationSeconds:Number(data.durationSeconds||0),sasCode:String(data.sasCode||''),createdAtMs:readFirestoreTimestampMillis(data.createdAt,readFirestoreTimestampMillis(data.createdAtMs,Date.now()))};}).sort((a,b)=>b.createdAtMs-a.createdAtMs),disappearing};
         });
         if(cancelled)return;
+        if(mismatched){
+          setRecoveryOwnerId(uid);
+          setAuthError('Your older Google account is authenticated, but this device has different encryption keys from the registered account. Your local data is preserved. Back it up now; restore the original matching backup on the original or a clean device, or use QR linking. No keys have been reset.');
+          return;
+        }
         setIdentityBundle(bundle);setProfile(remote);applyOwnedWorkspace(workspace);
         if(workspace.settings.appLockEnabled&&workspace.settings.appLockPinHash)setIsAppLocked(true);
         unsub=onSnapshot(userDocRef,profileSnap=>{if(!cancelled&&profileSnap.exists())setProfile(profileSnap.data() as UserPublicProfile);},()=>{if(!cancelled)setAuthError('Older public profile is temporarily unavailable.');});
@@ -1570,14 +1580,14 @@ export function usePaksapEngine() {
       const user=await authenticateOwned(input,register);
       ownedUserRef.current=user;
       setProfile(null); setPrivateSettings(null);setIdentityBundle(null);setPeerProfiles({});setContacts([]);setBlockedList([]);setCallHistory([]);setMessages([]);setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});ownedWorkspaceRef.current=null;
-      setFirebaseUser(user);
-    }catch(error){setAuthError(error instanceof Error?error.message:'PAKSAP sign-in failed.');}
+      setFirebaseUser(user);setRecoveryOwnerId(undefined);return true;
+    }catch(error){setAuthError(error instanceof Error?error.message:'PAKSAP sign-in failed.');return false;}
     finally{setSigningIn(false);}
   };
 
   const signInWithGoogle = async (useLegacy=false) => {
     if(!legacyGoogle){setAuthError('Use your PAKSAP account to sign in.');return;}
-    if(/PAKSAPAndroid\/2|PAKSAPDesktop\//.test(navigator.userAgent)){setAuthError('Google sign-in requires a supported browser. Use a PAKSAP username or link this app by QR from your signed-in browser.');return;}
+    if(/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent)){setAuthError('Google sign-in requires a supported browser. Use a PAKSAP username or link this app by QR from your signed-in browser.');return;}
     setAuthError('');setSigningIn(true);
     const exchange=ownedEnabled&&!useLegacy;
     googleExchangeRef.current=exchange;
@@ -1601,8 +1611,7 @@ export function usePaksapEngine() {
       }else setFirebaseUser(signed);
     } catch(err) {
       if(exchange&&!ownedUserRef.current){await firebaseSignOut(auth).catch(()=>{});setFirebaseUser(null);}
-      const detail=err instanceof Error?err.message:'Google authentication was unsuccessful.';
-      setAuthError(detail+' You can also create a PAKSAP username account without Google.');
+      setAuthError(explainGoogleAuthError(err));
     } finally {googleExchangeRef.current=false;setSigningIn(false);}
   };
 
@@ -2927,7 +2936,7 @@ export function usePaksapEngine() {
     isLinkedPcSession,
     linkedPcSession,
     linkedDevices,
-    authError,
+    authError,recoveryOwnerId,
     dismissAuthError:()=>setAuthError(''),
     signingIn,
     profile,

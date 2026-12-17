@@ -4,7 +4,7 @@ import {createDeviceBackup,restoreDeviceBackup,MAX_BACKUP_BYTES} from '../servic
 import {prepareDrive,authorizeDrive,listDriveBackups,readDriveBackup,uploadDriveBackup,type DriveBackupFile} from '../services/driveBackup';
 export function BackupPanel({ownerId,initialMode='restore',onClose}:{ownerId?:string;initialMode?:'backup'|'restore';onClose:()=>void}){
   const [mode,setMode]=useState(initialMode),[passphrase,setPassphrase]=useState(''),[confirm,setConfirm]=useState(''),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState(''),[file,setFile]=useState<File|null>(null),[driveReady,setDriveReady]=useState(false),[token,setToken]=useState(''),[files,setFiles]=useState<DriveBackupFile[]>([]),[selection,setSelection]=useState(''),[restored,setRestored]=useState(false),[encrypted,setEncrypted]=useState<Blob|null>(null);
-  const native=navigator.userAgent.includes('PAKSAPAndroid/2')||navigator.userAgent.includes('PAKSAPDesktop/');
+  const native=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const filename=`PAKSAP-backup-${new Date().toISOString().replace(/[:.]/g,'-')}.paksap`;
   useEffect(()=>{let active=true;if(!native)void prepareDrive().then(()=>{if(active)setDriveReady(true);}).catch(()=>{});return()=>{active=false;};},[native]);
   const run=async(fn:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError('');setStatus('');try{await fn();}catch(e){setError(e instanceof Error?e.message:'Backup operation failed. Your local data is unchanged.');}finally{setBusy(false);}};
