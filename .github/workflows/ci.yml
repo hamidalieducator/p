@@ -15,6 +15,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      android_release_ready: ${{ steps.verified_android.outputs.public_ready }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -69,44 +71,47 @@ jobs:
 
       - name: Prepare APK signing
         shell: bash
+        # Never expose the permanent signer to pull request builds.
         env:
-          ANDROID_KEYSTORE_B64: ${{ secrets.PAKSAP_ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PAKSAP_ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.PAKSAP_ANDROID_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          keyfile="$RUNNER_TEMP/paksap-release.jks"
-          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$keyfile"
-            password="$ANDROID_KEYSTORE_PASSWORD"
-            alias="$ANDROID_KEY_ALIAS"
-          else
-            # Direct-install preview signer; future production updates require a persistent key.
-            password="$(openssl rand -hex 24)"
-            alias=paksap-preview
-            echo "::add-mask::$password"
-            keytool -genkeypair -keystore "$keyfile" -storepass "$password" -keypass "$password" -alias "$alias" -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=PAKSAP Preview"
-          fi
-          chmod 600 "$keyfile"
-          printf 'PAKSAP_ANDROID_KEYSTORE=%s\nPAKSAP_ANDROID_KEYSTORE_PASSWORD=%s\nPAKSAP_ANDROID_KEY_ALIAS=%s\n' "$keyfile" "$password" "$alias" >> "$GITHUB_ENV"
+          ANDROID_KEYSTORE_B64: ${{ github.ref == 'refs/heads/main' && secrets.PAKSAP_ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.PAKSAP_ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && secrets.PAKSAP_ANDROID_KEY_ALIAS || '' }}
+          ANDROID_SIGNER_SHA256: ${{ github.ref == 'refs/heads/main' && vars.PAKSAP_ANDROID_SIGNER_SHA256 || '' }}
+        run: bash scripts/prepare-android-signing.sh
 
-      - name: Build signed Android preview APK
+      - name: Build signed Android APK and app bundle
         working-directory: android
         run: |
           set -eo pipefail
           for attempt in 1 2 3; do
-            if ./gradlew --no-daemon assembleRelease 2>&1 | tee "$RUNNER_TEMP/android-build.log"; then exit 0; fi
+            if ./gradlew --no-daemon assembleRelease bundleRelease 2>&1 | tee "$RUNNER_TEMP/android-build.log"; then exit 0; fi
             # Retry dependency transport throttling, not deterministic compile failures.
             if ! grep -Eq '429|Too Many Requests|Connection timed out|Read timed out' "$RUNNER_TEMP/android-build.log" || [ "$attempt" = 3 ]; then exit 1; fi
             sleep $((attempt*20))
           done
 
-      - name: Verify and name Android APK
+      - name: Verify APK, app bundle, and signing certificate
+        id: verified_android
         run: |
+          set -euo pipefail
           mkdir -p release-android
           cp android/app/build/outputs/apk/release/app-release.apk release-android/paksap-android.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          "$APKSIGNER" verify --verbose release-android/paksap-android.apk
+          "$APKSIGNER" verify --verbose --print-certs release-android/paksap-android.apk | tee "$RUNNER_TEMP/paksap-cert.txt"
+          CERT="$(bash scripts/verify-android-certificate.sh "$RUNNER_TEMP/paksap-cert.txt")"
+          [[ "$CERT" =~ ^[a-f0-9]{64}$ ]] || { echo "APK certificate verification failed"; exit 1; }
+          cp android/app/build/outputs/bundle/release/app-release.aab release-android/paksap-android.aab
+          jarsigner -verify release-android/paksap-android.aab | tee "$RUNNER_TEMP/paksap-bundle-verification.txt"
+          grep -Fq 'jar verified.' "$RUNNER_TEMP/paksap-bundle-verification.txt"
+          BUNDLE_CERT="$(keytool -printcert -jarfile release-android/paksap-android.aab | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p' | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)"
+          [[ "$BUNDLE_CERT" == "$CERT" ]] || { echo 'App bundle signature differs from the APK signature'; exit 1; }
+          if [[ -n "${PAKSAP_ANDROID_EXPECTED_CERT:-}" ]]; then
+            [[ "$CERT" == "$PAKSAP_ANDROID_EXPECTED_CERT" ]] || { echo 'APK signer differs from the pinned certificate. Refusing to publish.'; exit 1; }
+            echo 'public_ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'public_ready=false' >> "$GITHUB_OUTPUT"
+          fi
+          printf '%s\n' "$CERT" > release-android/ANDROID-CERT-SHA256.txt
           python3 - <<'PY'
           import zipfile,re
           with zipfile.ZipFile('release-android/paksap-android.apk') as apk:
@@ -117,7 +122,10 @@ jobs:
               refs=re.findall(r'(?:src|href)="(/assets/[^"]+)"',html)
               assert refs and all(shell+ref.lstrip('/') in names for ref in refs),'Missing bundled JS or CSS'
               assert shell+'paksap-icon-512.png' in names,'Missing owner logo'
+              assert shell+'install-app.js' in names,'Missing installation guidance script'
               print('Bundled Android application shell and its entry assets verified.')
+          with zipfile.ZipFile('release-android/paksap-android.aab') as bundle:
+              assert 'base/assets/paksap-web/index.html' in bundle.namelist(),'App bundle missing the application shell'
           PY
 
       - name: Upload web build
@@ -135,6 +143,16 @@ jobs:
         with:
           name: paksap-android-apk
           path: release-android/paksap-android.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Android app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: paksap-android-app-bundle
+          path: |
+            release-android/paksap-android.aab
+            release-android/ANDROID-CERT-SHA256.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -225,8 +243,9 @@ jobs:
 
 
   public-downloads:
-    # Publish only the first-party installer previews after automated verification.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Do not silently replace a downloadable APK with a different disposable signer.
+    # Until a persistent, pinned certificate has been configured, keep existing files.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.outputs.android_release_ready == 'true'
     needs: [verify, windows-desktop]
     runs-on: ubuntu-latest
     permissions:
@@ -254,10 +273,10 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            Android: standalone signed direct-install preview with in-app messaging and camera/microphone permission handling.
+            Android: signed standalone direct-install build, verified against the pinned persistent certificate.
             Windows: unsigned self-contained WebView2 desktop preview; extract the ZIP and run Paksap.Desktop.exe.
             iPhone/iPad: install the live web app with Safari Add to Home Screen (no signed native IPA).
-            The Android preview signer may change on subsequent builds unless a persistent signing secret is configured.
+            Android has its own installation and security confirmation; no silent install. Back up old preview data before migrating to a differently signed release.
             Open https://paksap-production.up.railway.app/downloads.html for instructions.
           files: downloads/*
           fail_on_unmatched_files: true

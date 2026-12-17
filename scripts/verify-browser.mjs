@@ -110,6 +110,21 @@ try {
   console.log('Installed-client sign-in shell (not website download screen): PASS');
   await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent});
 
+  // Verify the website installation path without downloading or launching an APK.
+  await send('Page.navigate',{url:origin+'/downloads.html#android'});
+  await waitUntil(()=>evaluate("document.readyState==='complete' && !!document.getElementById('install-web-app')"),'Android installation page');
+  const installLayout=await evaluate(`(()=>{const apk=document.getElementById('download-android-apk');return {sameOfficialApk:apk.href==='https://github.com/hamidalieducator/p/releases/download/downloads/paksap-android.apk',fits:document.documentElement.scrollWidth<=innerWidth+1,button:!!document.getElementById('install-web-app'),fallbackHidden:document.getElementById('install-web-fallback').hidden}})()`);
+  if(!installLayout.sameOfficialApk||!installLayout.fits||!installLayout.button||!installLayout.fallbackHidden)throw new Error('Installation screen regression: '+JSON.stringify(installLayout));
+  await evaluate("document.getElementById('install-web-app').click()");
+  await waitUntil(()=>evaluate("!document.getElementById('install-web-fallback').hidden && document.getElementById('install-web-status').textContent.includes('browser')"),'browser install fallback');
+  // Dispatch and click synchronously in the same browser task, so a real
+  // beforeinstallprompt event cannot replace the synthetic prompt in between.
+  const simulatedInstall=await evaluate(`(async()=>{let count=0;const event=new Event('beforeinstallprompt',{cancelable:true});Object.defineProperties(event,{prompt:{value:async()=>{count++}},userChoice:{value:Promise.resolve({outcome:'accepted'})}});window.dispatchEvent(event);const automatic=count;const button=document.getElementById('install-web-app');const disabled=button.disabled;button.click();await new Promise(resolve=>setTimeout(resolve,50));return {count,automatic,disabled,prevented:event.defaultPrevented,status:document.getElementById('install-web-status').textContent}})()`);
+  if(simulatedInstall.automatic!==0||simulatedInstall.count!==1||!simulatedInstall.prevented||!simulatedInstall.status.includes('Installation requested'))throw new Error('User-initiated install prompt regression: '+JSON.stringify(simulatedInstall));
+  await evaluate("window.dispatchEvent(new Event('appinstalled'))");
+  await waitUntil(()=>evaluate("document.getElementById('install-web-app').disabled&&document.getElementById('install-web-status').textContent.includes('PAKSAP is installed')"),'installed state');
+  console.log('320px Android download page, browser-install fallback, user-initiated prompt, and installed-state handling: PASS');
+
   await send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});
   await ready();
   await evaluate('ownedLoginForLayout()');

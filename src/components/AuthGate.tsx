@@ -73,7 +73,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const installed=embedded||window.matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone===true;
   const [showCompanion,setShowCompanion]=useState(!installed||!!initialRoomCode);
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
-  const androidApkUrl = import.meta.env.VITE_ANDROID_APK_URL?.trim() || 'https://github.com/hamidalieducator/p/releases/download/downloads/paksap-android.apk';
+  const androidApkUrl = '/downloads.html#android';
   const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html#ios';
   const [guestName, setGuestName] = useState('');
   const [roomInput, setRoomInput] = useState(initialRoomCode || '');
@@ -406,7 +406,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               {onSignInOwned ? 'Sign in with a Paksap account. Link your other devices with a one-time QR code.' : 'Sign in with Google on a phone or desktop, or approve a one-time QR code from an authenticated device.'}
             </p>
 
-            {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Android APK</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
+            {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
             {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">Unable to continue</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore original keys</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
             {onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
             {legacyGoogle && !embedded && (
@@ -432,7 +432,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     className="inline-flex text-xs font-semibold text-[#00A884] hover:text-[#06CF9C]"
 
                   >
-                    Download Paksap APK
+                    Download APK or install
                   </a>
                 ) : (
                   <p className="text-xs text-[#8696A0]">APK release link will appear here when a signed build is published.</p>
