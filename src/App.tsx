@@ -136,7 +136,7 @@ function PaksapWorkspace() {
   const [isSending, setIsSending] = useState(false);
   const [fileProgress, setFileProgress] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const composerInputRef=useRef<HTMLInputElement>(null);
+  const composerInputRef=useRef<HTMLTextAreaElement>(null);
   const [emojiOpen,setEmojiOpen]=useState(false);
   useEffect(()=>setEmojiOpen(false),[draftKey,engine.isAppLocked]);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
@@ -171,6 +171,7 @@ function PaksapWorkspace() {
   const [copiedCode, setCopiedCode] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messageCanvasRef=useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const initialRoomCode = useMemo(() => parseRoomFromHash(), []);
   const [wideLayout,setWideLayout]=useState(()=>matchMedia('(min-width: 960px)').matches);
@@ -184,8 +185,26 @@ function PaksapWorkspace() {
 
 
   useEffect(() => {
-    if(!chatSearchOpen)messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const canvas=messageCanvasRef.current;
+    if(!chatSearchOpen&&canvas)canvas.scrollTop=canvas.scrollHeight;
   }, [engine.messages.length, engine.activePeerUid,chatSearchOpen]);
+
+  useEffect(()=>{
+    // Mobile browsers resize the visual viewport (not always the layout
+    // viewport) when the soft keyboard opens. Never interfere with zoom.
+    const viewport=window.visualViewport;
+    const root=document.documentElement;
+    const update=()=>{
+      if(viewport&&window.innerWidth<960&&Math.abs(viewport.scale-1)<0.01)root.style.setProperty('--paksap-viewport-height',Math.floor(viewport.height)+'px');
+      else root.style.removeProperty('--paksap-viewport-height');
+    };
+    update();viewport?.addEventListener('resize',update);window.addEventListener('resize',update);
+    return()=>{viewport?.removeEventListener('resize',update);window.removeEventListener('resize',update);root.style.removeProperty('--paksap-viewport-height');};
+  },[]);
+  useEffect(()=>{
+    const field=composerInputRef.current;
+    if(field){field.style.height='auto';field.style.height=Math.min(field.scrollHeight,112)+'px';}
+  },[composerText,draftKey,mobileShowChat,wideLayout]);
 
   useEffect(() => () => {
     if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
@@ -685,7 +704,7 @@ function PaksapWorkspace() {
                   onChange={(e) => setSearchQuery(e.target.value)}
                   aria-label="Search chats and contacts"
                   placeholder="Search name or Paksap code"
-                  className="w-full bg-transparent text-xs text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none"
+                  className="w-full min-w-0 bg-transparent text-base sm:text-sm text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none"
                 />
               </div>
             </div>
@@ -697,7 +716,7 @@ function PaksapWorkspace() {
                 {!engine.isLinkedPcSession&&<button onClick={()=>setQuickBackup('backup')} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><CloudUpload size={16}/> Back up</button>}
                 {!engine.isLinkedPcSession&&<button onClick={()=>setShowLinkScanner(true)} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><Link2 size={16}/> Link device</button>}
               </div>
-              <div className="flex gap-2" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={archivedOnly} onClick={()=>{setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archived</button></div>
+              <div className="flex gap-2 flex-wrap" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={archivedOnly} onClick={()=>{setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archived</button></div>
             </div>}
             {/* List Body */}
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#2A3942]/60">
@@ -971,19 +990,19 @@ function PaksapWorkspace() {
             {activeContact ? (
               <>
                 {/* Chat Top Bar */}
-                <header className="px-2 sm:px-4 py-3 bg-[#202C33] border-b border-[#2A3942] flex items-center justify-between gap-1 sm:gap-4 shrink-0 min-w-0">
-                  <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+                <header className="paksap-chat-header px-2 sm:px-4 py-2.5 bg-[#202C33] border-b border-[#2A3942] flex items-center justify-between gap-1 sm:gap-4 shrink-0 min-w-0">
+                  <div className="flex-1 flex items-center gap-1.5 sm:gap-3 min-w-0">
                     <button
                       onClick={() => setMobileShowChat(false)}
                       aria-label="Back to chats"
-                      className="min-[960px]:hidden p-1.5 text-[#8696A0] hover:text-[#E9EDEF]"
+                      className="min-[960px]:hidden shrink-0 p-1.5 text-[#8696A0] hover:text-[#E9EDEF]"
                     >
                       <ArrowLeft className="w-5 h-5" />
                     </button>
 
                     <button
                       onClick={() => setShowInfoDrawer((prev) => !prev)}
-                      className="flex items-center gap-1.5 sm:gap-3 min-w-0 text-left"
+                      className="flex-1 flex items-center gap-1.5 sm:gap-3 min-w-0 overflow-hidden text-left"
                     >
                       <div className="w-10 h-10 rounded-full bg-[#111B21] border border-[#2A3942] overflow-hidden flex items-center justify-center text-sm font-semibold text-[#E9EDEF] shrink-0">
                         {maskedActive.photoUrl ? (
@@ -1065,7 +1084,8 @@ function PaksapWorkspace() {
                 </div>
                 {/* Encrypted Message Canvas */}
                 <div
-                  className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-2 sm:px-4 lg:px-10 py-5 space-y-3 bg-cover bg-center"
+                  ref={messageCanvasRef}
+                  className="paksap-message-canvas flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-2 sm:px-4 lg:px-10 py-4 space-y-3 bg-cover bg-center"
                   style={{
                     backgroundImage: `linear-gradient(rgba(11, 20, 26, 0.88), rgba(11, 20, 26, 0.92)), url('/src/assets/images/paksap_chat_wallpaper_1797318816165.jpg')`,
                   }}
@@ -1077,15 +1097,13 @@ function PaksapWorkspace() {
                       className="max-w-lg text-center px-4 py-2.5 bg-[#182229]/95 border border-[#2A3942] rounded-lg text-xs text-[#8696A0] hover:border-[#00A884]/50 transition-colors leading-relaxed"
                     >
                       <Lock className="w-3 h-3 text-[#00A884] inline mr-1.5 -mt-0.5" />
-                      Messages and voice/video calls are end-to-end encrypted. No one outside of
-                      this chat, not even Paksap, can read or listen to them. Tap to verify your
-                      60-digit safety number.
+                      End-to-end encrypted · Verify safety code
                     </button>
                   </div>
 
                   {keyChangedWarning && (
                     <div className="flex justify-center">
-                      <div className="max-w-md px-4 py-2 bg-[#202C33] border border-[#D97706]/50 rounded-lg text-xs text-[#E9EDEF] flex items-center gap-2">
+                      <div className="max-w-full min-w-0 sm:max-w-md px-4 py-2 bg-[#202C33] border border-[#D97706]/50 rounded-lg text-xs text-[#E9EDEF] flex items-center gap-2">
                         <ShieldAlert className="w-4 h-4 text-[#D97706] shrink-0" />
                         <span>
                           Your security code with {activeContact.alias} changed. Tap lock icon to
@@ -1116,7 +1134,7 @@ function PaksapWorkspace() {
                     if (m.msgType === 'key_notice') {
                       return (
                         <div key={m.id} className="flex justify-center py-1">
-                          <div className="max-w-lg px-4 py-2 bg-[#182229] border border-[#2A3942] rounded-lg text-xs text-[#8696A0] text-center leading-relaxed">
+                          <div className="max-w-full min-w-0 sm:max-w-lg px-4 py-2 bg-[#182229] border border-[#2A3942] rounded-lg text-xs text-[#8696A0] text-center leading-relaxed">
                             {m.plaintext}
                           </div>
                         </div>
@@ -1129,7 +1147,7 @@ function PaksapWorkspace() {
                         className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
-                          className={`min-w-0 max-w-[88%] sm:max-w-md px-3.5 py-2.5 rounded-xl border ${
+                          className={`paksap-message-bubble min-w-0 max-w-[92%] sm:max-w-md px-3 py-2.5 rounded-xl border ${
                             isMine
                               ? 'bg-[#005C4B] border-[#00A884]/30 text-[#E9EDEF]'
                               : 'bg-[#202C33] border-[#2A3942] text-[#E9EDEF]'
@@ -1179,7 +1197,7 @@ function PaksapWorkspace() {
                             if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
                           }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
                           {isMine&&m.status==='queued'&&!m.voiceRecallState&&<button type="button" onClick={()=>engine.retryMessage(m.id)} className="mt-1 ml-2 text-xs underline min-h-9 text-[#E9EDEF]">Retry delivery</button>}
-                          <div className="flex items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
                             {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={19} strokeWidth={2.25}/></button>}
                             {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
@@ -1276,17 +1294,22 @@ function PaksapWorkspace() {
                     >
                       {isRecordingVoice ? <Square className="w-4 h-4" /> : <Mic className="w-5 h-5" />}
                     </button>
-                    <input
+                    <textarea
                       ref={composerInputRef}
-                      type="text"
+                      rows={1}
                       aria-label="Type a message"
                       enterKeyHint="send"
                       autoComplete="off"
+                      onKeyDown={e=>{
+                        if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){
+                          e.preventDefault();e.currentTarget.form?.requestSubmit();
+                        }
+                      }}
                       maxLength={2000}
                       value={composerText}
                       onChange={(e) => handleComposerChange(e.target.value)}
                       placeholder="Message"
-                      className="flex-1 min-w-0 w-0 px-2 sm:px-4 py-2.5 bg-[#2A3942] rounded-lg text-base sm:text-sm text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:ring-1 focus:ring-[#00A884]"
+                      className="paksap-message-input flex-1 min-w-0 w-0 min-h-11 max-h-28 resize-none px-2 sm:px-4 py-2.5 bg-[#2A3942] rounded-lg text-base sm:text-sm text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:ring-1 focus:ring-[#00A884]"
                     />
                     <button
                       type="submit"

@@ -48,7 +48,7 @@
 
 /* Device viewport rather than the layout viewport, plus the system home inset. */
 html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
-.paksap-workspace { height: 100dvh; max-width: 100%; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.paksap-workspace { height: var(--paksap-viewport-height, 100dvh); max-width: 100%; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 .paksap-mobile-nav { min-height: 64px; padding-bottom: env(safe-area-inset-bottom); }
 .paksap-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (max-width: 359px) {
@@ -97,3 +97,25 @@ html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current=
 }
 
 .paksap-emoji { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, sans-serif; }
+
+
+/* Mobile chat layout: each panel owns its scroll; long words never widen the page. */
+.paksap-workspace,.paksap-workspace *{box-sizing:border-box;}
+.paksap-workspace :is(p,h1,h2,h3,[role="alert"],[role="status"]){overflow-wrap:anywhere;}
+.paksap-workspace :is(img,video,audio,canvas,textarea){max-width:100%;}
+.paksap-message-bubble,.paksap-message-canvas,.paksap-message-input{overflow-wrap:anywhere;word-break:normal;}
+.paksap-message-input{line-height:1.4;overflow-y:auto;overscroll-behavior:contain;}
+.paksap-message-canvas{overscroll-behavior:contain;}
+.paksap-call-overlay{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-inline:env(safe-area-inset-left) env(safe-area-inset-right);}
+@media (max-width:959px){
+  body:has(.paksap-workspace){overflow:hidden;}
+  .paksap-workspace input:not([type=checkbox]):not([type=radio]):not([type=range]),.paksap-workspace textarea{font-size:16px;}
+  .paksap-composer{align-items:flex-end;padding-top:8px;padding-bottom:max(8px,env(safe-area-inset-bottom));}
+  .paksap-message-input{min-height:44px;}
+  .paksap-chat-header h2{max-width:100%;}
+}
+@media(max-width:359px){
+  .paksap-composer>.paksap-composer-tool{width:39px;min-height:44px;}
+  .paksap-chat-header{gap:4px;}
+  .paksap-message-bubble{max-width:94%;}
+}
