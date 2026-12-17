@@ -234,7 +234,11 @@ window.videoCallTest=async()=>{
     for(let j=0;j<150;j++){
       const video=host.querySelector('[data-video-tile=remote] video');
       if(remote.getVideoTracks().length&&video&&video.srcObject?.getVideoTracks().some(t=>t.id===remote.getVideoTracks()[0].id)&&video.videoWidth>0&&video.readyState>=2&&video.currentTime>0){
-        check(video.videoWidth>=480&&video.videoHeight>=640,'Portrait stream was downscaled below the HD-capable test target');
+        // WebRTC often starts with a tiny frame and ramps resolution as
+        // the bandwidth estimator gathers samples. Verify after warm-up.
+        for(let attempt=0;attempt<60&&(video.videoWidth<480||video.videoHeight<640);attempt++)await new Promise(r=>setTimeout(r,250));
+        const decodedResolution=video.videoWidth+'×'+video.videoHeight;
+        check(video.videoWidth>=480&&video.videoHeight>=640,'Warmed-up portrait stream stayed below target: '+decodedResolution);
         const initialStats=summarizeCallStats((await right.getStats()).values(),new Map(),right.connectionState,true);
         let liveStats;
         for(let attempt=0;attempt<10;attempt++){
@@ -264,7 +268,7 @@ window.videoCallTest=async()=>{
         check(host.querySelector('.paksap-call-network-details').textContent.includes('3.0 Mbps'),'Upload capacity not displayed');
         quality={...quality,quality:'weak',rttMs:600};render();await wait();
         check(host.querySelector('.paksap-call-network').dataset.quality==='weak','Weak connection did not turn red');
-        return 'Real WebRTC remote video, stable tappable video tiles, responsive split view and live green/red speed indicator: PASS';
+        return 'Real WebRTC remote video '+decodedResolution+', stable tappable video tiles, responsive split view and live green/red speed indicator: PASS';
       }
       await new Promise(r=>setTimeout(r,100));
     }
