@@ -31,9 +31,10 @@ import {
   CloudUpload,
   Image as ImageIcon,
   X,
-  Trash2,Pin,Archive,Smile,
+  Trash2,Pin,Archive,Smile,Share2,
 } from 'lucide-react';
 import {isOwnedUser} from './services/ownedAccountClient';
+import {shareText} from './services/shareText';
 import { ErrorBoundary } from './components/ErrorBoundary';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
 const AppLockScreen = lazy(() => import('./components/AppLockScreen').then(module => ({ default: module.AppLockScreen })));
@@ -50,7 +51,7 @@ const QuickBackupPanel=lazy(()=>import('./components/BackupPanel').then(module=>
 import {conversationMessages,messageSearchText,copyChatText} from './services/chatExport';
 import {readThemePreference,persistThemePreference,type ThemePreference} from './services/themePreference';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
-import { applyWhatsAppPrivacyMask, formatLastSeen } from './services/paksapPrivacy';
+import { applyWhatsAppPrivacyMask } from './services/paksapPrivacy';
 
 type NavTab = 'chats' | 'calls' | 'contacts' | 'blocked' | 'settings';
 
@@ -325,11 +326,10 @@ function PaksapWorkspace() {
     : activePresence?.typing
     ? 'typing...'
     : !activePresence ? 'Checking connection…'
-    : formatLastSeen(
-        activePresence?.lastSeenAt ?? null,
-        Boolean(activePresence?.online),
-        !maskedActive.canSeeLastSeen || Boolean(activePresence?.hidden)
-      );
+    : activePresence.hidden || !maskedActive.canSeeLastSeen ? 'Status unavailable'
+    : activePresence.online ? 'Online' : 'Offline';
+
+  const pendingMessageLabel=activeContact?.isEchoBot||activePresence?.online?'Sending…':activePresence&&!activePresence.hidden?'Offline':engine.p2pConnectionMap[activeContact?.contactUid||'']==='failed'?'Offline or unavailable':'Waiting for contact';
 
   const keyChangedWarning = Boolean(
     engine.privateSettings.securityNotifications &&
@@ -556,6 +556,14 @@ function PaksapWorkspace() {
     }
   };
 
+  const handleShareMyCode=async()=>{
+    const text='Connect with me on PAKSAP. My ID: '+engine.profile!.paksapCode+'\n'+window.location.origin;
+    const result=await shareText({title:'Connect on PAKSAP',text});
+    if(result==='copied')setActionStatus('Invitation copied. Paste it into any app.');
+    else if(result==='opened')setActionStatus('Choose an app to share your invitation.');
+    else if(result==='unavailable'){setActionStatus('Sharing unavailable. Copy your ID to send it manually.');}
+  };
+
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
     { id: 'calls', label: 'Calls', icon: <PhoneCall className="w-5 h-5" /> },
@@ -568,7 +576,7 @@ function PaksapWorkspace() {
     <div className="paksap-workspace h-dvh w-full bg-[#0B141A] text-[#E9EDEF] flex flex-col min-[960px]:flex-row overflow-hidden">
       {actionStatus&&<div role="status" className="fixed bottom-[max(100px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[80] w-max max-w-[90vw] rounded-xl bg-[#17383d] text-[#f1fffd] border border-[#396169] px-4 py-3 text-sm shadow-lg">{actionStatus}</div>}
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
-      {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button onClick={engine.dismissAuthError} className="underline shrink-0">Dismiss</button></div>}
+      {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="underline shrink-0">Dismiss</button></div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
@@ -662,7 +670,7 @@ function PaksapWorkspace() {
           />
         </Suspense>
       ) : (
-        <div className="paksap-chat-workspace flex-1 flex min-w-0 min-h-0 overflow-hidden">
+        <div className="paksap-chat-workspace flex-1 flex min-w-0 min-h-0 overflow-hidden" data-contact-open={Boolean(activeContact&&showInfoDrawer)}>
           {/* Middle Sidebar List */}
           <section
             className={`${
@@ -790,7 +798,7 @@ function PaksapWorkspace() {
                               <span className="truncate">
                                 {c.isEchoBot
                                   ? 'Real WebRTC & AES-256-GCM test line'
-                                  : engine.presenceMap[c.contactUid]?.online && !engine.presenceMap[c.contactUid]?.hidden ? 'Online' : masked.about || 'End-to-end encrypted'}
+                                  : engine.presenceMap[c.contactUid] && !engine.presenceMap[c.contactUid]?.hidden ? (engine.presenceMap[c.contactUid].online?'Online':'Offline') : masked.about || 'End-to-end encrypted'}
                               </span>
                             </>
                           )}
@@ -916,6 +924,7 @@ function PaksapWorkspace() {
                         {copiedCode ? 'Copied' : 'Copy'}
                       </button>
                     </div>
+                    <button type="button" onClick={()=>void handleShareMyCode()} className="w-full min-h-11 flex items-center justify-center gap-2 rounded-lg bg-[#202C33] text-sm"><Share2 size={16}/> Share my ID</button>
                   </div>
 
                   <button
@@ -1200,7 +1209,6 @@ function PaksapWorkspace() {
                             const result=await engine.withdrawVoiceNote(m.id);
                             if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
                           }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
-                          {isMine&&m.status==='queued'&&!m.voiceRecallState&&<button type="button" onClick={()=>engine.retryMessage(m.id)} className="mt-1 ml-2 text-xs underline min-h-9 text-[#E9EDEF]">Retry delivery</button>}
                           <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
                             {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={19} strokeWidth={2.25}/></button>}
                             {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
@@ -1208,7 +1216,7 @@ function PaksapWorkspace() {
                             {isMine && (
                               <span className="inline-flex items-center">
                                 {m.voiceRecallState ? null : m.status === 'queued' ? (
-                                  <span title="Saved on this device; waiting for recipient acknowledgement" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Queued</span>
+                                  <span title="Saved on this device; PAKSAP sends automatically when both devices can connect" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 shrink-0" /> {pendingMessageLabel}</span>
                                 ) : m.status === 'read' && engine.profile?.readReceipts ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
                                 ) : m.status === 'delivered' || m.status === 'read' ? (
@@ -1346,7 +1354,7 @@ function PaksapWorkspace() {
 
           {/* Right Slide-Over Contact Info & Blocking Drawer */}
           {activeContact && showInfoDrawer && (
-            <Suspense fallback={null}>
+            <Suspense fallback={<aside className="paksap-contact-drawer bg-[#111B21] p-4 text-sm"><button className="min-h-11 px-2 rounded-lg bg-[#202C33]" onClick={()=>setShowInfoDrawer(false)}>Back to chat</button><p className="mt-4" role="status">Loading contact info…</p></aside>}>
               <ContactInfoDrawer
               isOpen={showInfoDrawer}
               onClose={() => setShowInfoDrawer(false)}
@@ -1475,6 +1483,7 @@ function PaksapWorkspace() {
         onToggleSpeaker={engine.toggleSpeaker}
         onToggleScreenShare={() => void engine.toggleScreenShare()}
         onUpgradeToVideo={() => void engine.upgradeToVideo()}
+        onOpenChat={engine.contacts.some(c=>c.contactUid===engine.activeCall?.peerUid)?()=>{setNavTab('chats');setMobileShowChat(true);setShowInfoDrawer(false);engine.setActivePeerUid(engine.activeCall!.peerUid);}:undefined}
       />
           </Suspense>
         )}

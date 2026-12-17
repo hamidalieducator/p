@@ -26,3 +26,29 @@ test('image copy bounds processing to twelve eligible messages and abbreviates l
  assert.equal(result.length,12);assert.ok(result[0].text.startsWith('8'));
  assert.ok(result[0].text.endsWith('…'));assert.equal([...result[0].text].length,281);
 });
+
+test('invite sharing invokes native or browser sharing and falls back to clipboard without silently succeeding',async()=>{
+ const {shareText}=await import('../src/services/shareText');
+ const previousNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window');
+ const data={title:'Invite',url:'https://paksap-production.up.railway.app/#group=fixture'};
+ let copied='',shared=0;
+ const set=(w:object,n:object)=>{
+   Object.defineProperty(globalThis,'window',{configurable:true,value:w});
+   Object.defineProperty(globalThis,'navigator',{configurable:true,value:n});
+ };
+ try{
+   set({PaksapChatExport:{shareInvite:(text:string)=>{copied=text;return true}}},{});
+   assert.equal(await shareText(data),'opened');assert.equal(copied,data.url);
+   set({},{share:async()=>{shared++}});assert.equal(await shareText(data),'shared');assert.equal(shared,1);
+   set({PaksapChatExport:{copyChatText:(text:string)=>{copied=text;return true}}},{share:async()=>{throw new DOMException('Cancelled','AbortError')}});
+   assert.equal(await shareText(data),'cancelled');
+   set({PaksapChatExport:{copyChatText:(text:string)=>{copied=text;return true}}},{share:async()=>{throw Error('unsupported')}});
+   assert.equal(await shareText(data),'copied');assert.equal(copied,data.url);
+   set({},{clipboard:{writeText:async(text:string)=>{copied=text}}});assert.equal(await shareText(data),'copied');assert.equal(copied,data.url);
+   set({},{});assert.equal(await shareText(data),'unavailable');
+ }finally{
+   if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else Reflect.deleteProperty(globalThis,'navigator');
+   if(previousWindow)Object.defineProperty(globalThis,'window',previousWindow);else Reflect.deleteProperty(globalThis,'window');
+ }
+});

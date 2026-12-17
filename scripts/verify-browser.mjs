@@ -9,7 +9,7 @@ import { createServer as createViteServer } from 'vite';
 import WebSocket from 'ws';
 
 const candidates = process.env.CHROME_BIN ? [process.env.CHROME_BIN] : ['google-chrome', 'chromium', 'chromium-browser'];
-const executable = candidates.find(command => spawnSync(command, ['--version'], {timeout: 5000, stdio:'ignore'}).status === 0);
+const executable = candidates.find(command => spawnSync(command, ['--version'], {timeout: 20000, stdio:'ignore'}).status === 0);
 if (!executable) throw new Error('A working Chromium/Chrome executable is required. Set CHROME_BIN to its path.');
 const temp = mkdtempSync(join(tmpdir(), 'paksap-browser-'));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -175,7 +175,7 @@ try {
       await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
       await sleep(150);
       await evaluate(`document.documentElement.dataset.paksapTheme=${JSON.stringify(theme)};document.querySelector('[aria-label="Open contact info"]').click()`);
-      await waitUntil(()=>evaluate("!!document.querySelector('.paksap-contact-drawer')"),'Contact details open');
+      await waitUntil(()=>evaluate("!!document.querySelector('#paksap-contact-info')"),'Contact details open');
       const drawer=await evaluate(`(async()=>{
         const panel=document.querySelector('.paksap-contact-drawer'), chat=document.querySelector('.paksap-main-chat'), composer=document.querySelector('.paksap-composer');
         const rect=panel.getBoundingClientRect(), cr=chat.getBoundingClientRect(), header=panel.querySelector('.paksap-contact-header'), close=header.querySelector('button');
@@ -276,6 +276,36 @@ try {
   if(!groupSaved)throw Error('Creator group data not saved locally');
   await evaluate(`document.querySelector('[aria-label="Close group calls"]').click()`);
   console.log('Managed group creation, local admin role and settings, no implicit microphone capture: PASS');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Paksap Echo Vault')).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Start encrypted video call"]')`),'Echo conversation selected');
+  // Start a real local Echo video call, share a synthetic test stream, and
+  // open the encrypted chat without replacing or closing the peer connection.
+  await send('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:false});
+  await evaluate(`document.querySelector('[aria-label="Start encrypted video call"]').click()`);
+  await waitUntil(()=>evaluate(`(()=>{const v=document.querySelector('[data-video-tile=remote] video');return v&&v.videoWidth>0&&!!document.querySelector('[aria-label="Chat during call"]')})()`),'Echo video is connected and chat button is visible',45000);
+  await evaluate(`(()=>{const media=navigator.mediaDevices;window.originalDisplayMedia=media.getDisplayMedia;Object.defineProperty(media,'getDisplayMedia',{configurable:true,value:undefined});document.querySelector('[aria-label="Share screen"]').click()})()`);
+  await waitUntil(()=>evaluate(`document.body.textContent.includes('Screen sharing is not supported')`),'Unsupported screenshare is explained');
+  await evaluate(`(()=>{document.querySelector('[aria-label="Dismiss alert"]')?.click();const media=navigator.mediaDevices;Object.defineProperty(media,'getDisplayMedia',{configurable:true,value:async()=>{const stream=await media.getUserMedia({video:true,audio:false});window.fixtureScreenTrack=stream.getVideoTracks()[0];return stream}});window.fixtureReplacedTracks=[];window.fixtureReplaceOriginal=RTCRtpSender.prototype.replaceTrack;RTCRtpSender.prototype.replaceTrack=function(track){window.fixtureReplacedTracks.push(track);return window.fixtureReplaceOriginal.call(this,track);};document.querySelector('[aria-label="Share screen"]').click()})()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Stop screen sharing"]')&&window.fixtureReplacedTracks.includes(window.fixtureScreenTrack)`),'Captured screen actually replaces negotiated video sender');
+  await evaluate(`document.querySelector('[aria-label="Stop screen sharing"]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Share screen"]')&&window.fixtureScreenTrack.readyState==='ended'&&window.fixtureReplacedTracks.length>=2`),'Share stop restores camera and stops capture');
+  await evaluate(`(()=>{Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:window.originalDisplayMedia,configurable:true});RTCRtpSender.prototype.replaceTrack=window.fixtureReplaceOriginal;document.querySelector('[aria-label="Chat during call"]').click()})()`);
+  await waitUntil(()=>evaluate(`(()=>{const v=document.querySelector('.paksap-call-mini-video video');const input=document.querySelector('[aria-label="Type a message"]'),button=document.querySelector('[aria-label="Send encrypted message"]');return v&&v.videoWidth>0&&input.getBoundingClientRect().width>0&&!document.querySelector('.paksap-call-overlay')&&document.querySelector('.paksap-call-mini').getBoundingClientRect().bottom<button.getBoundingClientRect().top})()`),'Live floating video with usable composer');
+  await evaluate(`(()=>{const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Chat during video fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Send encrypted message"]').disabled`),'In-call message ready');
+  await evaluate(`document.querySelector('[aria-label="Send encrypted message"]').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('.paksap-call-mini-video video').videoWidth>0&&[...document.querySelectorAll('main p')].some(p=>p.textContent==='Chat during video fixture')`),'In-call chat message appears while video continues');
+  await evaluate(`document.querySelector('[aria-label="Return to full video call"]').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[data-video-tile=remote] video')?.videoWidth>0`),'Full video restored after chatting');
+  await evaluate(`document.querySelector('[aria-label="End call"]').click()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('.paksap-call-overlay')&&!document.querySelector('.paksap-call-mini')`),'Call ended');
+  console.log('Connected call: explicit unsupported sharing feedback, synthetic screen track actually sent, camera restored, live floating video and chat composer: PASS');
+
+  await evaluate(`document.querySelector('[aria-label="Back to chats"]').click();document.querySelector('.paksap-mobile-nav [data-nav=contacts]').click()`);
+  await waitUntil(()=>evaluate(`[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Share my ID'))`),'Share ID action available');
+  const shareCheck=await evaluate(`(async()=>{const original=Object.getOwnPropertyDescriptor(navigator,'share');Object.defineProperty(navigator,'share',{configurable:true,value:undefined});const old=window.PaksapChatExport;window.fixtureShared='';window.PaksapChatExport={copyChatText(text){window.fixtureShared=text;return true}};[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Share my ID')).click();await new Promise(r=>setTimeout(r,150));window.PaksapChatExport=old;if(original)Object.defineProperty(navigator,'share',original);else delete navigator.share;return window.fixtureShared.includes('My ID: PK-')&&document.body.textContent.includes('Invitation copied');})()`);
+  if(!shareCheck)throw new Error('Share ID clipboard fallback failed');
+  console.log('Share ID action copies a usable invitation when system share is unavailable: PASS');
   // Simulate a valid signed-in user whose original browser keys are absent.
   // Only a deliberate re-verification may activate the new browser.
   const lost=await evaluate(`(async()=>{const {authenticateOwned,publishOwnedProfile}=await import('/src/services/ownedAccountClient.ts');const {generateIdentityBundle}=await import('/src/crypto/paksapCrypto.ts');const user=await authenticateOwned({username:'recovery_fixture',displayName:'Recovery Fixture',password:'Recovery fixture passphrase 2026'},true);const p=await publishOwnedProfile(user,await generateIdentityBundle());return {uid:user.uid,code:p.paksapCode,fingerprint:p.keyFingerprint};})()`);

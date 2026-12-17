@@ -49,6 +49,22 @@ jobs:
       - name: Server hardening, pairing, and P2P tests
         run: npm test
 
+      - name: Ensure real Chromium browser is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          for browser in google-chrome chromium chromium-browser; do
+            if command -v "$browser" >/dev/null && timeout 20 "$browser" --version; then
+              echo "CHROME_BIN=$(command -v "$browser")" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          npx --yes playwright@1.51.1 install --with-deps chromium
+          browser="$(find "$HOME/.cache/ms-playwright" -type f -name chrome -executable -print -quit)"
+          test -n "$browser"
+          "$browser" --version
+          echo "CHROME_BIN=$browser" >> "$GITHUB_ENV"
+
       - name: Install isolated TURN test relay
         run: |
           sudo apt-get update

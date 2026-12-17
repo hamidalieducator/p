@@ -77,7 +77,7 @@ export async function chatImage(messages: DecryptedMessage[],me:string,peer:stri
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('Unable to create image.')),'image/png'));
 }
 declare global {
-  interface Window { PaksapChatExport?: {saveChatFile(data:string,name:string,mime:string):void; copyChatText(text:string):boolean} }
+  interface Window { PaksapChatExport?: {saveChatFile(data:string,name:string,mime:string):void; copyChatText(text:string):boolean;shareInvite?(text:string):boolean} }
 }
 export async function copyChatText(text:string):Promise<void>{
   if(window.PaksapChatExport?.copyChatText(text)) return;
