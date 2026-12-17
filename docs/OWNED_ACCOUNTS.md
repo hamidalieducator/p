@@ -1,0 +1,53 @@
+# First-party accounts: staging and acceptance
+
+This is an opt-in account path, not an automatic migration. The existing
+Google/Firebase path stays available by default for existing accounts.
+
+## Staging
+
+Use the project's supported Node runtime (Node 24) and run the normal install,
+lint, test and build scripts. For isolated local development set
+`PAKSAP_ACCOUNT_DB` to an **absolute** path outside the Git checkout, e.g.
+`/tmp/paksap-staging/accounts.sqlite`, and `PAKSAP_OWNED_ONLY=1` to test without
+legacy authentication. Run `npm run dev` or build and run `npm start`.
+For deployed staging, use HTTPS and configure both `PAKSAP_ACCOUNT_DB` and
+`PAKSAP_PAIRING_DB` on the persistent Railway volume using distinct filenames.
+Keep the database and SQLite WAL files private. Follow the existing session-secret
+and deployment configuration. Do not set these flags on a production service
+without a backup, migration plan and verified clients.
+
+The account service stores only usernames, display names, salted password
+hashes, hashed session tokens, public identity keys, connection codes, limited
+public profile details and rate-limit state. There is no server message or
+file spool in the first-party path. Private identity material, contacts, block
+lists, settings, call history and queued delivery data use encrypted local
+storage. An undelivered item stays on its sender's device; it can only arrive
+after the sender and receiver become mutually reachable. Closing the app or
+losing the device can delay delivery indefinitely. Some network configurations
+need a TURN relay for WebRTC; this feature is not a promise of cost-free global
+reachability or native background operation.
+
+## Acceptance gates before release
+
+- Confirm both owned-only and legacy-compatible modes, persistence through a
+  server restart, login/logout/expiry, duplicate usernames and rate limiting.
+- On two separate real browsers create accounts, exchange connection codes,
+  verify fingerprints, add each other, send text and an attachment, and confirm
+  encrypted local history, delivery receipts and duplicate suppression.
+- Disconnect the recipient; queue text and files, reload the sender, reconnect
+  both, and verify exact file contents, retry and delivery states. Test removal,
+  re-adding, blocking, privacy and simultaneous tabs. Validate calling across
+  distinct networks as well as on one network.
+- Test Android/iOS lifecycle, QR pairing and Windows/browser clients; building
+  or installing an app is not proof of successful cross-device communication.
+- Audit device-session binding, key ownership during sign-in/reconnect and
+  receipts. Provide secure opt-in encrypted backup/recovery and a migration
+  path for existing Firebase accounts without changing their fingerprints.
+- Verify signing, platform distribution and public release downloads separately.
+
+There is no email/password recovery or automatic key recovery in this pilot.
+An existing owned account cannot silently regenerate identity keys on another
+device. QR-linked device behaviour requires separate validation. An offline
+browser restart currently requires connectivity to restore the login session.
+The old Firebase SDK remains in the bundle for compatibility; owned-only mode
+disables legacy server authentication, not every legacy code dependency.

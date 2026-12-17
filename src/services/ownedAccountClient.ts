@@ -1,0 +1,111 @@
+import type { ContactEntry, BlockedEntry, CallRecord, UserPrivateSettings, UserPublicProfile } from '../types/paksap';
+import { readLocalMessages, saveLocalMessage } from './localEncryptedHistory';
+import { bytesToBase64Url, importEcdsaPrivate } from '../crypto/cryptoPrimitives';
+import type { StoredIdentityBundle } from '../crypto/paksapCrypto';
+
+interface Session {
+  account: { uid: string; username: string; displayName: string };
+  token: string;
+  expiresAt: number;
+}
+
+export class OwnedUser {
+  readonly authKind = 'owned';
+  readonly uid: string;
+  readonly displayName: string;
+  readonly username: string;
+  readonly email = null;
+  readonly emailVerified = false; // No email address has been verified.
+  readonly photoURL = null;
+  constructor(private session: Session) {
+    this.uid=session.account.uid;this.displayName=session.account.displayName;this.username=session.account.username;
+  }
+  async getIdToken(): Promise<string> {
+    if (Date.now() >= this.session.expiresAt) throw new Error('Your PAKSAP session expired. Sign in again.');
+    return this.session.token;
+  }
+}
+export function isOwnedUser(user: unknown): user is OwnedUser { return user instanceof OwnedUser; }
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response=await fetch('/api/account'+path, {...options,credentials:'same-origin',cache:'no-store',signal:options.signal??AbortSignal.timeout(15_000),
+    headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});
+  const payload=await response.json() as T & {error?:string};
+  if (!response.ok) throw new Error(payload.error||'Account service is unavailable.');
+  return payload;
+}
+export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGoogle:boolean}>{
+  try{
+    const capability=await request<{enabled:boolean;legacyGoogle?:boolean}>('/capability');
+    return {enabled:capability.enabled===true,legacyGoogle:capability.legacyGoogle!==false};
+  }catch{return {enabled:false,legacyGoogle:true};}
+}
+export async function restoreOwnedUser():Promise<OwnedUser|null>{
+  try{return new OwnedUser(await request<Session>('/session'));}catch{return null;}
+}
+export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
+  return new OwnedUser(await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)}));
+}
+export async function logoutOwned(user:OwnedUser):Promise<void>{
+  // An expired token must not prevent the server from clearing the session cookie.
+  const token=await user.getIdToken().catch(()=>null);
+  await request('/logout',{method:'POST',headers:token?{Authorization:'Bearer '+token}:{},body:'{}'});
+}
+async function authorized<T>(user:OwnedUser,path:string,options:RequestInit={}):Promise<T>{
+  return request<T>(path,{...options,headers:{Authorization:'Bearer '+await user.getIdToken(),...options.headers}});
+}
+export async function getOwnedProfile(user:OwnedUser):Promise<UserPublicProfile|null>{
+  return (await authorized<{profile:UserPublicProfile|null}>(user,'/profile')).profile;
+}
+export async function publishOwnedProfile(user:OwnedUser,bundle:StoredIdentityBundle):Promise<UserPublicProfile>{
+  const {identitySignPub,ecdhPub}=bundle;
+  const proofPayload=JSON.stringify(['paksap-directory-key-v1',user.uid,identitySignPub,ecdhPub]);
+  const sign=await importEcdsaPrivate(bundle.identitySignPrivJwk);
+  const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(proofPayload))));
+  return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'POST',body:JSON.stringify({identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof})})).profile;
+}
+export async function updateOwnedProfile(user:OwnedUser,updates:Partial<UserPublicProfile>):Promise<UserPublicProfile>{
+  return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'PATCH',body:JSON.stringify(updates)})).profile;
+}
+export async function lookupOwnedPeer(user:OwnedUser,kind:'code'|'uid',value:string):Promise<UserPublicProfile>{
+  return (await authorized<{profile:UserPublicProfile}>(user,'/directory/'+kind+'/'+encodeURIComponent(value))).profile;
+}
+
+export interface OwnedWorkspace {
+  contacts:ContactEntry[];
+  blocked:BlockedEntry[];
+  calls:CallRecord[];
+  settings:UserPrivateSettings;
+  disappearing:Record<string,number>;
+}
+function emptyWorkspace(user:OwnedUser):OwnedWorkspace{
+  return {contacts:[],blocked:[],calls:[],disappearing:{},settings:{ownerId:user.uid,email:'@'+user.username,securityNotifications:true,
+    defaultDisappearingSeconds:0,appLockEnabled:false,appLockPinHash:'',twoStepEnabled:false,twoStepPinHash:''}};
+}
+function vaultId(uid:string,kind:string){return 'owned-vault:'+kind+':'+uid;}
+export async function loadOwnedIdentity(uid:string):Promise<StoredIdentityBundle|null>{
+  return (await readLocalMessages<StoredIdentityBundle>(vaultId(uid,'identity'),uid))[0]?.payload||null;
+}
+export async function saveOwnedIdentity(uid:string,bundle:StoredIdentityBundle):Promise<void>{
+  const id=vaultId(uid,'identity');
+  await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:bundle});
+}
+export async function loadOwnedWorkspace(user:OwnedUser):Promise<OwnedWorkspace>{
+  const id=vaultId(user.uid,'workspace');
+  return (await readLocalMessages<OwnedWorkspace>(id,user.uid))[0]?.payload||emptyWorkspace(user);
+}
+const mutations=new Map<string,Promise<unknown>>();
+export async function mutateOwnedWorkspace(user:OwnedUser,update:(workspace:OwnedWorkspace)=>OwnedWorkspace):Promise<OwnedWorkspace>{
+  const id=vaultId(user.uid,'workspace');
+  // Individual updates are serialized inside this tab; Web Locks serialize
+  // across tabs when available. Do not store unencrypted copies in localStorage.
+  const apply=async()=>{
+    const workspace=update(await loadOwnedWorkspace(user));
+    await saveLocalMessage({id,conversationId:id,ownerId:user.uid,createdAt:0,payload:workspace});
+    return workspace;
+  };
+  const work=(mutations.get(id)||Promise.resolve()).catch(()=>{}).then(()=>
+    typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request(id,apply) : apply());
+  mutations.set(id,work);
+  try {return await work;}finally{if(mutations.get(id)===work)mutations.delete(id);}
+}

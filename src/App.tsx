@@ -156,6 +156,8 @@ function PaksapWorkspace() {
       <>
         <Suspense fallback={<div className="min-h-screen bg-[#0B141A]" />}><AuthGate
           onSignInGoogle={engine.signInWithGoogle}
+          onSignInOwned={engine.ownedEnabled ? engine.signInOwned : undefined}
+          legacyGoogle={engine.legacyGoogle}
           onJoinDirectRoom={(roomCode, name, mediaType) =>
             void engine.startDirectRoom(roomCode, mediaType, name)
           }
@@ -519,6 +521,7 @@ function PaksapWorkspace() {
           onUpdatePrivacy={engine.updatePrivacy}
           onUpdatePrivateSettings={engine.updatePrivateSettings}
           onUnblockUser={engine.unblockUser}
+          firstPartyAccount={engine.firstPartyAccount}
           onRotateIdentityKeys={engine.rotateMyIdentityKeys}
           onLockNow={() => engine.setIsAppLocked(true)}
           onSignOut={engine.signOut}

@@ -44,6 +44,7 @@ interface SettingsViewProps {
   }) => Promise<void>;
   onUpdatePrivateSettings: (updates: Partial<UserPrivateSettings>) => Promise<void>;
   onUnblockUser: (blockedUid: string) => Promise<void>;
+  firstPartyAccount?: boolean;
   onRotateIdentityKeys: () => Promise<void>;
   onLockNow: () => void;
   onSignOut: () => Promise<void>;
@@ -63,6 +64,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdatePrivacy,
   onUpdatePrivateSettings,
   onUnblockUser,
+  firstPartyAccount=false,
   onRotateIdentityKeys,
   onLockNow,
   onSignOut,
@@ -409,7 +411,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <button
               onClick={() => void handleRotateKeys()}
-              disabled={rotatingKeys}
+              disabled={firstPartyAccount || rotatingKeys}
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingKeys ? 'animate-spin' : ''}`} />
@@ -489,8 +491,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </div>
 
-          {/* Two-Step Verification */}
-          <div className="pt-4 border-t border-[#2A3942] space-y-3">
+          {/* Two-Step Verification (legacy settings only) */}
+          {!firstPartyAccount && <div className="pt-4 border-t border-[#2A3942] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[#8696A0]" />
@@ -536,7 +538,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </form>
             )}
-          </div>
+          </div>}
         </section>
 
         {/* Section 4: Blocked Contacts */}
