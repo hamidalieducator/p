@@ -166,10 +166,14 @@ try {
   await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=calls]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Delete call with Echo fixture"]')`),'Call history controls');
   await evaluate(`document.querySelector('[aria-label="Delete call with Echo fixture"]').click()`);
-  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Delete call with Echo fixture"]')&&document.querySelector('[aria-label="Delete call with Second fixture"]')`),'Delete one call record');
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Delete call with Echo fixture"]')&&!!document.querySelector('[aria-label="Delete call with Second fixture"]')`),'Delete one call record');
+  const remaining=await evaluate(`(async()=>{const {restoreOwnedUser,loadOwnedWorkspace}=await import('/src/services/ownedAccountClient.ts');const user=await restoreOwnedUser();if(!user)return [];return (await loadOwnedWorkspace(user)).calls.map(c=>c.id);})()`);
+  if(remaining.length!==1||remaining[0]!=='fixture-log-two')throw new Error('Individual call removal did not persist: '+JSON.stringify(remaining));
   // Confirm an explicit delete-all selection without touching real user data.
   await evaluate(`window.confirm=()=>true;Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Clear call history')).click()`);
   await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Delete call with Second fixture"]')&&document.body.textContent.includes('Call history cleared.')`),'Clear all call records');
+  const cleared=await evaluate(`(async()=>{const {restoreOwnedUser,loadOwnedWorkspace}=await import('/src/services/ownedAccountClient.ts');const user=await restoreOwnedUser();return !!user&&(await loadOwnedWorkspace(user)).calls.length===0;})()`);
+  if(!cleared)throw new Error('Clear all call logs did not persist');
   await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Settings appearance');
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='light').click()`);
