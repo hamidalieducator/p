@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+const read=(p:string)=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+
+test('direct APK and browser-managed installation are separate choices; no silent installation',()=>{
+  const page=read('public/downloads.html');
+  const script=read('public/install-app.js');
+  const manifest=read('android/app/src/main/AndroidManifest.xml');
+  assert.match(page,/id="download-android-apk" href="https:\/\/github\.com\/hamidalieducator\/p\/releases\/download\/downloads\/paksap-android\.apk"/);
+  assert.match(page,/id="install-web-app" type="button"/);
+  assert.match(script,/document\.addEventListener\('click'/);
+  assert.match(script,/await prompt\.prompt\(\)/);
+  assert.match(script,/appinstalled/);
+  assert.doesNotMatch(manifest,/REQUEST_INSTALL_PACKAGES|MANAGE_EXTERNAL_STORAGE|READ_CONTACTS|READ_SMS|ACCESS_FINE_LOCATION/);
+  assert.match(page,/Do not turn off device security/);
+});
+
+test('production release is gated on the verified persistent signing certificate',()=>{
+  const ci=read('.github/workflows/ci.yml');
+  assert.match(ci,/needs\.verify\.outputs\.android_release_ready == 'true'/);
+  assert.match(ci,/\[\[ "\$CERT" == "\$PAKSAP_ANDROID_EXPECTED_CERT" \]\]/);
+  assert.match(ci,/github\.ref == 'refs\/heads\/main' && secrets\.PAKSAP_ANDROID_KEYSTORE_BASE64/);
+  assert.match(ci,/assembleRelease bundleRelease/);
+  assert.match(ci,/public_ready=false/);
+});
+
+test('incomplete release signing fails instead of generating a substitute certificate',()=>{
+  const temp=mkdtempSync(join(tmpdir(),'paksap-signing-test-'));
+  try {
+    const result=spawnSync('bash',[new URL('../scripts/prepare-android-signing.sh',import.meta.url).pathname],{
+      env:{...process.env,RUNNER_TEMP:temp,GITHUB_ENV:join(temp,'env'),GITHUB_OUTPUT:join(temp,'output'),ANDROID_KEYSTORE_B64:'',ANDROID_KEYSTORE_PASSWORD:'',ANDROID_KEY_ALIAS:'',ANDROID_SIGNER_SHA256:'f'.repeat(64)},encoding:'utf8'
+    });
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/Incomplete persistent signing configuration/);
+  } finally { rmSync(temp,{recursive:true,force:true}); }
+});

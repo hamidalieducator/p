@@ -73,7 +73,7 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " PAKSAPAndroid/3");
+        settings.setUserAgentString(settings.getUserAgentString() + " PAKSAPAndroid/4");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         WebView.setWebContentsDebuggingEnabled(false);
@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
                 String path=url.getPath();
                 if(path==null)return null;
                 if(path.equals("/")||path.equals("/index.html"))path="/index.html";
-                else if(!path.startsWith("/assets/")&&!path.startsWith("/src/assets/")&&!path.equals("/downloads.html")&&!path.equals("/offline.html")&&!path.equals("/manifest.webmanifest")&&!path.equals("/paksap-icon-192.png")&&!path.equals("/paksap-icon-512.png")&&!path.equals("/paksap-maskable-512.png"))return null;
+                else if(!path.startsWith("/assets/")&&!path.startsWith("/src/assets/")&&!path.equals("/downloads.html")&&!path.equals("/install-app.js")&&!path.equals("/offline.html")&&!path.equals("/manifest.webmanifest")&&!path.equals("/paksap-icon-192.png")&&!path.equals("/paksap-icon-512.png")&&!path.equals("/paksap-maskable-512.png"))return null;
                 if(!path.matches("/[A-Za-z0-9_./-]+")||path.contains(".."))return null;
                 String mime="application/octet-stream";
                 if(path.endsWith(".html"))mime="text/html";
