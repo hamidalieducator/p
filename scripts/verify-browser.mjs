@@ -117,10 +117,10 @@ try {
   if(!installLayout.sameOfficialApk||!installLayout.fits||!installLayout.button||!installLayout.fallbackHidden)throw new Error('Installation screen regression: '+JSON.stringify(installLayout));
   await evaluate("document.getElementById('install-web-app').click()");
   await waitUntil(()=>evaluate("!document.getElementById('install-web-fallback').hidden && document.getElementById('install-web-status').textContent.includes('browser')"),'browser install fallback');
-  await evaluate(`(()=>{window.installPromptCount=0;const event=new Event('beforeinstallprompt',{cancelable:true});event.prompt=async()=>{window.installPromptCount++};event.userChoice=Promise.resolve({outcome:'accepted'});window.dispatchEvent(event);return event.defaultPrevented})()`);
-  if(await evaluate('window.installPromptCount')!==0)throw new Error('The install prompt ran automatically');
-  await evaluate("document.getElementById('install-web-app').click()");
-  await waitUntil(()=>evaluate("window.installPromptCount===1 && document.getElementById('install-web-status').textContent.includes('Installation requested')"),'gesture initiated install prompt');
+  // Dispatch and click synchronously in the same browser task, so a real
+  // beforeinstallprompt event cannot replace the synthetic prompt in between.
+  const simulatedInstall=await evaluate(`(async()=>{let count=0;const event=new Event('beforeinstallprompt',{cancelable:true});Object.defineProperties(event,{prompt:{value:async()=>{count++}},userChoice:{value:Promise.resolve({outcome:'accepted'})}});window.dispatchEvent(event);const automatic=count;const button=document.getElementById('install-web-app');const disabled=button.disabled;button.click();await new Promise(resolve=>setTimeout(resolve,50));return {count,automatic,disabled,prevented:event.defaultPrevented,status:document.getElementById('install-web-status').textContent}})()`);
+  if(simulatedInstall.automatic!==0||simulatedInstall.count!==1||!simulatedInstall.prevented||!simulatedInstall.status.includes('Installation requested'))throw new Error('User-initiated install prompt regression: '+JSON.stringify(simulatedInstall));
   await evaluate("window.dispatchEvent(new Event('appinstalled'))");
   await waitUntil(()=>evaluate("document.getElementById('install-web-app').disabled&&document.getElementById('install-web-status').textContent.includes('PAKSAP is installed')"),'installed state');
   console.log('320px Android download page, browser-install fallback, user-initiated prompt, and installed-state handling: PASS');
