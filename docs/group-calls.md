@@ -15,3 +15,7 @@ A fully connected P2P room has N(N-1)/2 peer connections. Increasing this cap to
 ## Acceptance
 
 Verify creator/admin controls, local persistence, encrypted membership updates, removal and room rotation, invalid/replayed group updates, signed ticket binding, and adding members after reconnect. Test at least three authenticated devices on separately routed Wi-Fi/mobile connections: audio/video, mute, camera, departure, later rejoin and capacity limits. Browser tests cover a local three-party mesh and authenticated signaling; they do not replace international testing.
+
+### Relay acceptance gate
+
+The CI browser fixture runs eight authenticated media calls over an isolated TURN service, two callers in both directions, audio-only and video, and UDP/TCP to the TURN listener. Each test forces relay-only ICE, checks selected relayed candidates, inbound audio samples/packets in both directions, decoded and rendered video where applicable, matching call safety codes, and hangup signaling. The test relay is not a production service. A passing fixture does not prove internet or international reachability; a production relay must be configured and tested on separate physical networks before making that claim.

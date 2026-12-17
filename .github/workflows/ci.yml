@@ -49,8 +49,35 @@ jobs:
       - name: Server hardening, pairing, and P2P tests
         run: npm test
 
+      - name: Install isolated TURN test relay
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends coturn
+
       - name: Real-browser encrypted history and WebRTC fixture
-        run: npm run test:browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PAKSAP_TEST_TURN=1
+          export TURN_SHARED_SECRET="$(openssl rand -hex 32)"
+          export TURN_URLS='turn:127.0.0.1:34789?transport=udp,turn:127.0.0.1:34789?transport=tcp'
+          RELAY_IP="$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p' | head -1)"
+          [[ "$RELAY_IP" =~ ^[0-9.]+$ ]]
+          turnserver -c /dev/null --no-cli --no-tls --no-dtls \
+            --listening-ip=127.0.0.1 --relay-ip="$RELAY_IP" \
+            --listening-port=34789 --min-port=49000 --max-port=49199 \
+            --realm=paksap-fixture.invalid --use-auth-secret --static-auth-secret="$TURN_SHARED_SECRET" \
+            --no-multicast-peers --pidfile="$RUNNER_TEMP/paksap-turn.pid" \
+            --log-file="$RUNNER_TEMP/paksap-turn.log" --simple-log &
+          TURN_PID=$!
+          trap 'kill "$TURN_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 20); do
+            if (echo >/dev/tcp/127.0.0.1/34789) 2>/dev/null; then break; fi
+            kill -0 "$TURN_PID"
+            sleep 1
+          done
+          (echo >/dev/tcp/127.0.0.1/34789) 2>/dev/null
+          npm run test:browser
 
       - name: Pairing storage tests
         run: npm run test:pairing-storage

@@ -11,6 +11,7 @@ interface Props{
   send:(message:Record<string,unknown>)=>boolean;
   subscribe:(callback:(message:Record<string,unknown>)=>void)=>()=>void;
   iceServers:()=>RTCIceServer[];
+  refreshIceServers?:()=>Promise<RTCIceServer[]>;
 }
 function MediaTile({stream,name,status,local=false}:{stream:MediaStream|null;name:string;status:string;local?:boolean}){
   const ref=useRef<HTMLVideoElement>(null);
@@ -21,7 +22,7 @@ function MediaTile({stream,name,status,local=false}:{stream:MediaStream|null;nam
     <div className="absolute bottom-0 inset-x-0 bg-black/60 py-2 px-3 flex items-center justify-between gap-1 text-xs"><span className="truncate">{name}</span><span className="shrink-0 text-[#C2D6D2]">{status}</span></div>
   </div>;
 }
-export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,send,subscribe,iceServers,signTicket,queueUpdate}:Props){
+export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,send,subscribe,iceServers,signTicket,queueUpdate,refreshIceServers}:Props){
   const [groups,setGroups]=useState<Group[]>([]);
   const [name,setName]=useState('');
   const [invite,setInvite]=useState(initialInvite||'');
@@ -183,6 +184,9 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
     setBusy(true);setError('');setCopied(false);
     try{
       const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+      if(dead.current||generation.current!==current){stream.getTracks().forEach(t=>t.stop());return;}
+      // Refresh short-lived relay credentials at every join, not only at sign-in.
+      if(refreshIceServers)await refreshIceServers();
       if(dead.current||generation.current!==current){stream.getTracks().forEach(t=>t.stop());return;}
       localRef.current=stream;setLocal(stream);roomRef.current=group;setRoom(group);setStatus('joining');
       if(!send({type:'group:join',roomId:groupRoom(group),...(isManagedGroup(group)?{ticket:group.ticket}:{})}))throw new Error('Paksap is still connecting. Try again in a moment.');

@@ -14,14 +14,18 @@ import {
   PictureInPicture2,
   Minimize2,
   Maximize2,
+  LayoutGrid,
+  Focus,
+  Signal,
 } from 'lucide-react';
 import { ActiveCallSession } from '../types/paksap';
+import { formatCallRate, type CallStats } from '../services/callQuality';
 
 interface CallOverlayProps {
   call: ActiveCallSession | null;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
-  callStats: { rttMs: number | null; bitrateKbps: number | null; resolution: string | null };
+  callStats: CallStats;
   onAcceptCall: (asVideo: boolean) => void;
   onDeclineCall: () => void;
   onHangup: () => void;
@@ -54,6 +58,19 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [minimized, setMinimized] = useState(false);
   const [audioLevels, setAudioLevels] = useState<number[]>([12, 16, 22, 14, 24, 18, 12]);
   const [showSasInfo, setShowSasInfo] = useState(false);
+  const [videoLayout, setVideoLayout] = useState<'focus'|'split'>('focus');
+  const [focusedVideo, setFocusedVideo] = useState<'remote'|'local'>('remote');
+  const [showNetworkDetails, setShowNetworkDetails] = useState(false);
+  useEffect(()=>{
+    setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);
+    setShowSasInfo(false);setShowNetworkDetails(false);
+  },[call?.callId]);
+  const connectionQuality=callStats.quality;
+  const networkLabel=connectionQuality==='good'?'Good connection':connectionQuality==='weak'?'Weak connection':'Measuring connection';
+  const selectVideo=(tile:'local'|'remote')=>{
+    setFocusedVideo(current=>videoLayout==='focus'&&current===tile?(tile==='local'?'remote':'local'):tile);
+    setVideoLayout('focus');
+  };
 
   // Elapsed duration timer
   useEffect(() => {
@@ -85,14 +102,14 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   // Real WebAudio AnalyserNode for live microphone waveform visualization
   useEffect(() => {
-    if (!localStream || call?.isMicMuted || call?.status !== 'connected') {
+    if (!localStream || call?.isMicMuted || call?.status !== 'connected' || call?.mediaType==='video' || call?.isScreenSharing) {
       setAudioLevels([8, 8, 8, 8, 8, 8, 8]);
       return;
     }
     const audioTracks = localStream.getAudioTracks();
     if (audioTracks.length === 0) return;
 
-    let rafId = 0;
+    let meterTimer: number | undefined;
     let ctx: AudioContext | null = null;
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -111,20 +128,20 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           bars.push(Math.max(8, Math.min(48, Math.round((val / 255) * 48))));
         }
         setAudioLevels(bars);
-        rafId = requestAnimationFrame(tick);
       };
-      rafId = requestAnimationFrame(tick);
+      tick();
+      meterTimer=window.setInterval(tick,125);
     } catch {
       // AudioContext unavailable
     }
 
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      if (meterTimer!==undefined) window.clearInterval(meterTimer);
       if (ctx) {
         void ctx.close().catch(() => {});
       }
     };
-  }, [localStream, call?.isMicMuted, call?.status]);
+  }, [localStream, call?.isMicMuted, call?.status, call?.mediaType, call?.isScreenSharing]);
 
   if (!call || call.status === 'idle') return null;
 
@@ -265,6 +282,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   const isVideo = call.mediaType === 'video';
   const hasRemoteVideoTrack = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0);
+  const hasLocalVideoTrack = Boolean(localStream?.getVideoTracks().length && (!call.isCameraOff || call.isScreenSharing));
+  const videoStage=isVideo||hasRemoteVideoTrack||call.isScreenSharing;
 
   return (
     <div className="paksap-call-overlay fixed inset-0 z-50 bg-[#0B141A] flex flex-col min-w-0 overflow-hidden">
@@ -296,12 +315,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               <span className="font-mono tabular-nums text-[#E9EDEF]">
                 {call.status === 'connected' ? formatTimer(elapsedSeconds) : call.status}
               </span>
-              {callStats.rttMs !== null && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{callStats.rttMs} ms</span>
-                </>
-              )}
+
             </div>
           </div>
         </div>
@@ -309,12 +323,20 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => setShowSasInfo((prev) => !prev)}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-xs font-mono text-[#E9EDEF] hover:bg-[#2A3942] transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-xs font-mono text-[#E9EDEF] hover:bg-[#2A3942] transition-colors whitespace-nowrap"
           >
             <ShieldCheck className="w-3.5 h-3.5 text-[#00A884]" />
-            <span>SAS: {call.sasCode || 'DERIVING'}</span>
+            <span className="hidden sm:inline">SAS: {call.sasCode || 'DERIVING'}</span><span className="sm:hidden">Keys</span>
           </button>
 
+          {videoStage && (
+            <button type="button" onClick={()=>setVideoLayout(v=>v==='focus'?'split':'focus')}
+              aria-label={videoLayout==='focus'?'Show both videos in split view':'Show focused video'}
+              aria-pressed={videoLayout==='split'} title={videoLayout==='focus'?'Split view':'Focus view'}
+              className="p-2 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-[#E9EDEF] hover:bg-[#2A3942]">
+              {videoLayout==='focus'?<LayoutGrid className="w-4 h-4"/>:<Focus className="w-4 h-4"/>}
+            </button>
+          )}
           {isVideo && hasRemoteVideoTrack && (
             <button
               onClick={() => void handlePictureInPicture()}
@@ -361,16 +383,49 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         </div>
       )}
 
+      {call.status==='connected' && (
+        <div className="relative z-10 px-2 sm:px-5 pb-2">
+          <button type="button" className="paksap-call-network" data-quality={connectionQuality}
+            onClick={()=>setShowNetworkDetails(v=>!v)} aria-expanded={showNetworkDetails} aria-label={networkLabel+'; show connection details'}>
+            <span className="paksap-call-network-status"><Signal className="w-4 h-4 shrink-0" />{networkLabel}</span>
+            <span className="paksap-call-network-rates"><span>↑ {formatCallRate(callStats.bitrateKbps)}</span><span>↓ {formatCallRate(callStats.receiveKbps)}</span></span>
+          </button>
+          {showNetworkDetails&&(
+            <div className="paksap-call-network-details">
+              <span>Estimated upload capacity <b>{formatCallRate(callStats.availableKbps)}</b></span>
+              <span>Latency <b>{callStats.rttMs===null?'—':callStats.rttMs+' ms'}</b></span>
+              <span>Packet loss <b>{callStats.lossPercent===null?'—':callStats.lossPercent+'%'}</b></span>
+              {videoStage&&<><span>Your video <b>{callStats.resolution||'—'}</b></span><span>Incoming video <b>{callStats.remoteResolution||'—'}</b></span></>}
+              <p>Live call traffic and estimated capacity, not a full internet speed test.</p>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Stage: Video Stream or Acoustic Voice Stage */}
       <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
-        {hasRemoteVideoTrack ? (
-          <video
-            ref={remoteVideoRef}
-            autoPlay
-            playsInline
-            muted
-            className="w-full h-full object-cover bg-[#0B141A]"
-          />
+        {videoStage ? (
+          <div className="paksap-video-stage" data-layout={videoLayout} data-focus={focusedVideo}>
+            <button type="button" className="paksap-video-tile" data-video-tile="remote"
+              aria-label={videoLayout==='focus'&&focusedVideo==='remote'?'Swap to your video':'Enlarge other participant'} onClick={()=>selectVideo('remote')}>
+              {hasRemoteVideoTrack?<video ref={remoteVideoRef} autoPlay playsInline muted
+                className="paksap-call-video" />:(
+                <div className="paksap-video-placeholder">
+                  <div className="paksap-video-avatar">{call.peerPhoto?<img src={call.peerPhoto} alt="" referrerPolicy="no-referrer"/>:call.peerName.slice(0,1).toUpperCase()}</div>
+                  <span>{call.status==='connected'?'Waiting for video':call.status==='calling'?'Ringing…':'Connecting…'}</span>
+                </div>
+              )}
+              <span className="paksap-video-label">{call.peerName}</span>
+            </button>
+            <button type="button" className="paksap-video-tile" data-video-tile="local"
+              aria-label={videoLayout==='focus'&&focusedVideo==='local'?'Swap to other participant':'Enlarge your video'} onClick={()=>selectVideo('local')}>
+              {hasLocalVideoTrack?<video ref={localVideoRef} autoPlay playsInline muted
+                className={`paksap-call-video ${call.isScreenSharing?'':'-scale-x-100'}`} />:(
+                <div className="paksap-video-placeholder"><VideoOff className="w-7 h-7"/><span>Camera off</span></div>
+              )}
+              <span className="paksap-video-label">You</span>
+            </button>
+          </div>
         ) : (
           <div className="flex flex-col items-center justify-center text-center space-y-4 px-4 max-w-full min-w-0">
             <div className="relative">
@@ -418,18 +473,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           </div>
         )}
 
-        {/* Picture-in-Picture Local Video Preview */}
-        {localStream && !call.isCameraOff && (isVideo || call.isScreenSharing) && (
-          <div className="absolute bottom-4 right-2 w-28 sm:w-52 aspect-video rounded-xl overflow-hidden border border-[#2A3942] bg-[#111B21] shadow-2xl">
-            <video
-              ref={localVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`w-full h-full object-cover ${call.isScreenSharing ? '' : '-scale-x-100'}`}
-            />
-          </div>
-        )}
+
       </div>
 
       {/* Bottom Call Controls Bar */}

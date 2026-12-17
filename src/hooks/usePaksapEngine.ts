@@ -5,6 +5,7 @@ import {
 } from '../crypto/paksapCallCrypto';
 import { notifyDevice, clearCallNotification } from '../services/deviceNotifications';
 import { explainGoogleAuthError } from '../services/accountForm';
+import { HD_CAMERA, EMPTY_CALL_STATS, configureVideoQuality, summarizeCallStats, type CallStats, type CallStatsHistory } from '../services/callQuality';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
@@ -205,11 +206,7 @@ export function usePaksapEngine() {
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [callStats, setCallStats] = useState<{
-    rttMs: number | null;
-    bitrateKbps: number | null;
-    resolution: string | null;
-  }>({ rttMs: null, bitrateKbps: null, resolution: null });
+  const [callStats, setCallStats] = useState<CallStats>(EMPTY_CALL_STATS);
 
   useEffect(()=>{
     if(activeCall?.direction==='incoming'&&activeCall.status==='ringing'){void notifyDevice('call');return ()=>{void clearCallNotification();};}
@@ -259,7 +256,6 @@ export function usePaksapEngine() {
   const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const roomPeerIdRef = useRef<string>('');
   const roomTargetPeerIdRef = useRef<string>('');
-  const lastBytesSentRef = useRef<{ bytes: number; ts: number }>({ bytes: 0, ts: 0 });
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const pendingIceCallIdRef = useRef<string>('');
   const pendingIcePeerRef=useRef('');
@@ -366,7 +362,7 @@ export function usePaksapEngine() {
     roomTargetPeerIdRef.current = '';
     setLocalStream(null);
     setRemoteStream(null);
-    setCallStats({ rttMs: null, bitrateKbps: null, resolution: null });
+    setCallStats(EMPTY_CALL_STATS);
   }, [stopRingtone]);
 
   const invalidateOwnedSession = useCallback((user:OwnedUser,message:string)=>{
@@ -825,46 +821,40 @@ export function usePaksapEngine() {
     }catch(error){return {ok:false,error:error instanceof Error?error.message:'Could not clear call history.'};}
   };
 
-  // WebRTC stats polling while call connected
+  // Live per-RTP-stream deltas avoid mixing audio and video byte counters.
+  // No speed-test downloads or telemetry; only the existing call transport.
   useEffect(() => {
     if (!activeCall || activeCall.status !== 'connected') return;
-    const timer = window.setInterval(async () => {
-      const pc = pcRef.current;
-      if (!pc) return;
-      try {
-        const stats = await pc.getStats();
-        let rttMs: number | null = null;
-        let bitrateKbps: number | null = null;
-        let resolution: string | null = null;
-
-        stats.forEach((report) => {
-          if (report.type === 'candidate-pair' && report.state === 'succeeded') {
-            if (typeof report.currentRoundTripTime === 'number') {
-              rttMs = Math.round(report.currentRoundTripTime * 1000);
-            }
-          }
-          if (report.type === 'outbound-rtp' && (report.kind === 'video' || report.kind === 'audio')) {
-            const bytes = Number(report.bytesSent || 0);
-            const now = Date.now();
-            if (lastBytesSentRef.current.ts > 0 && bytes >= lastBytesSentRef.current.bytes) {
-              const dt = (now - lastBytesSentRef.current.ts) / 1000;
-              if (dt > 0.2) {
-                bitrateKbps = Math.round(((bytes - lastBytesSentRef.current.bytes) * 8) / dt / 1000);
-              }
-            }
-            lastBytesSentRef.current = { bytes, ts: now };
-            if (report.frameWidth && report.frameHeight) {
-              resolution = `${report.frameWidth}x${report.frameHeight}`;
-            }
-          }
-        });
-        setCallStats({ rttMs, bitrateKbps, resolution });
-      } catch {
-        // Ignore stats error
-      }
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [activeCall?.status]);
+    let cancelled=false, busy=false;
+    let history:CallStatsHistory=new Map();
+    let sampledPc:RTCPeerConnection|null=null;
+    let preferResolution=true, weakSamples=0,goodSamples=0;
+    const sample=async()=>{
+      const pc=pcRef.current;
+      if(!pc||busy)return;
+      busy=true;
+      try{
+        if(sampledPc!==pc){sampledPc=pc;history=new Map();await configureVideoQuality(pc,true,activeCall.isScreenSharing);}
+        const reports=await pc.getStats();
+        if(cancelled||pcRef.current!==pc)return;
+        const result=summarizeCallStats(reports.values(),history,pc.connectionState,activeCall.mediaType==='video'&&!activeCall.isCameraOff);
+        history=result.history;
+        setCallStats(result.stats);
+        // Hysteresis avoids rapid encoder switches during short network spikes.
+        weakSamples=result.stats.quality==='weak'?weakSamples+1:0;
+        goodSamples=result.stats.quality==='good'?goodSamples+1:0;
+        if((preferResolution&&weakSamples>=2)||(!preferResolution&&goodSamples>=3)){
+          preferResolution=!preferResolution;
+          await configureVideoQuality(pc,preferResolution,activeCall.isScreenSharing);
+        }
+      }catch{
+        if(!cancelled&&pcRef.current===pc)setCallStats({...EMPTY_CALL_STATS,quality:pc.connectionState==='disconnected'||pc.connectionState==='failed'?'weak':'measuring'});
+      }finally{busy=false;}
+    };
+    void sample();
+    const timer=window.setInterval(sample,1000);
+    return()=>{cancelled=true;window.clearInterval(timer);};
+  }, [activeCall?.callId,activeCall?.status,activeCall?.mediaType,activeCall?.isCameraOff,activeCall?.isScreenSharing]);
 
   // Persist that the recipient opened the conversation even when read receipts
   // are disabled; never infer that old messages were unseen.
@@ -2406,7 +2396,7 @@ export function usePaksapEngine() {
           noiseSuppression: true,
           autoGainControl: true,
         },
-        video: mediaType === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+        video: mediaType === 'video' ? HD_CAMERA : false,
       });
     } catch {
       setAuthError(mediaType==='video'?'Camera or microphone access failed. Allow both permissions and try the video call again.':'Microphone access failed. Allow microphone permission and try again.');
@@ -2472,6 +2462,7 @@ export function usePaksapEngine() {
       const answer = await calleePc.createAnswer();
       await calleePc.setLocalDescription(answer);
       await callerPc.setRemoteDescription(answer);
+      void configureVideoQuality(calleePc);
 
       setActiveCall((prev) =>
         prev ? { ...prev, status: 'connected', startedAtMs: Date.now() } : null
@@ -2547,7 +2538,7 @@ export function usePaksapEngine() {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
-        video: asVideo ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+        video: asVideo ? HD_CAMERA : false,
       });
     } catch {
       try {
@@ -2701,7 +2692,7 @@ export function usePaksapEngine() {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
-        video: mediaType === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+        video: mediaType === 'video' ? HD_CAMERA : false,
       });
     } catch {
       try {
@@ -2714,7 +2705,7 @@ export function usePaksapEngine() {
     localStreamRef.current = stream;
     setLocalStream(stream);
 
-    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+    const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
     pcRef.current = pc;
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     const remoteMedia = new MediaStream();
@@ -2803,6 +2794,7 @@ export function usePaksapEngine() {
       if (sender && camTrack) {
         await sender.replaceTrack(camTrack);
       }
+      void configureVideoQuality(pc);
       setLocalStream(localStreamRef.current);
       setActiveCall((prev) => (prev ? { ...prev, isScreenSharing: false } : null));
       return;
@@ -2811,6 +2803,7 @@ export function usePaksapEngine() {
     try {
       const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
       const screenTrack = displayStream.getVideoTracks()[0];
+      if(screenTrack)screenTrack.contentHint='detail';
       screenStreamRef.current = displayStream;
 
       const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
@@ -2819,6 +2812,7 @@ export function usePaksapEngine() {
       } else {
         pc.addTrack(screenTrack, displayStream);
       }
+      void configureVideoQuality(pc,true,true);
       setLocalStream(displayStream);
       setActiveCall((prev) =>
         prev ? { ...prev, isScreenSharing: true, mediaType: 'video', isCameraOff: false } : null
@@ -2836,10 +2830,11 @@ export function usePaksapEngine() {
     const call = activeCallRef.current;
     if (!pc || !call) return;
     try {
-      const vidStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const vidStream = await navigator.mediaDevices.getUserMedia({ video: HD_CAMERA });
       const vidTrack = vidStream.getVideoTracks()[0];
       localStreamRef.current?.addTrack(vidTrack);
       pc.addTrack(vidTrack, localStreamRef.current || vidStream);
+      void configureVideoQuality(pc);
       setLocalStream(new MediaStream(localStreamRef.current?.getTracks() || [vidTrack]));
       setActiveCall((prev) => (prev ? { ...prev, mediaType: 'video', isCameraOff: false } : null));
       if (!call.isLoopbackEcho) {
@@ -3295,7 +3290,7 @@ export function usePaksapEngine() {
     acceptIncomingCall,
     declineIncomingCall,
     hangupCall,
-    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,signGroupTicket,sendManagedGroupUpdate,
+    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,refreshCallIce,signGroupTicket,sendManagedGroupUpdate,
     toggleMic,
     toggleCamera,
     toggleSpeaker,
