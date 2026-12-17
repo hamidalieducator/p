@@ -190,6 +190,19 @@ try {
   await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='light'`),'Light appearance');
   // A separate browser's credential gets a separate revocable session.
   const secondLogin=await accountStore.login({username:'browser_fixture',password:'Fixture-only passphrase 2026'},'Android Chrome');
+  // Settings queries permission state without capturing media. Explicitly test individual requests.
+  await evaluate(`(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);window.permissionTests=[];navigator.mediaDevices.getUserMedia=async constraints=>{const stream=await original(constraints);window.permissionTests.push({constraints,tracks:stream.getTracks()});return stream;};})()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Device permissions"]')`),'Device permissions panel');
+  if(await evaluate('window.permissionTests.length')!==0)throw new Error('Settings automatically captured media');
+  await evaluate(`document.querySelector('[aria-label="Allow camera"]').click()`);
+  await waitUntil(()=>evaluate(`window.permissionTests.length===1&&window.permissionTests[0].tracks.every(t=>t.readyState==='ended')&&!document.querySelector('[aria-label="Allow microphone"]').disabled`),'Camera permission test immediately stops capture');
+  await evaluate(`document.querySelector('[aria-label="Allow microphone"]').click()`);
+  await waitUntil(()=>evaluate(`window.permissionTests.length===2&&window.permissionTests[1].tracks.every(t=>t.readyState==='ended')`),'Microphone permission test immediately stops capture');
+  const permissionScope=await evaluate(`window.permissionTests[0].constraints.video===true&&window.permissionTests[0].constraints.audio===false&&window.permissionTests[1].constraints.audio===true&&window.permissionTests[1].constraints.video===false`);
+  if(!permissionScope)throw new Error('Permission test requested unrelated media');
+  const permissionFits=await evaluate(`document.querySelector('[aria-label="Device permissions"]').getBoundingClientRect().right<=innerWidth+1&&document.documentElement.scrollWidth<=innerWidth+1`);
+  if(!permissionFits)throw new Error('Device permissions panel overflows narrow screen');
+  console.log('Device permission requests are explicit and scoped, media test tracks stop immediately, narrow layout: PASS');
   await evaluate(`document.querySelector('[aria-label="Refresh account logins"]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Sign out Android · Chrome"]')`),'Other signed-in browser listed');
   await evaluate(`window.confirm=()=>true; document.querySelector('[aria-label="Sign out Android · Chrome"]').click()`);

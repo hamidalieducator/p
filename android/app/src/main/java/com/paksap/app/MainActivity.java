@@ -86,6 +86,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new BackupExport(),"PaksapBackup");
         web.addJavascriptInterface(new ChatExport(),"PaksapChatExport");
         web.addJavascriptInterface(new LocalAlerts(),"PaksapAlerts");
+        web.addJavascriptInterface(new DevicePermissions(),"PaksapPermissions");
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager manager=getSystemService(NotificationManager.class);
             NotificationChannel messages=new NotificationChannel(MESSAGE_CHANNEL,"Encrypted messages",NotificationManager.IMPORTANCE_DEFAULT);
@@ -146,10 +147,13 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onPermissionRequest(PermissionRequest request) {
                 runOnUiThread(()->{
-                    if (!trusted(request.getOrigin()) || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl()))) { request.deny();return; }
+                    if (!foreground || web==null || !trusted(request.getOrigin()) || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl()))) { request.deny();return; }
                     if (mediaRequest != null) {request.deny();return;}
                     List<String> needed = new ArrayList<>();
                     for (String resource : request.getResources()) {
+                        if (!PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource) && !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                            request.deny();return;
+                        }
                         if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource) && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
                             needed.add(Manifest.permission.CAMERA);
                         else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource) && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
@@ -164,7 +168,7 @@ public class MainActivity extends Activity {
                 if (mediaRequest==request) mediaRequest=null;
             }
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (!trusted(Uri.parse(view.getUrl()==null?"":view.getUrl()))) return false;
+                if (!foreground || !trusted(Uri.parse(view.getUrl()==null?"":view.getUrl()))) return false;
                 if (fileRequest!=null) fileRequest.onReceiveValue(null);
                 fileRequest=callback;
                 try { startActivityForResult(params.createIntent(),FILE_REQUEST);return true; }
@@ -174,11 +178,27 @@ public class MainActivity extends Activity {
         if (state==null || web.restoreState(state)==null) web.loadUrl(APP_URL);
     }
 
+    /** No permission is requested until a user invokes a feature or presses
+     * its individual permission button. Only the trusted app can open settings. */
+    private final class DevicePermissions {
+        @JavascriptInterface public String status(String kind) {
+            if(!foreground||!trustedPage)return "unavailable";
+            String permission="camera".equals(kind)?Manifest.permission.CAMERA:"microphone".equals(kind)?Manifest.permission.RECORD_AUDIO:null;
+            if(permission==null)return "unavailable";
+            return checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED?"granted":"not granted";
+        }
+        @JavascriptInterface public void openSettings(){runOnUiThread(()->{
+            if(!foreground||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
+            try{startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}
+            catch(Exception ignored){Toast.makeText(MainActivity.this,"Open Android Settings, Apps, PAKSAP, Permissions.",Toast.LENGTH_LONG).show();}
+        });}
+    }
+
     private final class LocalAlerts {
         private boolean allowed(){return Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;}
         @JavascriptInterface public String permission(){return allowed()&&getSystemService(NotificationManager.class).areNotificationsEnabled()?"granted":"not granted";}
         @JavascriptInterface public void requestPermission(){runOnUiThread(()->{
-            if(web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
+            if(!foreground||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
             if(Build.VERSION.SDK_INT>=33&&!allowed())requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION_REQUEST);
             else if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
                 Intent settings=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);settings.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());
@@ -266,7 +286,7 @@ public class MainActivity extends Activity {
             if(PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
                 permitted.add(resource);
         }
-        if(trusted(request.getOrigin())&&!permitted.isEmpty()) request.grant(permitted.toArray(new String[0]));else request.deny();
+        if(web!=null&&trustedPage&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))&&trusted(request.getOrigin())&&!permitted.isEmpty()) request.grant(permitted.toArray(new String[0]));else request.deny();
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
         super.onRequestPermissionsResult(requestCode,permissions,results);
@@ -301,7 +321,7 @@ public class MainActivity extends Activity {
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
         pendingBackup=null;pendingChatExport=null;
-        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.destroy();web=null;}
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.destroy();web=null;}
         super.onDestroy();
     }
 }

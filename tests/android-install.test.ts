@@ -71,3 +71,20 @@ test('owner signing setup requires recoverable backup, rejects pin mismatch and 
   assert.match(script,/printf '%s' "\$STORE_PASSWORD" \| gh secret set PAKSAP_ANDROID_KEYSTORE_PASSWORD/);
   assert.match(script,/gh workflow run ci\.yml --repo "\$repo" --ref main/);
 });
+
+test('native permission handling is explicit, scoped to the trusted app and least privilege',()=>{
+  const main=read('android/app/src/main/java/com/paksap/app/MainActivity.java');
+  const manifest=read('android/app/src/main/AndroidManifest.xml');
+  const windows=read('windows/Paksap.Desktop/MainWindow.xaml.cs');
+  const ci=read('.github/workflows/ci.yml');
+  for(const permission of ['CAMERA','RECORD_AUDIO','POST_NOTIFICATIONS'])assert.match(manifest,new RegExp('android.permission.'+permission));
+  assert.doesNotMatch(manifest,/MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_CONTACTS|ACCESS_FINE_LOCATION/);
+  assert.match(main,/requestPermissions\(needed.toArray/);
+  assert.match(main,/ACTION_APPLICATION_DETAILS_SETTINGS/);
+  assert.match(main,/if\(!foreground\|\|!trustedPage\)return "unavailable"/);
+  assert.match(main,/trusted\(request.getOrigin\(\)\)/);
+  assert.match(windows,/CoreWebView2PermissionKind.Notifications/);
+  assert.match(windows,/MessageBoxButton.YesNo/);
+  assert.match(ci,/NSCameraUsageDescription/);
+  assert.match(ci,/NSMicrophoneUsageDescription/);
+});
