@@ -43,6 +43,9 @@ jobs:
       - name: Server hardening, pairing, and P2P tests
         run: npm test
 
+      - name: Real-browser encrypted history and WebRTC fixture
+        run: npm run test:browser
+
       - name: Pairing storage tests
         run: npm run test:pairing-storage
 

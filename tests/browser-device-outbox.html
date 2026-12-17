@@ -4,13 +4,17 @@
 import { saveLocalMessage, readLocalMessages } from '../src/services/localEncryptedHistory.ts';
 import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
 import { P2PDataChannelTransport } from '../src/services/p2pDataChannel.ts';
-import { getOrCreateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope } from '../src/crypto/paksapCrypto.ts';
+import { generateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope } from '../src/crypto/paksapCrypto.ts';
+import {authenticateOwned,restoreOwnedUser,ownedAccountCapability,publishOwnedProfile,getOwnedProfile,saveOwnedIdentity,loadOwnedIdentity,mutateOwnedWorkspace,loadOwnedWorkspace,logoutOwned} from '../src/services/ownedAccountClient.ts';
+window.fixtureBootId = crypto.randomUUID();
 const owner = 'outbox_browser_alice', peer = 'outbox_browser_bob', conversationId = 'browser_test_chat';
 const check = (value, message) => { if (!value) throw new Error(message); };
 const read = () => readLocalMessages(conversationId, owner);
 window.queueTest = async () => {
-  const alice = await getOrCreateIdentityBundle(owner);
-  const bob = await getOrCreateIdentityBundle(peer);
+  const alice = await generateIdentityBundle();
+  const bob = await generateIdentityBundle();
+  await saveOwnedIdentity(owner,alice);
+  await saveOwnedIdentity(peer,bob);
   const plaintext = 'Browser-only pending message';
   const env = await encryptMessageForPeer({senderUid:owner,recipientUid:peer,plaintext,ratchetCounter:1,senderIdentity:alice,recipientEcdhPub:bob.ecdhPub});
   const envelope = {...env,id:'outbox-browser-test',senderUid:owner,recipientUid:peer,msgType:'text',status:'sent',createdAtMs:Date.now(),expiresAtMs:0};
@@ -23,8 +27,9 @@ window.queueTest = async () => {
 window.deliveryTest = async () => {
   const rows = await read();
   check(rows.length===1 && isPendingDelivery(rows[0],owner,peer),'Queue lost after page reload');
-  const alice = await getOrCreateIdentityBundle(owner);
-  const bob = await getOrCreateIdentityBundle(peer);
+  const alice = await loadOwnedIdentity(owner);
+  const bob = await loadOwnedIdentity(peer);
+  check(alice && bob,'Encrypted keys lost after reload');
   let left, right, chainA=Promise.resolve(),chainB=Promise.resolve();
   let received=0, rejectDelivery;
   const receipt = new Promise((resolve,reject) => {
@@ -67,6 +72,30 @@ window.deliveryTest = async () => {
     check((await readLocalMessages(conversationId,peer)).length===1,'Recipient history not stored');
     return 'Reload recovery, actual WebRTC DataChannel, E2EE decryption, persisted receipt: PASS';
   } finally {clearTimeout(timer);left.closeAll();right.closeAll();}
+};
+window.ownedCreateTest = async () => {
+  const capability = await ownedAccountCapability();
+  check(capability.enabled && !capability.legacyGoogle, 'Owned-only account service not configured');
+  const user = await authenticateOwned({username:'browser_fixture',displayName:'Browser Fixture',password:'Fixture-only passphrase 2026'},true);
+  const bundle = await generateIdentityBundle();
+  await saveOwnedIdentity(user.uid,bundle);
+  const profile=await publishOwnedProfile(user,bundle);
+  check(profile.identityKeyPub===bundle.identitySignPub && profile.ecdhKeyPub===bundle.ecdhPub,'Directory key mismatch');
+  await mutateOwnedWorkspace(user,w=>({...w,disappearing:{fixture:60}}));
+  check(!document.cookie.includes('paksap_account'),'Session cookie exposed to JavaScript');
+  return 'First-party registration, signed public-key directory and encrypted workspace: PASS';
+};
+window.ownedRestoreTest = async () => {
+  const user=await restoreOwnedUser();
+  check(user && user.username==='browser_fixture','Owned session lost on reload');
+  const bundle=await loadOwnedIdentity(user.uid);
+  const profile=await getOwnedProfile(user);
+  check(bundle && profile && bundle.identitySignPub===profile.identityKeyPub && bundle.ecdhPub===profile.ecdhKeyPub,'Identity key lost after reload');
+  const workspace=await loadOwnedWorkspace(user);
+  check(workspace.disappearing.fixture===60,'Private workspace lost after reload');
+  await logoutOwned(user);
+  check(await restoreOwnedUser()===null,'Session remains active after logout');
+  return 'Reload session, encrypted identity and settings, logout: PASS';
 };
 document.querySelector('#result').textContent='Ready: run queueTest(), reload, run deliveryTest()';
 </script></body></html>

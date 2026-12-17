@@ -1,0 +1,104 @@
+// Run the real Chromium WebCrypto/IndexedDB/WebRTC fixture against isolated
+// first-party staging. No external account, host, TURN service or browser SDK.
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createServer as createViteServer } from 'vite';
+import WebSocket from 'ws';
+
+const candidates = process.env.CHROME_BIN ? [process.env.CHROME_BIN] : ['google-chrome', 'chromium', 'chromium-browser'];
+const executable = candidates.find(command => spawnSync(command, ['--version'], {timeout: 5000, stdio:'ignore'}).status === 0);
+if (!executable) throw new Error('A working Chromium/Chrome executable is required. Set CHROME_BIN to its path.');
+const temp = mkdtempSync(join(tmpdir(), 'paksap-browser-'));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitUntil(fn, label, timeout = 30000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = await fn().catch(() => null);
+    if (result) return result;
+    await sleep(200);
+  }
+  throw new Error('Timed out: ' + label);
+}
+let browser, socket, vite, server, wss, accountStore;
+try {
+  process.env.NODE_ENV = 'test';
+  process.env.PAKSAP_ACCOUNT_DB = join(temp, 'accounts.sqlite');
+  process.env.PAKSAP_PAIRING_DB = join(temp, 'pairing.sqlite');
+  process.env.PAKSAP_OWNED_ONLY = '1';
+  const { createPaksapApp } = await import('../server.ts');
+  const app = await createPaksapApp();
+  ({server,wss,accountStore} = app);
+  vite = await createViteServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'spa'});
+  app.app.use(vite.middlewares);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  browser = spawn(executable, [
+    '--headless=new','--disable-dev-shm-usage','--no-first-run','--no-default-browser-check',
+    '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',
+    '--user-data-dir='+join(temp,'chrome'),
+    ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+    'about:blank'
+  ], {stdio:'ignore'});
+  let launchError;
+  browser.on('error',error=>{launchError=error});
+  const port = await waitUntil(async ()=>{
+    if (launchError || browser.exitCode !== null) throw new Error('Chromium failed to start');
+    return readFileSync(join(temp,'chrome','DevToolsActivePort'),'utf8').split('\n')[0];
+  },'Chromium DevTools port');
+  const tabs = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  const tab = tabs.find(item=>item.type==='page');
+  if(!tab?.webSocketDebuggerUrl) throw new Error('No Chromium test tab');
+  socket = new WebSocket(tab.webSocketDebuggerUrl);
+  await once(socket,'open');
+  let requestId=0;
+  const pending=new Map();
+  socket.on('message',raw=>{
+    const data=JSON.parse(raw.toString());
+    const handler=pending.get(data.id);
+    if(handler){ pending.delete(data.id);handler(data); }
+  });
+  function send(method,params={},timeout=60000){
+    return new Promise((resolve,reject)=>{
+      const id=++requestId;
+      const timer=setTimeout(()=>{pending.delete(id);reject(new Error('CDP timed out: '+method));},timeout);
+      pending.set(id,data=>{clearTimeout(timer);data.error?reject(new Error(data.error.message)):resolve(data.result)});
+      socket.send(JSON.stringify({id,method,params}));
+    });
+  }
+  async function evaluate(expression){
+    const response=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+    if(response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description||response.exceptionDetails.text||'Browser exception');
+    return response.result.value;
+  }
+  async function ready(previousBootId=null){
+    return waitUntil(()=>evaluate('document.readyState==="complete" && typeof window.queueTest==="function" && window.fixtureBootId !== '+JSON.stringify(previousBootId)+' && window.fixtureBootId'),'browser fixture');
+  }
+  await send('Page.enable');
+  await send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});
+  const bootId=await ready();
+  console.log(await evaluate('queueTest()'));
+  console.log(await evaluate('ownedCreateTest()'));
+  // New document, same encrypted origin storage and login cookie.
+  await send('Page.reload',{ignoreCache:true});
+  await ready(bootId);
+  console.log(await evaluate('ownedRestoreTest()'));
+  console.log(await evaluate('deliveryTest()'));
+  console.log('PAKSAP real-browser fixture: PASS');
+} finally {
+  if(socket) socket.close();
+  if(browser && browser.exitCode===null){
+    browser.kill('SIGTERM');
+    await Promise.race([once(browser,'exit'),sleep(3000)]);
+    if(browser.exitCode===null) browser.kill('SIGKILL');
+  }
+  if(wss) for(const client of wss.clients) client.terminate();
+  if(wss) await new Promise(resolve=>wss.close(resolve));
+  if(vite) await vite.close();
+  if(server?.listening) {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+  accountStore?.close();
+  rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+}

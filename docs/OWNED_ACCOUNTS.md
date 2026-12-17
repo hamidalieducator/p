@@ -27,6 +27,15 @@ losing the device can delay delivery indefinitely. Some network configurations
 need a TURN relay for WebRTC; this feature is not a promise of cost-free global
 reachability or native background operation.
 
+## Repeatable browser verification
+
+Run `npm run test:browser` with a working Chromium or Google Chrome executable
+(`CHROME_BIN` can point to a specific executable). The runner starts isolated
+loopback-only staging, creates a first-party account, publishes signed public keys,
+checks encrypted IndexedDB history and workspace through reload, exercises a real
+WebRTC DataChannel in the browser fixture, verifies decryption and receipts, and
+logs out. It does not replace two independent devices or a native UI test.
+
 ## Acceptance gates before release
 
 - Confirm both owned-only and legacy-compatible modes, persistence through a
