@@ -10,7 +10,7 @@ import {
   Ban,
   Flag,
   ShieldCheck,
-  Trash2,
+  Trash2,Pin,Archive,MessageSquareDot,
 } from 'lucide-react';
 import { ContactEntry, DISAPPEARING_OPTIONS } from '../types/paksap';
 
@@ -24,6 +24,9 @@ interface ContactInfoDrawerProps {
   disappearingSeconds: number;
   onChangeDisappearing: (seconds: number) => void;
   onToggleMute: () => void;
+  onTogglePin?:()=>void;
+  onToggleArchive?:()=>void;
+  onMarkUnread?:()=>void;
   onOpenSafetyCode: () => void;
   onStartVoiceCall: () => void;
   onStartVideoCall: () => void;
@@ -42,7 +45,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   isBlockedByMe,
   disappearingSeconds,
   onChangeDisappearing,
-  onToggleMute,
+  onToggleMute,onTogglePin,onToggleArchive,onMarkUnread,
   onOpenSafetyCode,
   onStartVoiceCall,
   onStartVideoCall,
@@ -176,6 +179,11 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
         </button>
       </div>
 
+      {(onTogglePin||onToggleArchive||onMarkUnread)&&<div className="border-t border-[#2A3942] p-3 space-y-1">
+        {onTogglePin&&<button type="button" onClick={onTogglePin} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><Pin size={17}/>{contact.isPinned?'Unpin chat':'Pin chat'}</button>}
+        {onToggleArchive&&<button type="button" onClick={onToggleArchive} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><Archive size={17}/>{contact.isArchived?'Unarchive chat':'Archive chat'}</button>}
+        {onMarkUnread&&<button type="button" onClick={onMarkUnread} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><MessageSquareDot size={17}/>Mark as unread</button>}
+      </div>}
       {/* WhatsApp Blocking & Moderation Actions */}
       <div className="p-3 space-y-1">
         {isBlockedByMe ? (

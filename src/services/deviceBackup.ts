@@ -4,6 +4,7 @@ import { getDeterministicConvId } from './paksapPrivacy';
 import { isValidFileManifest, readEncryptedFileChunk, encodeEncryptedChunk, verifyEncryptedFileChunk, storeEncryptedFileChunk, type PaksapFileManifest } from './paksapFileTransfer';
 import type { StoredIdentityBundle } from '../crypto/paksapCrypto';
 import { importEcdsaPrivate, importEcdsaPublic, importEcdhPrivate, importEcdhPublic, sha256Hex } from '../crypto/cryptoPrimitives';
+import {GROUP_ROOM_ID} from './groupCallProtocol';
 import type { PaksapLocalMessage } from './deviceOutbox';
 const MAGIC=new TextEncoder().encode('PAKSAP-BACKUP-V1\n');
 const ITERATIONS=600000;
@@ -37,6 +38,11 @@ function messageManifest(row:LocalHistoryRecord,owner:string){
 function validRecord(row:LocalHistoryRecord,owner:string){
   if(!row||row.ownerId!==owner||typeof row.id!=='string'||typeof row.conversationId!=='string'||typeof row.createdAt!=='number')throw new Error('Backup record owner mismatch.');
   if(['identity','workspace','echo'].some(k=>row.id===`owned-vault:${k}:${owner}`&&row.conversationId===row.id))return;
+  if(row.conversationId==='local-groups:'+owner){
+    const g=row.payload as {id?:unknown;name?:unknown};
+    if(g&&typeof g.id==='string'&&GROUP_ROOM_ID.test(g.id)&&row.id===row.conversationId+':'+g.id&&typeof g.name==='string'&&g.name.length>0&&g.name.length<=64)return;
+    throw new Error('Invalid saved group backup record.');
+  }
   const p=row.payload as PaksapLocalMessage,e=p?.envelope;
   if(!e||typeof p.plaintext!=='string'||typeof e.id!=='string'||row.id!==owner+':'+e.id||![e.senderUid,e.recipientUid].includes(owner)||row.conversationId!==getDeterministicConvId(e.senderUid,e.recipientUid))throw new Error('Unsupported or foreign backup record.');
 }

@@ -41,6 +41,9 @@ export interface ContactEntry {
   verifiedFingerprint: string;
   isVerified: boolean;
   isMuted: boolean;
+  isPinned?:boolean;
+  isArchived?:boolean;
+  manuallyUnread?:boolean;
   isEchoBot?: boolean;
   photoUrl?: string;
   about?: string;

@@ -1,3 +1,4 @@
+import type {ThemePreference} from '../services/themePreference';
 import React, { useState } from 'react';
 import {
   Shield,
@@ -29,6 +30,8 @@ import {BackupPanel} from './BackupPanel';
 import {requestDeviceNotifications,notificationPermission} from '../services/deviceNotifications';
 
 interface SettingsViewProps {
+  appearance:ThemePreference;
+  onAppearanceChange:(value:ThemePreference)=>void;
   profile: UserPublicProfile;
   privateSettings: UserPrivateSettings;
   blockedList: BlockedEntry[];
@@ -55,6 +58,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  appearance,onAppearanceChange,
   profile,
   privateSettings,
   blockedList,
@@ -111,7 +115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSetAppLockPin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newLockPin.trim().length < 4) return;
+    if (!/^\d{4,12}$/.test(newLockPin.trim())) {setStatusMessage('Enter a PIN containing 4–12 digits.');return;}
     const hashed = await hashPin(newLockPin.trim(), profile.uid);
     await onUpdatePrivateSettings({
       appLockEnabled: true,
@@ -170,6 +174,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
+        <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">
+          <h2 className="text-base font-semibold">Appearance</h2>
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="App appearance">
+            {(['system','light','dark'] as const).map(theme=><button type="button" key={theme} aria-pressed={appearance===theme} onClick={()=>onAppearanceChange(theme)} className={`min-h-12 px-2 rounded-xl border text-sm font-semibold capitalize ${appearance===theme?'bg-[#183C37] border-[#327B69] text-[#9AF0CF]':'bg-[#202C33] border-[#2A3942] text-[#E9EDEF]'}`}>{theme}</button>)}
+          </div>
+          <p className="text-xs text-[#AEBAC1]">Choose the appearance for this device.</p>
+        </section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3"><h2 className="text-base font-semibold">Your device, your data</h2><p className="text-sm text-[#AEBAC1]">Chats, attachments, local contacts, block lists and private settings stay encrypted on your device. Backups are optional and encrypted before going to your own Drive.</p><div className="flex flex-wrap gap-2">{!isLinkedPcSession&&<><button onClick={()=>setBackupMode('backup')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#00A884] text-[#0B141A] font-semibold rounded-lg text-sm"><CloudUpload size={16}/> Back up to Drive</button><button onClick={()=>setBackupMode('restore')} className="px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold">Restore from Drive</button></>}<a href="/downloads.html" className="inline-flex gap-2 items-center px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold text-[#42dbc0]"><Download size={16}/> All apps & downloads</a></div></section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">
           <h2 className="text-base font-semibold">Messages & notifications</h2>
@@ -452,9 +463,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* App Lock PIN */}
           <div className="pt-4 border-t border-[#2A3942] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-[#8696A0]" />
-                <div>
+              <div className="flex items-start gap-2 min-w-0">
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-[#8696A0]" />
+                <div className="min-w-0">
                   <p className="text-sm font-medium text-[#E9EDEF]">App Screen Lock</p>
                   <p className="text-xs text-[#8696A0]">
                     {privateSettings.appLockEnabled
@@ -482,20 +493,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {!privateSettings.appLockEnabled && (
-              <form onSubmit={handleSetAppLockPin} className="flex items-center gap-3">
+              <form onSubmit={handleSetAppLockPin} className="grid grid-cols-1 min-[480px]:grid-cols-[minmax(0,1fr)_auto] gap-3 w-full min-w-0">
                 <input
                   type="password"
                   inputMode="numeric"
                   minLength={4}
                   maxLength={12}
                   value={newLockPin}
-                  onChange={(e) => setNewLockPin(e.target.value)}
+                  onChange={(e) => setNewLockPin(e.target.value.replace(/\D/g,'').slice(0,12))}
                   placeholder="Enter 4–12 digit Screen Lock PIN"
-                  className="flex-1 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-sm font-mono text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:border-[#00A884]"
+                  className="w-full min-w-0 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-base font-mono text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:border-[#00A884]"
                 />
                 <button
                   type="submit"
-                  disabled={newLockPin.trim().length < 4}
+                  disabled={!/^\d{4,12}$/.test(newLockPin.trim())}
                   className="px-4 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-semibold text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] disabled:opacity-40 whitespace-nowrap"
                 >
                   Enable Lock
@@ -540,7 +551,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={newTwoStepPin}
                   onChange={(e) => setNewTwoStepPin(e.target.value)}
                   placeholder="Enter 6-digit PIN"
-                  className="flex-1 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-sm font-mono text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:border-[#00A884]"
+                  className="w-full min-w-0 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-base font-mono text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:border-[#00A884]"
                 />
                 <button
                   type="submit"

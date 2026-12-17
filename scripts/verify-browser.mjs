@@ -37,7 +37,7 @@ try {
   await once(server,'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
   browser = spawn(executable, [
-    '--headless=new','--disable-dev-shm-usage','--no-first-run','--no-default-browser-check',
+    '--headless=new','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--disable-dev-shm-usage','--no-first-run','--no-default-browser-check',
     '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',
     '--user-data-dir='+join(temp,'chrome'),
     ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
@@ -89,6 +89,7 @@ try {
   console.log(await evaluate('deliveryTest()'));
   console.log(await evaluate('voiceCancelTest()'));
   console.log(await evaluate('videoCallTest()'));
+  console.log(await evaluate('groupCallTest()'));
   console.log(await evaluate('backupTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:origin+'/'});
@@ -124,7 +125,9 @@ try {
   if(simulatedInstall.automatic!==0||simulatedInstall.count!==1||!simulatedInstall.prevented||!simulatedInstall.status.includes('Installation requested'))throw new Error('User-initiated install prompt regression: '+JSON.stringify(simulatedInstall));
   await evaluate("window.dispatchEvent(new Event('appinstalled'))");
   await waitUntil(()=>evaluate("document.getElementById('install-web-app').disabled&&document.getElementById('install-web-status').textContent.includes('PAKSAP is installed')"),'installed state');
-  console.log('320px Android download page, browser-install fallback, user-initiated prompt, and installed-state handling: PASS');
+  await evaluate("document.getElementById('install-ios-app').click()");
+  await waitUntil(()=>evaluate("!document.getElementById('install-ios-steps').hidden&&document.getElementById('install-ios-app').getAttribute('aria-expanded')==='true'"),'iOS install instructions');
+  console.log('320px downloads, Android install dialog and iOS guided install: PASS');
 
   await send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});
   await ready();
@@ -158,6 +161,28 @@ try {
   if(!imageValid)throw new Error('Local PNG copy was not generated');
   await evaluate("document.querySelector('[aria-label=\"Close chat export\"]').click()");
   console.log('Chat search, scoped local transcript, private export dialog at 320px and PNG image generation: PASS');
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
+  await evaluate(`document.querySelector('[aria-label="Back to chats"]').click()`);
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=calls]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Delete call with Echo fixture"]')`),'Call history controls');
+  await evaluate(`document.querySelector('[aria-label="Delete call with Echo fixture"]').click()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Delete call with Echo fixture"]')&&!!document.querySelector('[aria-label="Delete call with Second fixture"]')`),'Delete one call record');
+  const remaining=await evaluate(`(async()=>{const {restoreOwnedUser,loadOwnedWorkspace}=await import('/src/services/ownedAccountClient.ts');const user=await restoreOwnedUser();if(!user)return [];return (await loadOwnedWorkspace(user)).calls.map(c=>c.id);})()`);
+  if(remaining.length!==1||remaining[0]!=='fixture-log-two')throw new Error('Individual call removal did not persist: '+JSON.stringify(remaining));
+  // Confirm an explicit delete-all selection without touching real user data.
+  await evaluate(`window.confirm=()=>true;Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Clear call history')).click()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Delete call with Second fixture"]')&&document.body.textContent.includes('Call history cleared.')`),'Clear all call records');
+  const cleared=await evaluate(`(async()=>{const {restoreOwnedUser,loadOwnedWorkspace}=await import('/src/services/ownedAccountClient.ts');const user=await restoreOwnedUser();return !!user&&(await loadOwnedWorkspace(user)).calls.length===0;})()`);
+  if(!cleared)throw new Error('Clear all call logs did not persist');
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Settings appearance');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='light').click()`);
+  await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='light'`),'Light appearance');
+  const lockFit=await evaluate(`(()=>{const pin=Array.from(document.querySelectorAll('input')).find(i=>i.placeholder.includes('Screen Lock PIN'));if(!pin)return false;const button=pin.closest('form').querySelector('button');return pin.getBoundingClientRect().right<=innerWidth+1&&button.getBoundingClientRect().right<=innerWidth+1&&pin.getBoundingClientRect().width>100&&document.documentElement.scrollWidth<=innerWidth+1})()`);
+  if(!lockFit)throw new Error('Screen Lock controls overflow on narrow mobile screen');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='dark').click()`);
+  await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='dark'`),'Dark appearance');
+  console.log('Call log individual and clear-all deletion, light/dark setting and narrow-screen lock alignment: PASS');
   console.log('PAKSAP real-browser fixture: PASS');
 } finally {
   if(socket) socket.close();

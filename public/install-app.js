@@ -31,7 +31,14 @@
     status('PAKSAP is installed. Open it from your home screen or app list.');
   });
   document.addEventListener('click', async (event) => {
-    if (!(event.target instanceof Element) || !event.target.closest('#install-web-app')) return;
+    if (!(event.target instanceof Element)) return;
+    const iosButton=event.target.closest('#install-ios-app');
+    if(iosButton){
+      const steps=document.getElementById('install-ios-steps');
+      if(steps){steps.hidden=!steps.hidden;iosButton.setAttribute('aria-expanded',String(!steps.hidden));iosButton.textContent=steps.hidden?'Show iPhone installation steps':'Hide installation steps';}
+      return;
+    }
+    if (!event.target.closest('#install-web-app')) return;
     if (embedded || installed || installing) return;
     if (!pendingPrompt) {
       const instructions = document.getElementById('install-web-fallback');

@@ -218,6 +218,17 @@ export function usePaksapEngine() {
   const onlinePeersRef=useRef(new Set<string>());
   const outboxBusyRef = useRef(new Set<string>());
   const outboxAttemptRef = useRef(new Map<string, number>());
+  const groupListenersRef=useRef(new Set<(message:Record<string,unknown>)=>void>());
+  const subscribeGroupEvents=useCallback((listener:(message:Record<string,unknown>)=>void)=>{
+    groupListenersRef.current.add(listener);
+    return ()=>{groupListenersRef.current.delete(listener);};
+  },[]);
+  const sendGroupSignal=useCallback((message:Record<string,unknown>)=>{
+    const socket=wsRef.current;
+    if(!socket||socket.readyState!==WebSocket.OPEN||registeredWsRef.current!==socket)return false;
+    socket.send(JSON.stringify(message));return true;
+  },[]);
+  const groupIceServers=useCallback(()=>iceServersRef.current,[]);
   const registeredWsRef = useRef<WebSocket | null>(null);
   const googleExchangeRef=useRef(false);
   const ownedSocketChallengeRef = useRef<{socket:WebSocket;nonce:string}|null>(null);
@@ -756,6 +767,15 @@ export function usePaksapEngine() {
     [firebaseUser]
   );
 
+  const removeCallHistory=async(callId?:string):Promise<{ok:boolean;error?:string}>=>{
+    const user=firebaseUser;
+    if(!user)return {ok:false,error:'Clear call history on your signed-in primary device.'};
+    try{
+      await updateOwnedWorkspace(user,w=>({...w,calls:callId?w.calls.filter(c=>c.id!==callId):[]}));
+      return {ok:true};
+    }catch(error){return {ok:false,error:error instanceof Error?error.message:'Could not clear call history.'};}
+  };
+
   // WebRTC stats polling while call connected
   useEffect(() => {
     if (!activeCall || activeCall.status !== 'connected') return;
@@ -1109,6 +1129,7 @@ export function usePaksapEngine() {
           return;
         }
         const type = String(msg.type || '');
+        if(type.startsWith('group:')){for(const listener of groupListenersRef.current)listener(msg);return;}
 
         if(type==='auth:challenge'&&isOwnedUser(firebaseUser)&&typeof msg.nonce==='string'){
           ownedSocketChallengeRef.current={socket:ws,nonce:msg.nonce};
@@ -1479,6 +1500,7 @@ export function usePaksapEngine() {
       };
 
       ws.onclose = () => {
+        if(wsRef.current===ws)for(const listener of groupListenersRef.current)listener({type:'group:disconnected'});
         if(ownedSocketChallengeRef.current?.socket===ws)ownedSocketChallengeRef.current=null;
         if (registeredWsRef.current === ws) {registeredWsRef.current = null;onlinePeersRef.current.clear();setPresenceMap({});}
         rejectPendingFileAcks('The signaling connection closed during file transfer.');
@@ -2231,6 +2253,7 @@ export function usePaksapEngine() {
     const call=activeCallRef.current;
     if(call&&wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)
       wsRef.current.send(JSON.stringify({type:'call:hangup',targetUid:call.peerUid,callId:call.callId}));
+    if(call)void logCallRecord({peerUid:call.peerUid,peerName:call.peerName,mediaType:call.mediaType,direction:call.direction,outcome:'missed',durationSeconds:0,sasCode:call.sasCode});
     setAuthError(hasTurnRelay(pc.getConfiguration().iceServers||[])?
       'Could not establish the media connection, even with a relay. Please try again on a different network.':
       'Direct media connection failed. This network needs a TURN relay, which is not configured on Paksap yet. Text and voice notes can still use encrypted live delivery.');
@@ -2246,16 +2269,18 @@ export function usePaksapEngine() {
   },[activeCall?.callId,activeCall?.status]);
 
   // Start Real WebRTC Encrypted Voice or Video Call
-  const startCall = async (mediaType: 'audio' | 'video') => {
-    if (!activeUid || !activeIdentity || !selectedContact) return;
-    if (blockedUidSet.has(selectedContact.contactUid)) return;
-    if(selectedContact.contactUid!==ECHO_BOT_UID&&registeredWsRef.current!==wsRef.current){setAuthError('Connecting to PAKSAP. Please try again shortly.');return;}
+  const startCall = async (mediaType: 'audio' | 'video',peerUid?:string) => {
+    const target=peerUid?mergedContacts.find(c=>c.contactUid===peerUid):selectedContact;
+    if(peerUid&&!target){setAuthError('Reconnect this contact before calling again.');return;}
+    if (!activeUid || !activeIdentity || !target) return;
+    if (blockedUidSet.has(target.contactUid)) return;
+    if(target.contactUid!==ECHO_BOT_UID&&registeredWsRef.current!==wsRef.current){setAuthError('Connecting to PAKSAP. Please try again shortly.');return;}
 
     cleanupCallMedia();
 
     const callId = `call_${Date.now()}`;
     pendingIceCallIdRef.current = callId;
-    pendingIcePeerRef.current=selectedContact.contactUid;
+    pendingIcePeerRef.current=target.contactUid;
     pendingIceCandidatesRef.current = [];
     let stream: MediaStream;
     try {
@@ -2279,7 +2304,7 @@ export function usePaksapEngine() {
     callEphPrivRef.current = ephCall.privateKey;
 
     // Loopback real dual-RTCPeerConnection call for Echo Vault
-    if (selectedContact.contactUid === ECHO_BOT_UID) {
+    if (target.contactUid === ECHO_BOT_UID) {
       const remoteEph = await generateEphemeralCallKey();
       const { frameKeyBytes, sasCode } = await deriveCallSessionSecrets(
         ephCall.privateKey,
@@ -2310,7 +2335,7 @@ export function usePaksapEngine() {
       setActiveCall({
         callId,
         peerUid: ECHO_BOT_UID,
-        peerName: selectedContact.alias,
+        peerName: target.alias,
         peerPhoto: ECHO_BOT_PHOTO,
         mediaType,
         direction: 'outgoing',
@@ -2351,7 +2376,7 @@ export function usePaksapEngine() {
     };
     let offerSent=false;
     const localCandidates:RTCIceCandidateInit[]=[];
-    const sendCallIce=(candidate:RTCIceCandidateInit)=>{if(wsRef.current?.readyState===WebSocket.OPEN)wsRef.current.send(JSON.stringify({type:'call:ice',targetUid:selectedContact.contactUid,callId,candidate}));};
+    const sendCallIce=(candidate:RTCIceCandidateInit)=>{if(wsRef.current?.readyState===WebSocket.OPEN)wsRef.current.send(JSON.stringify({type:'call:ice',targetUid:target.contactUid,callId,candidate}));};
     pc.onicecandidate=ev=>{if(ev.candidate){const candidate=ev.candidate.toJSON();if(offerSent)sendCallIce(candidate);else localCandidates.push(candidate);}};
 
     const signature = await signCallPayload(`${callId}:${ephCall.publicKeyB64}`, activeIdentity);
@@ -2360,9 +2385,9 @@ export function usePaksapEngine() {
 
     setActiveCall({
       callId,
-      peerUid: selectedContact.contactUid,
-      peerName: selectedContact.alias,
-      peerPhoto: selectedContact.photoUrl || '',
+      peerUid: target.contactUid,
+      peerName: target.alias,
+      peerPhoto: target.photoUrl || '',
       mediaType,
       direction: 'outgoing',
       status: 'calling',
@@ -2379,7 +2404,7 @@ export function usePaksapEngine() {
     wsRef.current?.send(
       JSON.stringify({
         type: 'call:offer',
-        targetUid: selectedContact.contactUid,
+        targetUid: target.contactUid,
         callId,
         mediaType,
         sdp: pc.localDescription,
@@ -2774,6 +2799,11 @@ export function usePaksapEngine() {
   const toggleContactMuted = async (contact:ContactEntry) => {
     if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isMuted:!c.isMuted}:c)}));
   };
+  const updateChatOrganization=async(contact:ContactEntry,patch:Pick<Partial<ContactEntry>,'isPinned'|'isArchived'|'manuallyUnread'>):Promise<{ok:boolean;error?:string}>=>{
+    if(!firebaseUser||contact.ownerId!==firebaseUser.uid||contact.isEchoBot)return {ok:false,error:'Update chat organization on your primary device.'};
+    try{await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,...patch}:c)}));return {ok:true};}
+    catch{return {ok:false,error:'Could not update the chat on this device.'};}
+  };
   const updateConversationDisappearing = async (seconds:number) => {
     setDisappearingSeconds(seconds);
     if(!firebaseUser||!selectedContact||selectedContact.contactUid===ECHO_BOT_UID)return;
@@ -3105,7 +3135,7 @@ export function usePaksapEngine() {
     contacts: mergedContacts,
     blockedList,
     blockedUidSet,
-    callHistory,
+    callHistory,removeCallHistory,
     presenceMap,
     p2pConnectionMap,
     activePeerUid,
@@ -3131,7 +3161,7 @@ export function usePaksapEngine() {
     acceptIncomingCall,
     declineIncomingCall,
     hangupCall,
-    startDirectRoom,
+    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,
     toggleMic,
     toggleCamera,
     toggleSpeaker,
@@ -3145,7 +3175,7 @@ export function usePaksapEngine() {
     rotateMyIdentityKeys,
     deleteContact,
     toggleContactVerified,
-    toggleContactMuted,
+    toggleContactMuted,updateChatOrganization,
     updateConversationDisappearing,
     clearCurrentChat,
     inspectQrPairing,

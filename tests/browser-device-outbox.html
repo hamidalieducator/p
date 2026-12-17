@@ -4,6 +4,8 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {CallOverlay} from '../src/components/CallOverlay.tsx';
+import {GroupCallsPanel} from '../src/components/GroupCallsPanel.tsx';
+import {GroupCallRooms} from '../src/server/groupCallRooms.ts';
 import { saveLocalMessage, readLocalMessages, clearLocalHistory, mutateLocalMessage } from '../src/services/localEncryptedHistory.ts';
 import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
 import { P2PDataChannelTransport } from '../src/services/p2pDataChannel.ts';
@@ -125,7 +127,11 @@ window.ownedCreateTest = async () => {
   check(!document.cookie.includes('paksap_account'),'Session cookie exposed to JavaScript');
   return 'First-party registration, signed public-key directory, device-authenticated WebSocket and encrypted workspace: PASS';
 };
-window.ownedLoginForLayout=()=>authenticateOwned({username:'browser_fixture',displayName:'Browser Fixture',password:'Fixture-only passphrase 2026'},false);
+window.ownedLoginForLayout=async()=>{
+  const user=await authenticateOwned({username:'browser_fixture',displayName:'Browser Fixture',password:'Fixture-only passphrase 2026'},false);
+  await mutateOwnedWorkspace(user,w=>({...w,calls:[{id:'fixture-log-one',ownerId:user.uid,peerUid:'echo_vault_bot',peerName:'Echo fixture',mediaType:'audio',direction:'incoming',outcome:'missed',durationSeconds:0,sasCode:'',createdAtMs:Date.now()},{id:'fixture-log-two',ownerId:user.uid,peerUid:'echo_vault_bot',peerName:'Second fixture',mediaType:'video',direction:'outgoing',outcome:'connected',durationSeconds:15,sasCode:'',createdAtMs:Date.now()-1000}]}));
+  return user;
+};
 window.ownedRestoreTest = async () => {
   const user=await restoreOwnedUser();
   check(user && user.username==='browser_fixture','Owned session lost on reload');
@@ -141,6 +147,38 @@ window.ownedRestoreTest = async () => {
 // Verify the actual video rendering component with a streamless incoming
 // WebRTC track and decoded frames. This fails if frames are garbled or
 // the overlay does not attach/play the received video.
+// Three independent group-call components with real WebRTC peers, using the
+// actual room registry for membership and signalling on this isolated page.
+window.groupCallTest=async()=>{
+  const id='grp_'+'e'.repeat(32);
+  const registry=new GroupCallRooms((client,message)=>queueMicrotask(()=>client.listener?.(message)),()=>false);
+  const clients=[];
+  const wait=async(fn,label,limit=20000)=>{
+    const end=Date.now()+limit;while(Date.now()<end){if(fn())return;await new Promise(r=>setTimeout(r,100));}throw new Error(label);
+  };
+  const create=(uid,name)=>{
+    const host=document.createElement('div');document.body.append(host);
+    const root=createRoot(host),client={uid,name,host,root,listener:null};
+    clients.push(client);
+    const send=message=>{if(message.type==='group:join')registry.join(client,uid,name,message.roomId);else if(message.type==='group:leave')registry.leave(client);else if(message.type==='group:signal')registry.signal(client,uid,message.roomId,message.targetUid,message.signal);return true;};
+    root.render(React.createElement(GroupCallsPanel,{owner:uid,initialInvite:id,onClose:()=>{},send,subscribe:listener=>{client.listener=listener;return()=>{client.listener=null}},iceServers:()=>[]}));
+    return client;
+  };
+  try{
+    for(const [uid,label] of [['group_test_alice','Alice'],['group_test_bob','Bob'],['group_test_charlie','Charlie']]){
+      const client=create(uid,label);
+      await wait(()=>[...client.host.querySelectorAll('button')].some(b=>b.textContent==='Join call'&&!b.disabled),'Group join UI unavailable');
+      [...client.host.querySelectorAll('button')].find(b=>b.textContent==='Join call').click();
+      await wait(()=>client.host.textContent.includes('participants'),'Group join failed');
+    }
+    await wait(()=>clients.every(c=>c.host.textContent.includes('3 / 6 participants')&&[...c.host.querySelectorAll('video')].length===3&&c.host.textContent.split('Connected').length===3),'Three-member WebRTC connections did not establish');
+    clients[0].host.querySelector('[aria-label="Turn camera on"]').click();
+    await wait(()=>clients.slice(1).every(c=>[...c.host.querySelectorAll('video')].some(v=>!v.muted&&v.videoWidth>0&&v.readyState>=2)),'Group remote video did not render');
+    [...clients[2].host.querySelectorAll('button')].find(b=>b.textContent.includes('Leave')).click();
+    await wait(()=>clients.slice(0,2).every(c=>c.host.textContent.includes('2 / 6 participants')),'Group leave did not update member count');
+    return 'Three real WebRTC group participants, remote video, leave and membership updates: PASS';
+  }finally{for(const c of clients){c.root.unmount();registry.leave(c);c.host.remove();await clearLocalHistory('local-groups:'+c.uid,c.uid);}}
+};
 window.videoCallTest=async()=>{
   const left=new RTCPeerConnection({iceServers:[]}),right=new RTCPeerConnection({iceServers:[]});
   const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
@@ -187,6 +225,8 @@ window.backupTest=async()=>{
   const plaintext='PAKSAP_FILE_V1:'+JSON.stringify(manifest),env=await encryptMessageForPeer({senderUid:owner,recipientUid:peer,plaintext,ratchetCounter:1,senderIdentity:bundle,recipientEcdhPub:bob.ecdhPub});
   const envelope={...env,id:'backup-fixture-file',senderUid:owner,recipientUid:peer,msgType:'file',status:'sent',createdAtMs:Date.now(),expiresAtMs:0};
   await saveLocalMessage({id:owner+':'+envelope.id,conversationId,ownerId:owner,createdAt:envelope.createdAtMs,payload:{envelope,plaintext,pendingDelivery:true,verifiedSignature:true}});
+  const group={id:'grp_'+'a'.repeat(32),name:'Private backup group'};
+  await saveLocalMessage({id:'local-groups:'+owner+':'+group.id,conversationId:'local-groups:'+owner,ownerId:owner,createdAt:Date.now(),payload:group});
   const blob=await createDeviceBackup(owner,passphrase);
   check(!(await blob.text()).includes('exact attachment bytes')&&!(await blob.text()).includes(owner),'Backup includes unencrypted data');
   await clearLocalHistory(undefined,owner);await clearLocalFiles(conversationId);
@@ -194,6 +234,7 @@ window.backupTest=async()=>{
   await restoreDeviceBackup(blob,passphrase,owner);
   check((await loadOwnedIdentity(owner)).keyFingerprint===bundle.keyFingerprint,'Identity did not restore');
   check((await loadOwnedWorkspace(user)).removedContacts.includes(peer),'Removed contact not restored');
+  check((await readLocalMessages('local-groups:'+owner,owner))[0].payload.name===group.name,'Saved group not restored');
   check((await readLocalMessages(conversationId,owner))[0].payload.pendingDelivery===true,'Queued file did not restore');
   check(await (await downloadEncryptedFile(manifest)).text()==='exact attachment bytes','Attachment bytes did not restore');
   await mutateOwnedWorkspace(user,w=>({...w,settings:{...w.settings,defaultDisappearingSeconds:120}}));await restoreDeviceBackup(blob,passphrase,owner);
