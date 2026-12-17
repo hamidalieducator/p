@@ -69,22 +69,19 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     return () => window.clearInterval(timer);
   }, [call?.status, call?.startedAtMs]);
 
-  // Attach media streams cleanly
-  useEffect(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localStream;
-    }
-  }, [localStream, call?.mediaType, call?.isCameraOff, minimized]);
-
-  useEffect(() => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStream;
-    }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = remoteStream;
-      remoteAudioRef.current.muted = Boolean(call?.isSpeakerMuted);
-    }
-  }, [remoteStream, call?.mediaType, call?.isSpeakerMuted, minimized]);
+  // Video is always muted; the separate audio element owns speaker output.
+  // Explicit play on mount / track arrival handles WebView autoplay policies.
+  const attachMedia=(element:HTMLMediaElement|null,stream:MediaStream|null,muted:boolean)=>{
+    if(!element)return;
+    element.muted=muted;
+    if(element.srcObject!==stream)element.srcObject=stream;
+    if(stream)void element.play().catch(()=>{});
+  };
+  useEffect(()=>{
+    attachMedia(localVideoRef.current,localStream,true);
+    attachMedia(remoteVideoRef.current,remoteStream,true);
+    attachMedia(remoteAudioRef.current,remoteStream,Boolean(call?.isSpeakerMuted||call?.isLoopbackEcho));
+  },[localStream,remoteStream,call?.mediaType,call?.isCameraOff,call?.isSpeakerMuted,call?.isLoopbackEcho,call?.status,minimized]);
 
   // Real WebAudio AnalyserNode for live microphone waveform visualization
   useEffect(() => {
@@ -366,12 +363,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
       {/* Main Stage: Video Stream or Acoustic Voice Stage */}
       <div className="relative flex-1 flex items-center justify-center overflow-hidden">
-        {isVideo && hasRemoteVideoTrack ? (
+        {hasRemoteVideoTrack ? (
           <video
             ref={remoteVideoRef}
             autoPlay
             playsInline
-            muted={Boolean(call.isLoopbackEcho)}
+            muted
             className="w-full h-full object-cover bg-[#0B141A]"
           />
         ) : (

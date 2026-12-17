@@ -225,7 +225,7 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            Android: signed direct-install preview using the default browser for Google authentication.
+            Android: standalone signed direct-install preview with in-app messaging and camera/microphone permission handling.
             Windows: unsigned self-contained WebView2 desktop preview; extract the ZIP and run Paksap.Desktop.exe.
             iPhone/iPad: install the live web app with Safari Add to Home Screen (no signed native IPA).
             The Android preview signer may change on subsequent builds unless a persistent signing secret is configured.

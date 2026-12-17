@@ -100,21 +100,19 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     return true;
   }
 
-  function broadcastPresenceToContacts(targetUid: string) {
+  function sendPresence(ws: WebSocket, viewerUid: string, targetUid: string) {
     const target = users.get(targetUid);
-    if (!target) return;
-    const isOnline = target.sockets.size > 0;
-
-    for (const [viewerUid] of users.entries()) {
-      if (viewerUid === targetUid) continue;
-      const allowed = canViewPresence(viewerUid, target);
-      sendToUser(viewerUid, {
-        type: 'presence:update',
-        uid: targetUid,
-        online: allowed ? isOnline : false,
-        lastSeenAt: allowed ? target.lastSeenAt : null,
-        hidden: !allowed,
-      });
+    const allowed = Boolean(target && canViewPresence(viewerUid,target));
+    safeSend(ws,{type:'presence:update',uid:targetUid,online: allowed && [...target!.sockets].some(sock=>sock.readyState===WebSocket.OPEN),
+      lastSeenAt:allowed?target!.lastSeenAt:null,hidden:!allowed});
+  }
+  function syncContactPresence(ws: WebSocket, viewer: UserSessionRecord) {
+    for (const uid of viewer.contacts) sendPresence(ws,viewer.uid,uid);
+  }
+  function broadcastPresenceToContacts(targetUid: string) {
+    for (const [viewerUid, viewer] of users) {
+      if (viewerUid === targetUid || !viewer.contacts.has(targetUid)) continue;
+      for (const ws of viewer.sockets) sendPresence(ws,viewerUid,targetUid);
     }
   }
 
@@ -137,7 +135,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
   const ownOnly = process.env.PAKSAP_OWNED_ONLY === '1';
   if (ownOnly && !accountStore) throw new Error('PAKSAP_OWNED_ONLY requires PAKSAP_ACCOUNT_DB.');
-  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly));
+  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token)));
   else app.get('/api/account/capability', (_req,res) => res.json({enabled:false,version:1,legacyGoogle:true}));
 
   const pairingEngine = new PairingEngine({
@@ -423,6 +421,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         else socketToDeviceId.delete(ws);
 
         safeSend(ws, { type: 'auth:ready', uid, deviceId });
+        syncContactPresence(ws,record);
         broadcastPresenceToContacts(uid);
         return;
       }
@@ -563,6 +562,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           ? msg.contacts.filter((c): c is string => typeof c === 'string' && ID_REGEX.test(c))
           : [];
         sender.contacts = new Set(contactsArr);
+        syncContactPresence(ws,sender);
         broadcastPresenceToContacts(senderUid);
         return;
       }
@@ -582,22 +582,11 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         return;
       }
 
+      if(type==='presence:ping'){safeSend(ws,{type:'presence:pong'});return;}
       if (type === 'presence:query') {
         const targetUid = typeof msg.targetUid === 'string' && ID_REGEX.test(msg.targetUid) ? msg.targetUid : '';
         if (!targetUid) return;
-        const target = users.get(targetUid);
-        if (!target) {
-          safeSend(ws, { type: 'presence:update', uid: targetUid, online: false, lastSeenAt: null, hidden: true });
-          return;
-        }
-        const allowed = canViewPresence(senderUid, target);
-        safeSend(ws, {
-          type: 'presence:update',
-          uid: targetUid,
-          online: allowed ? target.sockets.size > 0 : false,
-          lastSeenAt: allowed ? target.lastSeenAt : null,
-          hidden: !allowed,
-        });
+        sendPresence(ws,senderUid,targetUid);
         return;
       }
 
@@ -615,6 +604,28 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           fromUid: senderUid,
           isTyping: Boolean(msg.isTyping),
         });
+        return;
+      }
+
+      // Online-only encrypted text relay. No mailbox, database writes or
+      // plaintext accepted. Sender keeps its local outbox until a peer receipt.
+      if(type==='chat:live-envelope'){
+        const e=msg.envelope as Record<string,unknown>|undefined;
+        if(!e||typeof e!=='object'||e.senderUid!==senderUid||e.recipientUid!==targetUid||
+            e.msgType!=='text'||e.status!=='sent'||typeof e.id!=='string'||!ID_REGEX.test(e.id)||
+            typeof e.ciphertext!=='string'||e.ciphertext.length<1||e.ciphertext.length>85000||
+            !['iv','ephemeralPub','signature'].every(k=>typeof e[k]==='string'&&(e[k] as string).length>0&&(e[k] as string).length<=512)||
+            !Number.isSafeInteger(e.ratchetCounter)||!Number.isFinite(e.createdAtMs)||!Number.isFinite(e.expiresAtMs)||
+            (Number(e.expiresAtMs)>0&&Number(e.expiresAtMs)<=Date.now())) return;
+        const envelope=Object.fromEntries(['id','senderUid','recipientUid','msgType','status','ciphertext','iv','ephemeralPub','signature','ratchetCounter','createdAtMs','expiresAtMs'].map(k=>[k,e[k]]));
+        if(sendToUser(targetUid,{type:'chat:live-envelope',fromUid:senderUid,envelope})){
+          safeSend(ws,{type:'chat:live-forwarded',targetUid,messageId:e.id});
+        }
+        return;
+      }
+      if(type==='chat:live-receipt'){
+        if(typeof msg.messageId!=='string'||!ID_REGEX.test(msg.messageId)||!['delivered','read'].includes(String(msg.status)))return;
+        sendToUser(targetUid,{type:'chat:live-receipt',fromUid:senderUid,messageId:msg.messageId,status:msg.status});
         return;
       }
 
@@ -675,6 +686,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
       if (type === 'call:offer') {
         const target = users.get(targetUid);
+        if(!target||![...target.sockets].some(sock=>sock.readyState===WebSocket.OPEN)){safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});return;}
         if (target && target.privacy.privacyCalls === 'silence_unknown' && !target.contacts.has(senderUid)) {
           sendToUser(targetUid, {
             type: 'call:silenced_unknown',
@@ -685,7 +697,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           return;
         }
         if (target && target.privacy.privacyCalls === 'contacts' && !target.contacts.has(senderUid)) {
-          return;
+          safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});return;
         }
         sendToUser(targetUid, {
           type: 'call:incoming',
@@ -727,6 +739,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
     // Revalidate idle sockets as well as active ones. An expired linked session
     // must not continue to receive signalling indefinitely.
+    let alive=true;
+    ws.on('pong',()=>{alive=true;});
+    const pingTimer=setInterval(()=>{if(ws.readyState!==WebSocket.OPEN)return;if(!alive){ws.terminate();return;}alive=false;ws.ping();},20000);
+    pingTimer.unref();
     let checking = false;
     const revalidate = setInterval(async () => {
       if (checking || ws.readyState !== WebSocket.OPEN) return;
@@ -752,7 +768,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     revalidate.unref();
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
-      clearInterval(revalidate);
+      clearInterval(revalidate);clearInterval(pingTimer);
       socketToPcToken.delete(ws);
       socketToPcValidatedAt.delete(ws);
       const uid = socketToUid.get(ws);

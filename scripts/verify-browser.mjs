@@ -87,6 +87,7 @@ try {
   await ready(bootId);
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
+  console.log(await evaluate('videoCallTest()'));
   console.log('PAKSAP real-browser fixture: PASS');
 } finally {
   if(socket) socket.close();

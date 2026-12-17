@@ -46,6 +46,9 @@ export async function restoreOwnedUser():Promise<OwnedUser|null>{
 export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
   return new OwnedUser(await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)}));
 }
+export async function authenticateGoogleOwned(idToken:string):Promise<OwnedUser>{
+  return new OwnedUser(await request<Session>('/google',{method:'POST',body:JSON.stringify({idToken})}));
+}
 export async function logoutOwned(user:OwnedUser):Promise<void>{
   // An expired token must not prevent the server from clearing the session cookie.
   const token=await user.getIdToken().catch(()=>null);

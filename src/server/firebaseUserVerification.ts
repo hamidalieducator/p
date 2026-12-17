@@ -6,6 +6,8 @@ interface VerifiedToken {
   auth_time: number;
   email?: string;
   email_verified?: boolean;
+  name?: string;
+  firebase?: {sign_in_provider?: string};
 }
 interface AccountInfo { localId?: string; email?: string; emailVerified?: boolean; disabled?: boolean; validSince?: string; }
 
@@ -35,6 +37,6 @@ export function createFirebaseUserVerifier(projectId: string, apiKey: string, re
     // revocation timestamp when included by Identity Platform.
     if (user.validSince !== undefined && (!/^\d+$/.test(user.validSince) || decoded.auth_time < Number(user.validSince)))
       throw new Error('Firebase session has been revoked.');
-    return {uid:decoded.uid,email:typeof user.email==='string'?user.email:decoded.email,emailVerified:true};
+    return {uid:decoded.uid,email:typeof user.email==='string'?user.email:decoded.email,emailVerified:true,provider:decoded.firebase?.sign_in_provider,displayName:decoded.name};
   };
 }

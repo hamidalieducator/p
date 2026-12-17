@@ -37,6 +37,8 @@ interface PeerSession {
   pc: RTCPeerConnection;
   channel: RTCDataChannel | null;
   pendingCandidates: RTCIceCandidateInit[];
+  pendingLocalCandidates: RTCIceCandidateInit[];
+  descriptionSent: boolean;
   fragments: Map<string, PendingFragments>;
 }
 
@@ -97,6 +99,7 @@ export class P2PDataChannelTransport {
     const sdp = session.pc.localDescription?.sdp;
     if (!sdp) throw new Error('WebRTC did not produce an offer.');
     this.options.sendSignal({ type: 'rtc:offer', targetUid: peerUid, sessionId, sdp });
+    this.flushLocalCandidates(peerUid,session);
   }
 
   async handleSignal(signal: P2PIncomingSignal): Promise<void> {
@@ -116,6 +119,7 @@ export class P2PDataChannelTransport {
         if (!polite) return;
         await session.pc.setLocalDescription({ type: 'rollback' });
         session.sessionId = signal.sessionId;
+        session.descriptionSent=false;session.pendingLocalCandidates=[];
       } else if (session && session.sessionId !== signal.sessionId) {
         this.closePeer(signal.fromUid, false);
         session = undefined;
@@ -130,6 +134,7 @@ export class P2PDataChannelTransport {
       const sdp = session.pc.localDescription?.sdp;
       if (!sdp) throw new Error('WebRTC did not produce an answer.');
       this.options.sendSignal({ type: 'rtc:answer', targetUid: signal.fromUid, sessionId: session.sessionId, sdp });
+      this.flushLocalCandidates(signal.fromUid,session);
       return;
     }
 
@@ -230,16 +235,20 @@ export class P2PDataChannelTransport {
     for (const peerUid of [...this.peers.keys()]) this.closePeer(peerUid);
   }
 
+  private flushLocalCandidates(peerUid:string,session:PeerSession){
+    session.descriptionSent=true;
+    for(const candidate of session.pendingLocalCandidates.splice(0))this.options.sendSignal({type:'rtc:ice',targetUid:peerUid,sessionId:session.sessionId,candidate});
+  }
+
   private createSession(peerUid: string, sessionId: string): PeerSession {
     const pc = new RTCPeerConnection({ iceServers: this.options.iceServers });
-    const session: PeerSession = { sessionId, startedAt: Date.now(), pc, channel: null, pendingCandidates: [], fragments: new Map() };
+    const session: PeerSession = { sessionId, startedAt: Date.now(), pc, channel: null, pendingCandidates: [], pendingLocalCandidates: [], descriptionSent:false, fragments: new Map() };
     this.peers.set(peerUid, session);
     pc.onicecandidate = event => {
       if (event.candidate) {
-        this.options.sendSignal({
-          type: 'rtc:ice', targetUid: peerUid, sessionId: session.sessionId,
-          candidate: event.candidate.toJSON(),
-        });
+        const candidate=event.candidate.toJSON();
+        if(session.descriptionSent)this.options.sendSignal({type:'rtc:ice',targetUid:peerUid,sessionId:session.sessionId,candidate});
+        else session.pendingLocalCandidates.push(candidate);
       }
     };
     pc.onconnectionstatechange = () => {
@@ -254,7 +263,7 @@ export class P2PDataChannelTransport {
 
   private attachChannel(peerUid: string, session: PeerSession, channel: RTCDataChannel): void {
     session.channel = channel;
-    channel.onopen = () => this.options.onState?.(peerUid, session.pc.connectionState);
+    channel.onopen = () => this.options.onState?.(peerUid, 'connected');
     channel.onclose = () => { if (this.peers.get(peerUid) === session && session.channel === channel) this.closePeer(peerUid, false); };
     channel.onmessage = event => {
       if (typeof event.data !== 'string' || byteLength(event.data) > this.maxMessageBytes) return;
