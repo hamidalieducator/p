@@ -206,6 +206,10 @@ jobs:
         run: |
           npx cap add ios
           npx cap sync ios
+          # iOS requires a user-facing purpose description before media permission requests.
+          plist=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription PAKSAP uses your camera for video calls and QR device linking." "$plist" || /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string PAKSAP uses your camera for video calls and QR device linking." "$plist"
+          /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription PAKSAP uses your microphone for encrypted calls and voice notes." "$plist" || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string PAKSAP uses your microphone for encrypted calls and voice notes." "$plist"
           # Keep the owner's PAKSAP logo in the simulator app icon as well.
           find ios/App/App/Assets.xcassets/AppIcon.appiconset -name '*.png' -print0 | while IFS= read -r -d '' icon; do
             width=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/{print $2}')

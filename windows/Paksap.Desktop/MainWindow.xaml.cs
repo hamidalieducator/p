@@ -39,7 +39,7 @@ public partial class MainWindow : Window
                     NavigateToServer(settings.ServerUrl);
                 }
             }
-            StatusText.Text = "Secure WebView2 client ready. Camera and microphone permissions are requested when needed.";
+            StatusText.Text = "Secure WebView2 client ready. Camera, microphone, notifications and local storage permissions are requested when needed.";
         }
         catch (Exception ex)
         {
@@ -75,20 +75,29 @@ public partial class MainWindow : Window
 
     private void CoreWebView2_PermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
     {
-        // Only grant microphone/camera to the explicitly connected origin.
+        // Grant only supported requested permissions to the explicitly connected origin.
         if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var origin) ||
             !Uri.TryCreate(Browser.CoreWebView2.Source, UriKind.Absolute, out var current) ||
             !Uri.TryCreate(ServerAddress.Text.Trim(), UriKind.Absolute, out var configured) ||
             origin.GetLeftPart(UriPartial.Authority) != current.GetLeftPart(UriPartial.Authority) ||
             origin.GetLeftPart(UriPartial.Authority) != configured.GetLeftPart(UriPartial.Authority))
         { e.State = CoreWebView2PermissionState.Deny; return; }
-        if (e.PermissionKind is not (CoreWebView2PermissionKind.Camera or CoreWebView2PermissionKind.Microphone))
+        var purpose = e.PermissionKind switch
+        {
+            CoreWebView2PermissionKind.Camera => "use your camera for video calls or QR scans",
+            CoreWebView2PermissionKind.Microphone => "use your microphone for calls and voice notes",
+            CoreWebView2PermissionKind.Notifications => "show incoming message and call notifications",
+            // PersistentStorage (13) was introduced in WebView2 after some SDK releases.
+            // The explicit numeric value is stable; old runtimes never emit it.
+            (CoreWebView2PermissionKind)13 => "retain PAKSAP's encrypted local storage",
+            _ => null
+        };
+        if (purpose is null)
         {
             e.State = CoreWebView2PermissionState.Deny;
             return;
         }
-        var label = e.PermissionKind == CoreWebView2PermissionKind.Camera ? "camera" : "microphone";
-        var choice = MessageBox.Show(this, $"Allow PAKSAP to use this device's {label}?",
+        var choice = MessageBox.Show(this, $"Allow PAKSAP to {purpose}?",
             "PAKSAP permission", MessageBoxButton.YesNo, MessageBoxImage.Question);
         e.State = choice == MessageBoxResult.Yes ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
     }

@@ -29,7 +29,7 @@ import { LinkedDevicesSection } from './LinkedDevicesSection';
 import {BackupPanel} from './BackupPanel';
 import {AccountSessions} from './AccountSessions';
 import type {OwnedUser} from '../services/ownedAccountClient';
-import {requestDeviceNotifications,notificationPermission} from '../services/deviceNotifications';
+import {DevicePermissionsPanel} from './DevicePermissionsPanel';
 
 interface SettingsViewProps {
   appearance:ThemePreference;
@@ -186,11 +186,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3"><h2 className="text-base font-semibold">Your device, your data</h2><p className="text-sm text-[#AEBAC1]">Chats, attachments, local contacts, block lists and private settings stay encrypted on your device. Backups are optional and encrypted before going to your own Drive.</p><div className="flex flex-wrap gap-2">{!isLinkedPcSession&&<><button onClick={()=>setBackupMode('backup')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#00A884] text-[#0B141A] font-semibold rounded-lg text-sm"><CloudUpload size={16}/> Back up to Drive</button><button onClick={()=>setBackupMode('restore')} className="px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold">Restore from Drive</button></>}<a href="/downloads.html" className="inline-flex gap-2 items-center px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold text-[#42dbc0]"><Download size={16}/> All apps & downloads</a></div></section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">
-          <h2 className="text-base font-semibold">Messages & notifications</h2>
+          <h2 className="text-base font-semibold">Message privacy</h2>
           <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">Block messages from unknown contacts</p><p className="text-xs text-[#AEBAC1]">When enabled, only people already in your contacts can send you new messages.</p></div><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.blockUnknownMessages??false} onChange={e=>void onUpdatePrivateSettings({blockUnknownMessages:e.target.checked}).catch(()=>setStatusMessage('Could not save the message privacy preference.'))}/></div>
-          <button className="px-4 py-2 border border-[#34505b] rounded-lg text-sm" onClick={()=>void requestDeviceNotifications().then(s=>setStatusMessage('Notifications: '+s))}>Enable device notifications</button>
-          <p className="text-xs text-[#AEBAC1]">Current permission: {notificationPermission()}. Alerts have no message preview. Keep PAKSAP connected to receive them; a suspended or closed app cannot receive peer-to-peer messages.</p>
         </section>
+        <DevicePermissionsPanel/>
         {backupMode&&<BackupPanel ownerId={profile.uid} initialMode={backupMode} onClose={()=>setBackupMode(null)}/>}
         {statusMessage && (
           <div className="px-4 py-2.5 bg-[#00A884]/15 border border-[#00A884]/40 rounded-lg text-xs text-[#00A884] font-medium">
