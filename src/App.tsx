@@ -1454,7 +1454,7 @@ function PaksapWorkspace() {
         )}
       </Suspense>
 
-      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel key={engine.activeUid} owner={engine.activeUid} ownerName={engine.profile.displayName} contacts={engine.contacts.filter(c=>!c.isEchoBot&&!engine.blockedUidSet.has(c.contactUid)).map(c=>({uid:c.contactUid,name:c.alias}))} signTicket={engine.signGroupTicket} queueUpdate={engine.sendManagedGroupUpdate} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers}/></Suspense>}
+      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel key={engine.activeUid} owner={engine.activeUid} ownerName={engine.profile.displayName} contacts={engine.contacts.filter(c=>!c.isEchoBot&&!engine.blockedUidSet.has(c.contactUid)).map(c=>({uid:c.contactUid,name:c.alias}))} signTicket={engine.signGroupTicket} queueUpdate={engine.sendManagedGroupUpdate} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers} refreshIceServers={engine.refreshCallIce}/></Suspense>}
 
       {engine.activeCall && (
           <Suspense fallback={null}>

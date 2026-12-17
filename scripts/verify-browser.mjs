@@ -89,6 +89,13 @@ try {
   console.log(await evaluate('deliveryTest()'));
   console.log(await evaluate('voiceCancelTest()'));
   console.log(await evaluate('videoCallTest()'));
+  if(process.env.PAKSAP_TEST_TURN==='1'){
+    console.log(await evaluate('setupRelayFixture()'));
+    try{
+      for(const transport of ['udp','tcp'])for(const media of ['audio','video'])for(const reverse of [false,true])
+        console.log(await evaluate('relayCallTest('+JSON.stringify(transport)+','+JSON.stringify(media)+','+reverse+')'));
+    }finally{await evaluate('closeRelayFixture()');}
+  }
   console.log(await evaluate('groupCallTest()'));
   console.log(await evaluate('backupTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});

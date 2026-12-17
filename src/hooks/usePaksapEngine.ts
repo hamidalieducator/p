@@ -2714,7 +2714,7 @@ export function usePaksapEngine() {
     localStreamRef.current = stream;
     setLocalStream(stream);
 
-    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+    const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
     pcRef.current = pc;
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     const remoteMedia = new MediaStream();
@@ -3295,7 +3295,7 @@ export function usePaksapEngine() {
     acceptIncomingCall,
     declineIncomingCall,
     hangupCall,
-    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,signGroupTicket,sendManagedGroupUpdate,
+    startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,refreshCallIce,signGroupTicket,sendManagedGroupUpdate,
     toggleMic,
     toggleCamera,
     toggleSpeaker,

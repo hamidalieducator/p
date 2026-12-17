@@ -2,6 +2,8 @@
 <pre id="result">Ready</pre>
 <script type="module">
 import React from 'react';
+import {setupRelayFixture,relayCallTest,closeRelayFixture} from './browser-relay-call.mjs';
+Object.assign(window,{setupRelayFixture,relayCallTest,closeRelayFixture});
 import {createRoot} from 'react-dom/client';
 import {CallOverlay} from '../src/components/CallOverlay.tsx';
 import {GroupCallsPanel} from '../src/components/GroupCallsPanel.tsx';
