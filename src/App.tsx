@@ -158,6 +158,7 @@ function PaksapWorkspace() {
   const [mobileShowChat, setMobileShowChat] = useState(false);
 
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
+  useEffect(()=>{setShowInfoDrawer(false);},[engine.activePeerUid,navTab,engine.isAppLocked]);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [groupInvite]=useState(()=>new URLSearchParams(window.location.hash.replace(/^#/, '')).get('group')||'');
@@ -175,6 +176,7 @@ function PaksapWorkspace() {
   const typingTimeoutRef = useRef<number | null>(null);
   const initialRoomCode = useMemo(() => parseRoomFromHash(), []);
   const [wideLayout,setWideLayout]=useState(()=>matchMedia('(min-width: 960px)').matches);
+  useEffect(()=>{if(!mobileShowChat&&!wideLayout)setShowInfoDrawer(false);},[mobileShowChat,wideLayout]);
   useEffect(()=>{const query=matchMedia('(min-width: 960px)');const update=()=>setWideLayout(query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update);},[]);
   useEffect(()=>{
     const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
@@ -204,7 +206,7 @@ function PaksapWorkspace() {
   useEffect(()=>{
     const field=composerInputRef.current;
     if(field){field.style.height='auto';field.style.height=Math.min(field.scrollHeight,112)+'px';}
-  },[composerText,draftKey,mobileShowChat,wideLayout]);
+  },[composerText,draftKey,mobileShowChat,wideLayout,showInfoDrawer]);
 
   useEffect(() => () => {
     if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
@@ -660,7 +662,7 @@ function PaksapWorkspace() {
           />
         </Suspense>
       ) : (
-        <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+        <div className="paksap-chat-workspace flex-1 flex min-w-0 min-h-0 overflow-hidden">
           {/* Middle Sidebar List */}
           <section
             className={`${
@@ -985,7 +987,7 @@ function PaksapWorkspace() {
           <main
             className={`${
               mobileShowChat ? 'flex' : 'hidden min-[960px]:flex'
-            } flex-1 flex-col min-w-0 min-h-0 bg-[#0B141A] relative`}
+            } paksap-main-chat flex-1 flex-col min-w-0 min-h-0 bg-[#0B141A] relative`}
           >
             {activeContact ? (
               <>
@@ -1001,6 +1003,8 @@ function PaksapWorkspace() {
                     </button>
 
                     <button
+                      aria-controls="paksap-contact-info"
+                      aria-expanded={showInfoDrawer}
                       onClick={() => setShowInfoDrawer((prev) => !prev)}
                       className="flex-1 flex items-center gap-1.5 sm:gap-3 min-w-0 overflow-hidden text-left"
                     >
@@ -1078,7 +1082,7 @@ function PaksapWorkspace() {
                   <div className="flex gap-1 flex-wrap items-center">
                     <button type="button" aria-expanded={chatSearchOpen} onClick={()=>{setChatSearchOpen(v=>!v);setChatSearch('');}} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Search size={16} className="text-[#42dbc0]"/> Find</button>
                     <button type="button" onClick={()=>setShowChatExport(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><ImageIcon size={16} className="text-[#42dbc0]"/> Copy & save chat</button>
-                    <button type="button" onClick={()=>setShowInfoDrawer(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Users size={16} className="text-[#42dbc0]"/> Contact</button>
+                    <button type="button" aria-label="Open contact info" aria-controls="paksap-contact-info" aria-expanded={showInfoDrawer} onClick={()=>setShowInfoDrawer(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Users size={16} className="text-[#42dbc0]"/> Contact</button>
                   </div>
                   {chatSearchOpen&&<div className="flex items-center gap-2 p-1"><input ref={chatSearchRef} aria-label="Find messages in this chat" value={chatSearch} onChange={e=>setChatSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setChatSearchOpen(false);setChatSearch('');}}} placeholder="Find messages in this chat" className="min-w-0 flex-1 min-h-10 rounded-lg px-3 bg-[#0B141A] border border-[#34505b] text-base"/><span role="status" className="shrink-0 text-xs">{visibleMessages.length} found</span><button className="p-2" aria-label="Clear chat search" onClick={()=>{setChatSearch('');setChatSearchOpen(false);}}><X size={18}/></button></div>}
                 </div>

@@ -168,6 +168,33 @@ try {
   await waitUntil(()=>evaluate(`document.activeElement===document.querySelector('[aria-label="Type a message"]')&&document.activeElement.value==='😀'`),'Emoji inserts into focused composer');
   await evaluate(`document.querySelector('[aria-label="Close emoji picker"]').click();const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));`);
   console.log('Message send retains input focus; emoji picker inserts into composer: PASS');
+  // Contact details must never squeeze the conversation to zero width on
+  // narrow screens or leave its controls visible through the drawer.
+  for(const theme of ['light','dark']){
+    for(const [width,height] of [[280,620],[320,640],[360,740],[390,844],[768,1024],[960,720],[1280,900],[1440,900]]){
+      await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      await sleep(150);
+      await evaluate(`document.documentElement.dataset.paksapTheme=${JSON.stringify(theme)};document.querySelector('[aria-label="Open contact info"]').click()`);
+      await waitUntil(()=>evaluate("!!document.querySelector('.paksap-contact-drawer')"),'Contact details open');
+      const drawer=await evaluate(`(async()=>{
+        const panel=document.querySelector('.paksap-contact-drawer'), chat=document.querySelector('.paksap-main-chat'), composer=document.querySelector('.paksap-composer');
+        const rect=panel.getBoundingClientRect(), cr=chat.getBoundingClientRect(), header=panel.querySelector('.paksap-contact-header'), close=header.querySelector('button');
+        const menu=panel.querySelector('select'), call=[...panel.querySelectorAll('button')].find(b=>b.textContent.trim()==='Video Call');
+        const bounds=e=>{const b=e.getBoundingClientRect();return b.left>=rect.left-1&&b.right<=rect.right+1&&b.width>0};
+        panel.scrollTop=panel.scrollHeight;
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const buttonRect=close.getBoundingClientRect(), last=[...panel.querySelectorAll('button')].at(-1), lastRect=last.getBoundingClientRect();
+        const hit=document.elementFromPoint(buttonRect.x+buttonRect.width/2,buttonRect.y+buttonRect.height/2);
+        return {fits:rect.left>=0&&rect.right<=innerWidth+1&&rect.bottom<=innerHeight+1&&document.documentElement.scrollWidth<=innerWidth+1,
+          noHorizontalScroll:panel.scrollWidth<=panel.clientWidth+1,controlsFit:bounds(menu)&&bounds(call),sticky:Math.abs(header.getBoundingClientRect().top-rect.top)<=1&&close.contains(hit),bottomReachable:lastRect.bottom<=rect.bottom+1,
+          chatHidden:getComputedStyle(chat).display==='none'&&composer.getBoundingClientRect().width===0,desktopSplit:cr.width>=300&&cr.right<=rect.left+1,chatWidth:cr.width,panelWidth:rect.width};
+      })()`);
+      if(!drawer.fits||!drawer.noHorizontalScroll||!drawer.controlsFit||!drawer.sticky||!drawer.bottomReachable||(width<1280?!drawer.chatHidden:!drawer.desktopSplit))throw new Error('Contact drawer '+theme+' '+width+'px: '+JSON.stringify(drawer));
+      await evaluate(`document.querySelector('[aria-label="Close contact info"]').click()`);
+      await waitUntil(()=>evaluate(`!document.querySelector('.paksap-contact-drawer')&&document.querySelector('.paksap-composer').getBoundingClientRect().width>0`),'Conversation restored after closing contact details');
+    }
+  }
+  console.log('Contact details: isolated narrow-screen layout, scrollable actions, sticky close, safe desktop split in light and dark themes (16 layouts): PASS');
   // Long natural-language and unbroken text stays inside the composer and bubbles.
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:380,deviceScaleFactor:1,mobile:false});
   const longText='Large mobile draft '+('unbroken'.repeat(160))+' end';
