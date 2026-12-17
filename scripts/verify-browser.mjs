@@ -87,6 +87,7 @@ try {
   await ready(bootId);
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
+  console.log(await evaluate('voiceCancelTest()'));
   console.log(await evaluate('videoCallTest()'));
   console.log(await evaluate('backupTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});

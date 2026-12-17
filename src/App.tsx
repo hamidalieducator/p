@@ -122,10 +122,21 @@ function PaksapWorkspace() {
   const [fileProgress, setFileProgress] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceDraft,setVoiceDraft]=useState<{key:string;payload:string}|null>(null);
+  const voiceScopeRef=useRef(draftKey);
+  voiceScopeRef.current=engine.isAppLocked?'':draftKey;
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
+  useEffect(()=>{
+    setVoiceDraft(null);
+    if(voiceTimerRef.current!==null)window.clearTimeout(voiceTimerRef.current);
+    const recorder=mediaRecorderRef.current;
+    if(recorder?.state==='recording'){recorder.onstop=null;recorder.stop();}
+    voiceStreamRef.current?.getTracks().forEach(track=>track.stop());
+    voiceStreamRef.current=null;setIsRecordingVoice(false);
+  },[draftKey,engine.isAppLocked]);
   const [mobileShowChat, setMobileShowChat] = useState(false);
 
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
@@ -360,6 +371,7 @@ function PaksapWorkspace() {
 
   const startVoiceRecording = async () => {
     if (isRecordingVoice || isSending || isBlockedByMe) return;
+    const recordingKey=draftKey;
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         throw new Error('Voice recording is not supported by this browser or device.');
@@ -367,6 +379,8 @@ function PaksapWorkspace() {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      if(voiceScopeRef.current!==recordingKey){stream.getTracks().forEach(track=>track.stop());return;}
+      setVoiceDraft(null);
       voiceStreamRef.current = stream;
       voiceChunksRef.current = [];
       const mimeCandidates = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
@@ -416,14 +430,9 @@ function PaksapWorkspace() {
             mimeType: blob.type || 'audio/webm',
             data: base64,
           })}`;
-          setIsSending(true);
-          setComposerError('');
-          const result = await engine.sendMessage(voicePayload, 'voice_note');
-          if (!result.ok) setComposerError(result.error || 'Voice note could not be sent.');
+          if(voiceScopeRef.current===recordingKey)setVoiceDraft({key:recordingKey,payload:voicePayload});
         } catch (error) {
           setComposerError(error instanceof Error ? error.message : 'Voice note could not be sent.');
-        } finally {
-          setIsSending(false);
         }
       };
       recorder.start(250);
@@ -443,6 +452,23 @@ function PaksapWorkspace() {
   const stopVoiceRecording = () => {
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state === 'recording') recorder.stop();
+  };
+
+  const sendVoiceDraft=async()=>{
+    if(!voiceDraft||voiceDraft.key!==voiceScopeRef.current||isSending||isBlockedByMe)return;
+    setIsSending(true);setComposerError('');
+    try{
+      const result=await engine.sendMessage(voiceDraft.payload,'voice_note');
+      if(result.ok)setVoiceDraft(null);
+      else setComposerError(result.error||'Voice note could not be sent.');
+    }finally{setIsSending(false);}
+  };
+  const cancelRecording=()=>{
+    const recorder=mediaRecorderRef.current;
+    if(recorder?.state==='recording'){recorder.onstop=null;recorder.stop();}
+    if(voiceTimerRef.current!==null)window.clearTimeout(voiceTimerRef.current);
+    voiceStreamRef.current?.getTracks().forEach(track=>track.stop());
+    voiceChunksRef.current=[];setIsRecordingVoice(false);setVoiceDraft(null);
   };
 
   const handleComposerChange = (val: string) => {
@@ -1066,7 +1092,9 @@ function PaksapWorkspace() {
                               ) : <p className="text-sm text-[#8696A0]">Attachment information is invalid.</p>;
                             })()
                           ) : m.msgType === 'voice_note' ? (
-                            voicePayload ? (
+                            m.voiceRecallState==='withdrawn'?(
+                              <p className="text-sm italic text-[#AEBAC1]">{isMine?'Voice withdrawn on responding device':'Voice note withdrawn'}</p>
+                            ):voicePayload ? (
                               <audio
                                 controls
                                 preload="metadata"
@@ -1081,14 +1109,22 @@ function PaksapWorkspace() {
                               {m.plaintext}
                             </p>
                           )}
+                          {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='requested'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal requested · awaiting recipient confirmation</p>}
+                          {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='not-confirmed'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal not confirmed · recording may still be available</p>}
+                          {m.msgType==='voice_note'&&isMine&&m.status!=='read'&&!m.voiceRecallState&&<button type="button" onClick={async()=>{
+                            if(!window.confirm('Cancel delivery or request withdrawal of this voice note? A recipient may already have a copy.'))return;
+                            const result=await engine.withdrawVoiceNote(m.id);
+                            if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
+                          }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
+                          {isMine&&m.status==='queued'&&!m.voiceRecallState&&<button type="button" onClick={()=>engine.retryMessage(m.id)} className="mt-1 ml-2 text-xs underline min-h-9 text-[#E9EDEF]">Retry delivery</button>}
                           <div className="flex items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
                             {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={15}/></button>}
                             {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
                             {isMine && (
                               <span className="inline-flex items-center">
-                                {m.status === 'queued' ? (
-                                  <span title="Saved on this device; waiting for a direct connection" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Queued</span>
+                                {m.voiceRecallState ? null : m.status === 'queued' ? (
+                                  <span title="Saved on this device; waiting for recipient acknowledgement" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Queued</span>
                                 ) : m.status === 'read' && engine.profile?.readReceipts ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
                                 ) : m.status === 'delivered' || m.status === 'read' ? (
@@ -1122,6 +1158,19 @@ function PaksapWorkspace() {
                     onSubmit={handleSend}
                     className="paksap-composer relative w-full min-w-0 shrink-0 px-2 sm:px-4 py-3 bg-[#202C33] border-t border-[#2A3942] flex items-center gap-1.5 sm:gap-3"
                   >
+                    {voiceDraft?.key===draftKey&&(()=>{
+                      const preview=parseVoiceMessagePayload(voiceDraft.payload);
+                      return preview?<div className="absolute bottom-full left-2 right-2 z-20 rounded-t-xl border border-[#38525B] bg-[#182229] p-3">
+                        <p className="text-xs font-medium text-[#E9EDEF] mb-2">Preview recording before sending</p>
+                        <audio controls preload="metadata" className="w-full max-w-full h-10" src={`data:${preview.mimeType};base64,${preview.data}`}/>
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          <button type="button" disabled={isSending} onClick={()=>setVoiceDraft(null)} className="px-3 py-2 rounded-lg text-red-200 bg-[#3A2024] text-xs">Delete</button>
+                          <button type="button" disabled={isSending} onClick={()=>void startVoiceRecording()} className="px-3 py-2 rounded-lg bg-[#2A3942] text-xs">Re-record</button>
+                          <button type="button" disabled={isSending} onClick={()=>void sendVoiceDraft()} className="ml-auto px-3 py-2 rounded-lg bg-[#00A884] text-[#0B141A] text-xs font-semibold">Send voice</button>
+                        </div>
+                      </div>:null;
+                    })()}
+                    {isRecordingVoice&&<button type="button" onClick={cancelRecording} className="absolute bottom-full left-2 z-20 px-3 py-2 rounded-lg bg-[#3A2024] text-red-200 text-xs">Cancel recording</button>}
                     {fileProgress !== null && (
                       <div className="absolute bottom-full left-2 right-2 sm:left-4 sm:right-4 z-10 rounded-lg bg-[#182229] px-3 py-2 text-xs text-[#E9EDEF]">
                         Preparing encrypted local file: {fileProgress}%
@@ -1148,8 +1197,8 @@ function PaksapWorkspace() {
                       type="button"
                       onClick={isRecordingVoice ? stopVoiceRecording : startVoiceRecording}
                       disabled={isSending}
-                      aria-label={isRecordingVoice ? 'Stop and send voice note' : 'Record voice note'}
-                      title={isRecordingVoice ? 'Stop and send voice note' : 'Record voice note (up to 20 seconds)'}
+                      aria-label={isRecordingVoice ? 'Stop and review voice note' : 'Record voice note'}
+                      title={isRecordingVoice ? 'Stop and review voice note' : 'Record voice note (up to 20 seconds)'}
                       className={`w-11 h-11 shrink-0 rounded-lg flex items-center justify-center transition-colors disabled:opacity-40 ${
                         isRecordingVoice ? 'bg-red-600 text-white' : 'bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751]'
                       }`}

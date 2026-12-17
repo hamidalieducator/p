@@ -6,6 +6,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import dotenv from 'dotenv';
+import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
+import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
 import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
 import { createOwnedAccountRouter } from './src/server/ownedAccountRouter.ts';
 import { verifyOwnedSocketProof } from './src/server/ownedProfileStore.ts';
@@ -77,7 +79,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     if (!user) return false;
     let delivered = false;
     for (const sock of user.sockets) {
-      if (sock.readyState === WebSocket.OPEN) {
+      if (sock.readyState === WebSocket.OPEN && sock.bufferedAmount < LIVE_SOCKET_BUFFER_BYTES) {
         sock.send(JSON.stringify(payload));
         delivered = true;
       }
@@ -219,6 +221,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
       { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
     ];
     const turnUrls = (process.env.TURN_URLS || '')
       .split(',')
@@ -242,27 +245,31 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 131072 });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: LIVE_MAX_FRAME_BYTES });
 
   wss.on('connection', (ws: WebSocket) => {
     // Serialize messages so auth:register finishes before following requests.
     // Bound queued work and close malformed/overloaded clients rather than crashing.
     let queue = Promise.resolve();
     let queued = 0;
+    let queuedBytes = 0;
     // Never accept a signed registration captured on a different WebSocket.
     const ownedNonce = accountStore ? crypto.randomBytes(32).toString('base64url') : '';
     if (ownedNonce) safeSend(ws,{type:'auth:challenge',nonce:ownedNonce});
     let firebaseToken = '';
     let lastAuthCheck = Date.now();
     let messageCount = 0;
+    let bytesInWindow = 0;
     let windowStart = Date.now();
     const handleMessage = async (raw: import('ws').RawData) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - windowStart >= 10_000) {
         windowStart = Date.now();
         messageCount = 0;
+        bytesInWindow = 0;
       }
-      if (++messageCount > 240) { ws.close(1008, 'Message rate exceeded'); return; }
+      bytesInWindow += Buffer.byteLength(raw.toString());
+      if (++messageCount > 240 || bytesInWindow > 48 * 1024 * 1024) { ws.close(1008, 'Message rate exceeded'); return; }
 
       let msg: Record<string, unknown>;
       try {
@@ -615,13 +622,12 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         return;
       }
 
-      // Online-only encrypted text relay. No mailbox, database writes or
+      // Online-only encrypted text, voice and attachment relay. No mailbox, database writes or
       // plaintext accepted. Sender keeps its local outbox until a peer receipt.
       if(type==='chat:live-envelope'){
         const e=msg.envelope as Record<string,unknown>|undefined;
         if(!e||typeof e!=='object'||e.senderUid!==senderUid||e.recipientUid!==targetUid||
-            e.msgType!=='text'||e.status!=='sent'||typeof e.id!=='string'||!ID_REGEX.test(e.id)||
-            typeof e.ciphertext!=='string'||e.ciphertext.length<1||e.ciphertext.length>85000||
+            !canRelayEnvelope(e)||e.status!=='sent'||typeof e.id!=='string'||!ID_REGEX.test(e.id)||
             !['iv','ephemeralPub','signature'].every(k=>typeof e[k]==='string'&&(e[k] as string).length>0&&(e[k] as string).length<=512)||
             !Number.isSafeInteger(e.ratchetCounter)||!Number.isFinite(e.createdAtMs)||!Number.isFinite(e.expiresAtMs)||
             (Number(e.expiresAtMs)>0&&Number(e.expiresAtMs)<=Date.now())) return;
@@ -629,6 +635,20 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         if(sendToUser(targetUid,{type:'chat:live-envelope',fromUid:senderUid,envelope})){
           safeSend(ws,{type:'chat:live-forwarded',targetUid,messageId:e.id});
         }
+        return;
+      }
+      if(type==='chat:live-file'){
+        const p=msg.packet as Record<string,unknown>|undefined;
+        if(!p||!isLiveFilePacket(p,senderUid,targetUid))return;
+        const fields=p.kind==='paksap:file-ack:v1'?['kind','fileId','index']:['kind','conversationId','senderUid','recipientUid','fileId','index','chunkCount','data'];
+        sendToUser(targetUid,{type:'chat:live-file',fromUid:senderUid,packet:Object.fromEntries(fields.map(k=>[k,p[k]]))});
+        return;
+      }
+      if(type==='chat:voice-recall'){
+        const p=msg.packet;
+        if(!isVoiceRecallPacket(p)||p.senderUid!==senderUid||p.recipientUid!==targetUid)return;
+        const {kind,senderUid:from,recipientUid,messageId,originalSignature,outcome,signature}=p;
+        sendToUser(targetUid,{type:'chat:voice-recall',fromUid:senderUid,packet:{kind,senderUid:from,recipientUid,messageId,originalSignature,outcome,signature}});
         return;
       }
       if(type==='chat:live-receipt'){
@@ -738,11 +758,12 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       }
     };
     ws.on('message', (raw) => {
-      if (queued >= 64) { ws.close(1008, 'Too many pending requests'); return; }
-      queued++;
+      const size=Buffer.byteLength(raw.toString());
+      if (queued >= 64 || queuedBytes + size > 3 * 1024 * 1024) { ws.close(1008, 'Too many pending requests'); return; }
+      queued++; queuedBytes += size;
       queue = queue.then(() => handleMessage(raw)).catch(() => {
         ws.close(1011, 'Request failed');
-      }).finally(() => { queued--; });
+      }).finally(() => { queued--; queuedBytes -= size; });
     });
 
     // Revalidate idle sockets as well as active ones. An expired linked session

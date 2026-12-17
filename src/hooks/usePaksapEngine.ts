@@ -74,7 +74,10 @@ import {
 import type { PcPairedPollPayload } from '../components/AuthGate';
 import { createEncryptedFileManifest, encryptFileChunk, encodeEncryptedChunk, storeEncryptedFileChunk, readEncryptedFileChunk, downloadEncryptedFile, clearLocalFiles, deleteEncryptedFile, isValidFileManifest, verifyEncryptedFileChunk, type PaksapFileManifest } from '../services/paksapFileTransfer';
 import { P2PDataChannelTransport, type P2PIncomingSignal } from '../services/p2pDataChannel';
-import { readLocalMessages, saveLocalMessage, clearLocalHistory, deleteLocalMessage } from '../services/localEncryptedHistory';
+import { readLocalMessages, saveLocalMessage, clearLocalHistory, deleteLocalMessage, mutateLocalMessage } from '../services/localEncryptedHistory';
+
+import {isVoiceRecallPacket,signVoiceRecall,verifyVoiceRecall} from '../services/voiceRecall';
+import { canRelayEnvelope, LIVE_MAX_FILE_CHUNKS, LIVE_SOCKET_BUFFER_BYTES } from '../services/liveDelivery';
 
 const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
@@ -130,6 +133,7 @@ function readFirestoreTimestampMillis(value: unknown, fallbackMs: number): numbe
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
 export function usePaksapEngine() {
@@ -169,10 +173,12 @@ export function usePaksapEngine() {
   const [unreadByPeer,setUnreadByPeer]=useState<Record<string,number>>({});
   const [lastAlert,setLastAlert]=useState<{peerUid:string;id:string}|null>(null);
   const viewedPeerRef=useRef('');
+  const markViewedRef=useRef<(peer:string)=>void>(()=>{});
   const settingsRef=useRef<UserPrivateSettings|null>(null);
   settingsRef.current=privateSettings;
   const setViewedPeer=useCallback((peer:string)=>{
     viewedPeerRef.current=peer;
+    if(peer)markViewedRef.current(peer);
     if(peer)setUnreadByPeer(previous=>{if(!previous[peer])return previous;const next={...previous};delete next[peer];return next;});
   },[]);
   const dismissAlert=useCallback(()=>setLastAlert(null),[]);
@@ -243,6 +249,7 @@ export function usePaksapEngine() {
   const lastBytesSentRef = useRef<{ bytes: number; ts: number }>({ bytes: 0, ts: 0 });
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const pendingIceCallIdRef = useRef<string>('');
+  const pendingIcePeerRef=useRef('');
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -337,6 +344,7 @@ export function usePaksapEngine() {
     }
     pendingIceCandidatesRef.current = [];
     pendingIceCallIdRef.current = '';
+    pendingIcePeerRef.current='';
     callEphPrivRef.current = null;
     callFrameKeyRef.current = null;
     roomTargetPeerIdRef.current = '';
@@ -789,6 +797,28 @@ export function usePaksapEngine() {
     return () => window.clearInterval(timer);
   }, [activeCall?.status]);
 
+  // Persist that the recipient opened the conversation even when read receipts
+  // are disabled; never infer that old messages were unseen.
+  markViewedRef.current=(peer)=>{
+    const owner=activeUidRef.current;
+    if(!owner||peer===ECHO_BOT_UID)return;
+    p2pInboundQueueRef.current=p2pInboundQueueRef.current.then(async()=>{
+      if(activeUidRef.current!==owner)return;
+      const rows=await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner);
+      for(const row of rows){
+        if(row.payload.envelope.senderUid!==peer||row.payload.envelope.msgType!=='voice_note'||row.payload.voiceUnseen!==true)continue;
+        const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,p=>{
+          if(!p.voiceUnseen||p.voiceRecallState==='withdrawn')return;
+          return {...p,voiceUnseen:false,envelope:{...p.envelope,status:profileRef.current?.readReceipts?'read':p.envelope.status}};
+        });
+        if(result.changed&&result.payload?.envelope.status==='read'&&profileRef.current?.readReceipts&&
+          wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current){
+          wsRef.current.send(JSON.stringify({type:'chat:live-receipt',targetUid:peer,messageId:row.payload.envelope.id,status:'read'}));
+        }
+      }
+    }).catch(error=>console.warn('Could not update voice view state',error));
+  };
+
   const handleIncomingP2PPacket = async (peerUid: string, payload: unknown, viaRelay=false) => {
     const ownerUid = activeUidRef.current;
     const identity = activeIdentityRef.current;
@@ -803,6 +833,39 @@ export function usePaksapEngine() {
         wsRef.current.send(JSON.stringify({type:'chat:live-receipt',targetUid:peerUid,messageId,status}));
       }
     };
+
+    if(isVoiceRecallPacket(packet)){
+      const p=packet;
+      if(p.senderUid!==peerUid||p.recipientUid!==ownerUid)return;
+      const key=peerProfilesRef.current[peerUid]?.identityKeyPub||contactsRef.current.find(c=>c.contactUid===peerUid)?.identityKeyPub;
+      if(!key||!await verifyVoiceRecall(p,key)||activeUidRef.current!==ownerUid)return;
+      const rowId=ownerUid+':'+p.messageId;
+      if(p.kind==='paksap:voice-recall:v1'){
+        const result=await mutateLocalMessage<PaksapLocalMessage>(rowId,ownerUid,current=>{
+          const e=current.envelope;
+          if(e.senderUid!==peerUid||e.recipientUid!==ownerUid||e.msgType!=='voice_note'||e.signature!==p.originalSignature||
+            !current.verifiedSignature||current.voiceRecallState==='withdrawn'||current.voiceUnseen!==true||e.status==='read'||
+            viewedPeerRef.current===peerUid||!profileRef.current?.readReceipts)return;
+          return {...current,voiceRecallState:'withdrawn',voiceUnseen:false,plaintext:'',envelope:{...e,ciphertext:''}};
+        });
+        const saved=result.payload;
+        const withdrawn=saved?.voiceRecallState==='withdrawn'&&saved.envelope.signature===p.originalSignature&&saved.envelope.senderUid===peerUid&&saved.envelope.recipientUid===ownerUid;
+        if(withdrawn&&activeUidRef.current===ownerUid)setMessages(prev=>prev.map(m=>m.id===p.messageId?{...m,plaintext:'',voiceRecallState:'withdrawn'}:m));
+        // Do not reveal whether the note was opened or privacy settings caused refusal.
+        const response=await signVoiceRecall({kind:'paksap:voice-recall-result:v1',senderUid:ownerUid,recipientUid:peerUid,messageId:p.messageId,originalSignature:p.originalSignature,outcome:withdrawn?'withdrawn':'not-confirmed'},identity.identitySignPrivJwk);
+        if(activeUidRef.current===ownerUid&&wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)
+          wsRef.current.send(JSON.stringify({type:'chat:voice-recall',targetUid:peerUid,packet:response}));
+      }else{
+        const result=await mutateLocalMessage<PaksapLocalMessage>(rowId,ownerUid,current=>{
+          const e=current.envelope;
+          if(e.senderUid!==ownerUid||e.recipientUid!==peerUid||e.msgType!=='voice_note'||e.signature!==p.originalSignature||current.voiceRecallState!=='requested')return;
+          return {...current,pendingDelivery:false,voiceRecallRequest:undefined,voiceRecallState:p.outcome,
+            ...(p.outcome==='withdrawn'?{plaintext:'',envelope:{...e,ciphertext:''}}:{})};
+        });
+        if(result.changed&&result.payload&&activeUidRef.current===ownerUid)setMessages(prev=>prev.map(m=>m.id===p.messageId?{...m,plaintext:result.payload!.plaintext,voiceRecallState:result.payload!.voiceRecallState}:m));
+      }
+      return;
+    }
 
     if (packet.kind === 'paksap:file-ack:v1') {
       const fileId = typeof packet.fileId === 'string' ? packet.fileId : '';
@@ -840,7 +903,10 @@ export function usePaksapEngine() {
         // authenticate AES-GCM and SHA-256 before the sender is told it arrived.
         await verifyEncryptedFileChunk(manifest, index, packet.data);
         await storeEncryptedFileChunk({ conversationId, fileId, index, chunkCount, data: packet.data });
-        if (transport?.isConnected(peerUid)) transport.send(peerUid, { kind: 'paksap:file-ack:v1', fileId, index } satisfies PaksapP2PPacket);
+        const ack={kind:'paksap:file-ack:v1',fileId,index} satisfies PaksapP2PPacket;
+        if (!viaRelay && transport?.isConnected(peerUid)) transport.send(peerUid, ack);
+        else if(wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)
+          wsRef.current.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet:ack}));
       } catch (error) { console.warn('Could not store incoming P2P file chunk:', error instanceof Error ? error.message : error); }
       return;
     }
@@ -856,10 +922,11 @@ export function usePaksapEngine() {
         if (!row) return;
         const updated = applyDeliveryReceipt(row.payload, ownerUid, peerUid, status);
         if (!updated || activeUidRef.current !== ownerUid) return;
-        await saveLocalMessage({ ...row, payload: updated });
+        const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,ownerUid,current=>applyDeliveryReceipt(current,ownerUid,peerUid,status)??undefined);
+        if(!result.changed||!result.payload)return;
         outboxAttemptRef.current.delete(ownerUid + ':' + peerUid + ':' + messageId);
         if (activePeerUidRef.current === peerUid) {
-          setMessages((previous) => previous.map((item) => item.id === messageId ? { ...item, status: updated.envelope.status } : item));
+          setMessages((previous) => previous.map((item) => item.id === messageId ? { ...item, status: result.payload!.envelope.status } : item));
         }
       } catch (error) { console.warn('Could not update local P2P receipt:', error); }
       return;
@@ -919,13 +986,13 @@ export function usePaksapEngine() {
         const prior = existing.payload.envelope;
         if (prior.senderUid !== peerUid || prior.recipientUid !== ownerUid ||
             prior.signature !== envelope.signature || prior.ciphertext !== envelope.ciphertext) return;
-        if(envelope.msgType!=='file')receipt(envelope.id,prior.status==='read'?'read':'delivered');
+        if(envelope.msgType!=='file'&&existing.payload.voiceRecallState!=='withdrawn')receipt(envelope.id,prior.status==='read'?'read':'delivered');
         return;
       }
       if (activeUidRef.current !== ownerUid) return;
       await saveLocalMessage({
         id: `${ownerUid}:${envelope.id}`, conversationId, createdAt: envelope.createdAtMs, ownerId: ownerUid,
-        payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true } satisfies PaksapLocalMessage,
+        payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true, ...(envelope.msgType==='voice_note'?{voiceUnseen:!isViewed}: {}) } satisfies PaksapLocalMessage,
       });
       if (isActiveConversation) {
         setMessages((previous) => previous.some((item) => item.id === envelope.id) ? previous : [...previous, {
@@ -1029,8 +1096,12 @@ export function usePaksapEngine() {
         }
       };
 
-      ws.onmessage = async (event) => {
-        lastSignalAt=Date.now();
+      // Process signalling messages in arrival order. ICE can arrive
+      // immediately after an offer; async signature verification must not
+      // discard those candidates or allow a later call to overtake the offer.
+      let signalQueue=Promise.resolve();
+      const handleSignalMessage=async(event:MessageEvent)=>{
+        if(wsRef.current!==ws)return;
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(event.data as string);
@@ -1044,9 +1115,9 @@ export function usePaksapEngine() {
           await registerOwnedSocket(ws,firebaseUser);
           return;
         }
-        if(type==='chat:live-envelope'||type==='chat:live-receipt'){
+        if(type==='chat:live-envelope'||type==='chat:live-receipt'||type==='chat:live-file'||type==='chat:voice-recall'){
           const peer=String(msg.fromUid||'');
-          const packet=type==='chat:live-envelope'?{kind:'paksap:message:v1',envelope:msg.envelope}:{kind:'paksap:receipt:v1',messageId:msg.messageId,status:msg.status};
+          const packet=type==='chat:live-envelope'?{kind:'paksap:message:v1',envelope:msg.envelope}:(type==='chat:live-file'||type==='chat:voice-recall')?msg.packet:{kind:'paksap:receipt:v1',messageId:msg.messageId,status:msg.status};
           p2pInboundQueueRef.current=p2pInboundQueueRef.current.then(()=>handleIncomingP2PPacket(peer,packet,true)).catch(()=>{});
           return;
         }
@@ -1172,6 +1243,7 @@ export function usePaksapEngine() {
             return;
           }
           pendingIceCallIdRef.current = String(msg.callId || '');
+          pendingIcePeerRef.current=fromUid;
           pendingIceCandidatesRef.current = [];
           const contactMatch = contacts.find((c) => c.contactUid === fromUid);
           const peerProfile = peerProfiles[fromUid];
@@ -1244,7 +1316,7 @@ export function usePaksapEngine() {
             }
             await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
             for (const cand of pendingIceCandidatesRef.current) {
-              await pc.addIceCandidate(new RTCIceCandidate(cand));
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(()=>{});
             }
             pendingIceCandidatesRef.current = [];
           } catch {
@@ -1257,7 +1329,7 @@ export function usePaksapEngine() {
           const pc = pcRef.current;
           const cand = msg.candidate as RTCIceCandidateInit | undefined;
           const incomingCallId = String(msg.callId || '');
-          if (!cand || !incomingCallId || incomingCallId !== pendingIceCallIdRef.current) return;
+          if (!cand || !incomingCallId || incomingCallId !== pendingIceCallIdRef.current || msg.fromUid!==pendingIcePeerRef.current) return;
           if (pc && pc.remoteDescription) {
             await pc.addIceCandidate(new RTCIceCandidate(cand)).catch((error) => {
               console.warn('Ignoring invalid ICE candidate for active call:', error);
@@ -1401,6 +1473,11 @@ export function usePaksapEngine() {
         }
       };
 
+      ws.onmessage=(event)=>{
+        lastSignalAt=Date.now();
+        signalQueue=signalQueue.then(()=>handleSignalMessage(event)).catch((error)=>console.warn('Signalling message failed:',error instanceof Error?error.message:error));
+      };
+
       ws.onclose = () => {
         if(ownedSocketChallengeRef.current?.socket===ws)ownedSocketChallengeRef.current=null;
         if (registeredWsRef.current === ws) {registeredWsRef.current = null;onlinePeersRef.current.clear();setPresenceMap({});}
@@ -1521,7 +1598,7 @@ export function usePaksapEngine() {
         } catch { /* malformed expired descriptor; ignore */ }
       }
       const restored: DecryptedMessage[] = rows
-        .filter((row) => row.payload && typeof row.payload.plaintext === 'string' && isP2PEnvelope(row.payload.envelope))
+        .filter((row) => row.payload && typeof row.payload.plaintext === 'string' && ((row.payload.voiceRecallState==='withdrawn'&&isP2PEnvelope({...row.payload.envelope,ciphertext:'withdrawn'}))||isP2PEnvelope(row.payload.envelope)))
         .filter((row) => !row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > now)
         .map((row) => ({
           id: row.payload.envelope.id, senderUid: row.payload.envelope.senderUid,
@@ -1530,6 +1607,7 @@ export function usePaksapEngine() {
           verifiedSignature: row.payload.verifiedSignature, ratchetCounter: row.payload.envelope.ratchetCounter,
           expiresAtMs: row.payload.envelope.expiresAtMs, createdAtMs: row.payload.envelope.createdAtMs,
           fileTransferComplete: row.payload.fileTransferComplete,
+          voiceRecallState: row.payload.voiceRecallState,
           ...(row.payload.pendingDelivery ? { status: 'queued' as const } : {}),
         }));
       setMessages((previous) => {
@@ -1795,7 +1873,7 @@ export function usePaksapEngine() {
       const localId = `${activeUid}:${envelope.id}`;
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: activeUid,
-        payload: { envelope, plaintext: trimmed, verifiedSignature: true, pendingDelivery: true } satisfies PaksapLocalMessage,
+        payload: { envelope, plaintext: trimmed, verifiedSignature: true, pendingDelivery: true, deliveryAttempted:false } satisfies PaksapLocalMessage,
       });
       if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
@@ -1823,11 +1901,12 @@ export function usePaksapEngine() {
     onProgress?: (percent: number) => void,
     progressStart = 0,
     progressSpan = 100,
+    preferRelay = false,
   ) => {
     let completedBytes = 0;
     onProgress?.(progressStart);
     for (let index = 0; index < manifest.chunkCount; index++) {
-      if (activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid) || !transport.isConnected(peerUid)) throw new Error('The direct connection closed. The encrypted transfer is saved locally; reconnect and resume it.');
+      if (activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) throw new Error('Transfer stopped. The encrypted file is saved locally.');
       const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
       const data = encodeEncryptedChunk(encrypted);
       const packet: PaksapP2PPacket = {
@@ -1842,14 +1921,18 @@ export function usePaksapEngine() {
           const timer = window.setTimeout(() => {
             pendingFileAcksRef.current.delete(ackKey);
             reject(new Error(`Timed out waiting for file chunk ${index + 1} acknowledgement.`));
-          }, 20_000);
+          }, 8_000);
           pendingFileAcksRef.current.set(ackKey, { resolve, reject, timer });
         });
         // Attach a rejection handler immediately; backpressure may delay the
         // send while a session-close event rejects the acknowledgement first.
         void ack.catch(() => undefined);
         try {
-          await transport.sendWithBackpressure(peerUid, packet);
+          const socket=wsRef.current;
+          const relay=manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
+          if(relay&&(preferRelay||attempt>0||!transport.isConnected(peerUid)))socket.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet}));
+          else if(transport.isConnected(peerUid))await transport.sendWithBackpressure(peerUid, packet);
+          else throw new Error('Waiting for the recipient to reconnect.');
           await ack;
           acknowledged = true;
         } catch (error) {
@@ -1955,11 +2038,22 @@ export function usePaksapEngine() {
         void (async () => {
           const conversationId = getDeterministicConvId(owner, peer);
           const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, owner);
-          const pending = rows.filter(row => isPendingDelivery(row, owner, peer));
+          const pending = rows.filter(row => isPendingDelivery(row, owner, peer)).sort((a,b)=>Number(a.payload.envelope.msgType==='file')-Number(b.payload.envelope.msgType==='file'));
           const valid = () => !stopped && activeUidRef.current === owner && p2pTransportRef.current === transport &&
             !blockedUidSetRef.current.has(peer) && !deletedPeerRef.current.has(peer) &&
             contactsRef.current.some(c => c.contactUid === peer);
-          if (!valid() || !pending.length) return;
+          if(!valid())return;
+          for(const row of rows){
+            const request=row.payload.voiceRecallRequest;
+            if(!request||row.payload.voiceRecallState!=='requested'||request.senderUid!==owner||request.recipientUid!==peer)continue;
+            const recallKey=key+':recall:'+request.messageId;
+            if(Date.now()-(outboxAttemptRef.current.get(recallKey)||0)<5000)continue;
+            if(socket.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES){
+              outboxAttemptRef.current.set(recallKey,Date.now());
+              socket.send(JSON.stringify({type:'chat:voice-recall',targetUid:peer,packet:request}));
+            }
+          }
+          if(!pending.length)return;
           if (!transport.isConnected(peer)) {
             // Presence may be hidden by privacy settings. Try authenticated
             // signaling, without exposing presence or storing content remotely.
@@ -1976,21 +2070,29 @@ export function usePaksapEngine() {
             const messageKey = key + ':' + envelope.id;
             const direct=transport.isConnected(peer);
             if(Date.now()-(outboxAttemptRef.current.get(messageKey)||0)<(direct?3000:5000))continue;
-            if(!direct){
-              if(envelope.msgType==='text'&&envelope.ciphertext.length<=85000&&socket.readyState===WebSocket.OPEN){
-                outboxAttemptRef.current.set(messageKey,Date.now());
-                socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peer,envelope}));
-              }
-              continue;
+            let manifest:PaksapFileManifest|undefined;
+            if(envelope.msgType==='file'){
+              try {manifest=JSON.parse(plaintext.slice('PAKSAP_FILE_V1:'.length));} catch {continue;}
+              if(!manifest||!isValidFileManifest(manifest)||manifest.storagePath!==`conversations/${conversationId}/files/${owner}/${peer}/${manifest.fileId}`)continue;
             }
-            outboxAttemptRef.current.set(messageKey, Date.now());
-            await transport.sendWithBackpressure(peer, { kind: 'paksap:message:v1', envelope });
-            if (valid() && activePeerUidRef.current === peer) setMessages(previous => previous.map(message =>
-              message.id === envelope.id && message.status === 'queued' ? { ...message, status: 'sent' } : message));
-            if (envelope.msgType === 'file') {
-              const manifest = JSON.parse(plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
-              if (!isValidFileManifest(manifest) || manifest.storagePath !== `conversations/${conversationId}/files/${owner}/${peer}/${manifest.fileId}`) continue;
-              await transmitStoredFileChunks(manifest, conversationId, owner, peer, peer, transport);
+            const relay=canRelayEnvelope(envelope)&&(!manifest||manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS)&&
+              socket.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
+            if(!direct&&!relay)continue;
+            if(envelope.msgType==='voice_note'){
+              const claimed=await mutateLocalMessage<PaksapLocalMessage>(current.id,owner,p=>p.pendingDelivery===true&&p.envelope.signature===envelope.signature?{...p,deliveryAttempted:true}:undefined);
+              if(!claimed.changed||!valid())continue;
+            }
+            const preferRelay=relay&&(!direct||Boolean(outboxAttemptRef.current.get(messageKey)));
+            outboxAttemptRef.current.set(messageKey,Date.now());
+            if(preferRelay)socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peer,envelope}));
+            else{
+              try{await transport.sendWithBackpressure(peer, { kind: 'paksap:message:v1', envelope });}
+              catch(error){if(!relay||socket.readyState!==WebSocket.OPEN)throw error;socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peer,envelope}));}
+              if(valid()&&activePeerUidRef.current===peer)setMessages(previous=>previous.map(message=>
+                message.id===envelope.id&&message.status==='queued'?{...message,status:'sent'}:message));
+            }
+            if(manifest){
+              await transmitStoredFileChunks(manifest,conversationId,owner,peer,peer,transport,undefined,0,100,preferRelay);
               if (valid()) { await markFileTransferComplete(conversationId, owner, envelope.id); outboxAttemptRef.current.delete(messageKey); }
             }
           }
@@ -2010,6 +2112,29 @@ export function usePaksapEngine() {
     };
   }, [activeUid, activeIdentity, authReady]);
 
+  const withdrawVoiceNote=async(messageId:string):Promise<{ok:boolean;error?:string}>=>{
+    const owner=activeUidRef.current,peer=activePeerUidRef.current,identity=activeIdentityRef.current;
+    if(!owner||!peer||!identity||peer===ECHO_BOT_UID)return {ok:false,error:'Select the original conversation.'};
+    try{
+      const rowId=owner+':'+messageId;
+      const row=(await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner)).find(r=>r.id===rowId);
+      if(!row||row.payload.envelope.msgType!=='voice_note'||row.payload.envelope.senderUid!==owner||row.payload.envelope.recipientUid!==peer)return {ok:false,error:'Recording is not available.'};
+      const eligible=(p:PaksapLocalMessage)=>p.envelope.senderUid===owner&&p.envelope.recipientUid===peer&&p.envelope.msgType==='voice_note'&&p.envelope.status!=='read'&&!p.voiceRecallState;
+      const removed=await mutateLocalMessage<PaksapLocalMessage>(rowId,owner,p=>eligible(p)&&p.pendingDelivery===true&&p.deliveryAttempted===false?null:undefined);
+      if(removed.changed){if(activeUidRef.current===owner)setMessages(prev=>prev.filter(m=>m.id!==messageId));return {ok:true};}
+      const request=await signVoiceRecall({kind:'paksap:voice-recall:v1',senderUid:owner,recipientUid:peer,messageId,originalSignature:row.payload.envelope.signature},identity.identitySignPrivJwk);
+      const saved=await mutateLocalMessage<PaksapLocalMessage>(rowId,owner,p=>eligible(p)?{...p,pendingDelivery:false,voiceRecallState:'requested',voiceRecallRequest:request}:undefined);
+      if(!saved.changed)return {ok:false,error:'This voice note was read, withdrawn, or is no longer available.'};
+      if(activeUidRef.current===owner)setMessages(prev=>prev.map(m=>m.id===messageId?{...m,voiceRecallState:'requested'}:m));
+      flushOutboxRef.current();
+      return {ok:true};
+    }catch(error){return {ok:false,error:error instanceof Error?error.message:'Could not withdraw recording.'};}
+  };
+  const retryMessage=(messageId:string)=>{
+    const owner=activeUidRef.current,peer=activePeerUidRef.current;
+    if(owner&&peer){outboxAttemptRef.current.delete(owner+':'+peer+':'+messageId);flushOutboxRef.current();}
+  };
+
   const resumeFileTransfer = async (
     descriptor: string,
     onProgress?: (percent: number) => void,
@@ -2018,7 +2143,7 @@ export function usePaksapEngine() {
     if (!activeUid || !selectedContact || !descriptor.startsWith(prefix)) return { ok: false, error: 'Select the original conversation to resume this file transfer.' };
     const peerUid = selectedContact.contactUid;
     const transport = p2pTransportRef.current;
-    if (!transport?.isConnected(peerUid)) return { ok: false, error: 'Reconnect directly to the recipient before resuming this transfer.' };
+    if (!transport) return { ok: false, error: 'Connect to Paksap before resuming this transfer.' };
     try {
       const manifest = JSON.parse(descriptor.slice(prefix.length)) as PaksapFileManifest;
       if (!isValidFileManifest(manifest)) throw new Error('The saved file transfer manifest is invalid.');
@@ -2028,8 +2153,9 @@ export function usePaksapEngine() {
       const row = rows.find(item => item.payload.envelope.msgType === 'file' && item.payload.envelope.senderUid === activeUid &&
         item.payload.envelope.recipientUid === peerUid && item.payload.plaintext === descriptor);
       if (!row) throw new Error('The original encrypted file transfer is not available on this device.');
-      if (row.payload.pendingDelivery) { flushOutboxRef.current(); return { ok: true }; }
+      if (row.payload.pendingDelivery) { outboxAttemptRef.current.delete(activeUid+':'+peerUid+':'+row.payload.envelope.id); flushOutboxRef.current(); return { ok: true }; }
       if (row.payload.envelope.expiresAtMs > 0 && row.payload.envelope.expiresAtMs <= Date.now()) throw new Error('This file transfer has expired and cannot be resumed.');
+      if(!transport.isConnected(peerUid))throw new Error('Reconnect directly to resume this older transfer.');
       transport.send(peerUid, { kind: 'paksap:message:v1', envelope: row.payload.envelope } satisfies PaksapP2PPacket);
       await transmitStoredFileChunks(manifest, conversationId, activeUid, peerUid, peerUid, transport, onProgress);
       await markFileTransferComplete(conversationId, activeUid, row.payload.envelope.id);
@@ -2088,6 +2214,37 @@ export function usePaksapEngine() {
     );
   };
 
+  const refreshCallIce=async()=>{
+    try{
+      const token=firebaseUser?await firebaseUser.getIdToken():linkedPcSession?.pcSessionToken;
+      const res=await fetch('/api/ice-servers',{headers:token?{Authorization:`Bearer ${token}`}:{},cache:'no-store',signal:AbortSignal.timeout(5000)});
+      if(res.ok){
+        const data=await res.json();
+        if(Array.isArray(data.iceServers)&&data.iceServers.length){iceServersRef.current=data.iceServers;p2pTransportRef.current?.setIceServers(data.iceServers);}
+      }
+    }catch{/* Use the last successful configuration. */}
+    return iceServersRef.current;
+  };
+  const hasTurnRelay=(servers:RTCIceServer[])=>servers.some(server=>(Array.isArray(server.urls)?server.urls:[server.urls]).some(url=>/^turns?:/i.test(url)));
+  const callConnectionFailed=(pc:RTCPeerConnection)=>{
+    if(pcRef.current!==pc)return;
+    const call=activeCallRef.current;
+    if(call&&wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)
+      wsRef.current.send(JSON.stringify({type:'call:hangup',targetUid:call.peerUid,callId:call.callId}));
+    setAuthError(hasTurnRelay(pc.getConfiguration().iceServers||[])?
+      'Could not establish the media connection, even with a relay. Please try again on a different network.':
+      'Direct media connection failed. This network needs a TURN relay, which is not configured on Paksap yet. Text and voice notes can still use encrypted live delivery.');
+    cleanupCallMedia();setActiveCall(null);
+  };
+  // Avoid leaving users on Connecting indefinitely. Restarting a negotiation
+  // requires both peers; this timeout reports the actual connection outcome.
+  useEffect(()=>{
+    if(activeCall?.status!=='connecting'||activeCall.isLoopbackEcho)return;
+    const pc=pcRef.current;
+    const timer=window.setTimeout(()=>{if(pc&&pcRef.current===pc&&pc.connectionState!=='connected')callConnectionFailed(pc);},35000);
+    return ()=>window.clearTimeout(timer);
+  },[activeCall?.callId,activeCall?.status]);
+
   // Start Real WebRTC Encrypted Voice or Video Call
   const startCall = async (mediaType: 'audio' | 'video') => {
     if (!activeUid || !activeIdentity || !selectedContact) return;
@@ -2098,6 +2255,7 @@ export function usePaksapEngine() {
 
     const callId = `call_${Date.now()}`;
     pendingIceCallIdRef.current = callId;
+    pendingIcePeerRef.current=selectedContact.contactUid;
     pendingIceCandidatesRef.current = [];
     let stream: MediaStream;
     try {
@@ -2181,9 +2339,9 @@ export function usePaksapEngine() {
     }
 
     // Real P2P WebRTC Call via WebSocket Signaling
-    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+    const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
     pcRef.current = pc;
-    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed'){setAuthError('Call could not establish a media connection. Check your network and permissions.');cleanupCallMedia();setActiveCall(null);}};
+    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed')callConnectionFailed(pc);};
 
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     const remoteMedia = new MediaStream();
@@ -2254,10 +2412,11 @@ export function usePaksapEngine() {
     localStreamRef.current = stream;
     setLocalStream(stream);
 
-    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+    const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
     pcRef.current = pc;
     pendingIceCallIdRef.current = call.callId;
-    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed'){setAuthError('Call could not establish a media connection. Check your network and permissions.');cleanupCallMedia();setActiveCall(null);}};
+    pendingIcePeerRef.current=call.peerUid;
+    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed')callConnectionFailed(pc);};
 
     const ephCall = await generateEphemeralCallKey();
     callEphPrivRef.current = ephCall.privateKey;
@@ -2288,7 +2447,7 @@ export function usePaksapEngine() {
 
     await pc.setRemoteDescription(new RTCSessionDescription(call.incomingOfferSdp));
     for (const cand of pendingIceCandidatesRef.current) {
-      await pc.addIceCandidate(new RTCIceCandidate(cand));
+      await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(()=>{});
     }
     pendingIceCandidatesRef.current = [];
 
@@ -2965,7 +3124,7 @@ export function usePaksapEngine() {
     addContactByCode,
     sendMessage,
     sendFile,
-    resumeFileTransfer,
+    resumeFileTransfer,withdrawVoiceNote,retryMessage,
     downloadFile,
     sendTyping,
     startCall,

@@ -137,6 +137,26 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     const packet=await message;assert.equal(packet.fromUid,alice.account.uid);assert.equal((packet.envelope as Record<string,unknown>).ciphertext,envelope.ciphertext);assert.equal('plaintext' in (packet.envelope as object),false);await forwarded;
     const receipt=waitMessage(wsA,'chat:live-receipt');wsB.send(JSON.stringify({type:'chat:live-receipt',targetUid:alice.account.uid,messageId:envelope.id,status:'delivered'}));assert.equal((await receipt).fromUid,bob.account.uid);
 
+    // Force the path that is needed across restrictive networks: no RTC
+    // connection exists, and the encrypted voice frame exceeds the old limit.
+    const voice={...envelope,id:'voice-test',msgType:'voice_note',ciphertext:'V'.repeat(450_000)};
+    const incomingVoice=waitMessage(wsB,'chat:live-envelope',m=>(m.envelope as any).id==='voice-test');
+    wsA.send(JSON.stringify({type:'chat:live-envelope',targetUid:bob.account.uid,envelope:voice}));
+    assert.equal((await incomingVoice).envelope && ((await incomingVoice).envelope as any).ciphertext.length,450_000);
+    const attachment={...envelope,id:'file-test',msgType:'file',ciphertext:'F'.repeat(18_000)};
+    const file=waitMessage(wsB,'chat:live-envelope',m=>(m.envelope as any).id==='file-test');
+    wsA.send(JSON.stringify({type:'chat:live-envelope',targetUid:bob.account.uid,envelope:attachment}));await file;
+    const fileId='f'.repeat(24);
+    const chunk={kind:'paksap:file-chunk:v1',fileId,index:0,chunkCount:2,senderUid:alice.account.uid,recipientUid:bob.account.uid,conversationId:[alice.account.uid,bob.account.uid].sort().join('_'),data:'E'.repeat(174_784)};
+    const incomingChunk=waitMessage(wsB,'chat:live-file');wsA.send(JSON.stringify({type:'chat:live-file',targetUid:bob.account.uid,packet:chunk}));
+    assert.deepEqual((await incomingChunk).packet,chunk);
+    const incomingAck=waitMessage(wsA,'chat:live-file');
+    wsB.send(JSON.stringify({type:'chat:live-file',targetUid:alice.account.uid,packet:{kind:'paksap:file-ack:v1',fileId,index:0}}));
+    assert.equal(((await incomingAck).packet as any).fileId,fileId);
+    const recall={kind:'paksap:voice-recall:v1',senderUid:alice.account.uid,recipientUid:bob.account.uid,messageId:voice.id,originalSignature:'signed',signature:'recall-signature'};
+    const recallIncoming=waitMessage(wsB,'chat:voice-recall');wsA.send(JSON.stringify({type:'chat:voice-recall',targetUid:bob.account.uid,packet:recall}));
+    assert.deepEqual((await recallIncoming).packet,recall);
+
     const routed=waitMessage(wsB,'rtc:offer');
     wsA.send(JSON.stringify({type:'rtc:offer',targetUid:bob.account.uid,sessionId:'test-session-12345',sdp:'local-test-sdp'}));
     assert.equal((await routed).fromUid,alice.account.uid);
