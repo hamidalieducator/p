@@ -83,7 +83,7 @@ const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
-import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, getOwnedProfile, publishOwnedProfile,
+import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
   updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
@@ -364,6 +364,36 @@ export function usePaksapEngine() {
     setCallStats({ rttMs: null, bitrateKbps: null, resolution: null });
   }, [stopRingtone]);
 
+  const invalidateOwnedSession = useCallback((user:OwnedUser,message:string)=>{
+    // A response from an older tab/request must not sign out a newer account.
+    if(ownedUserRef.current!==user)return;
+    ownedUserRef.current=null;ownedWorkspaceRef.current=null;registeredWsRef.current=null;
+    p2pTransportRef.current?.closeAll();cleanupCallMedia();setActiveCall(null);
+    setFirebaseUser(null);setProfile(null);setIdentityBundle(null);setPrivateSettings(null);
+    setContacts([]);setBlockedList([]);setMessages([]);setCallHistory([]);setPeerProfiles({});
+    setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);
+    setPresenceMap({});setP2pConnectionMap({});setRecoveryOwnerId(undefined);setAuthError(message);
+    // Never erase IndexedDB or keys on remote logout.
+  },[cleanupCallMedia]);
+
+  // Only a verified 401/expiry signs the user out. Temporary network loss
+  // must not destroy local access. This also monitors devices waiting for keys.
+  useEffect(()=>{
+    if(!isOwnedUser(firebaseUser))return;
+    const user=firebaseUser;
+    let stopped=false,checking=false;
+    const check=async()=>{
+      if(stopped||checking)return;checking=true;
+      try{if(!await checkOwnedSession(user)&&!stopped)invalidateOwnedSession(user,'This PAKSAP login expired or was signed out on another device. Sign in again.');}
+      catch{/* Network outage: retry once connectivity returns. */}
+      finally{checking=false;}
+    };
+    const timer=window.setInterval(()=>void check(),10000);
+    const visible=()=>{if(document.visibilityState==='visible')void check();};
+    window.addEventListener('online',check);document.addEventListener('visibilitychange',visible);
+    return()=>{stopped=true;clearInterval(timer);window.removeEventListener('online',check);document.removeEventListener('visibilitychange',visible);};
+  },[firebaseUser,invalidateOwnedSession]);
+
   // Prefer the first-party session when the opt-in account service is enabled.
   // Legacy Google authentication remains available for existing accounts.
   useEffect(() => {
@@ -420,7 +450,8 @@ export function usePaksapEngine() {
         let remote=await getOwnedProfile(user);
         let bundle=await loadOwnedIdentity(user.uid);
         if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
-          throw new Error('Your account identity is on another device. Sign in on that device or use QR linking; keys are never silently replaced.');
+          if(!stopped&&ownedUserRef.current===user)setRecoveryOwnerId(user.uid);
+          throw new Error('You are signed in to your PAKSAP account. Manage other logins below. To open encrypted chats here, restore the original backup or use QR linking from your existing device.');
         }
         if(!bundle){
           bundle=await generateIdentityBundle();
@@ -429,6 +460,7 @@ export function usePaksapEngine() {
         if(!remote)remote=await publishOwnedProfile(user,bundle);
         const workspace=await loadOwnedWorkspace(user);
         if(stopped||ownedUserRef.current!==user)return;
+        setRecoveryOwnerId(undefined);setAuthError('');
         setIdentityBundle(bundle);
         setProfile(remote);
         applyOwnedWorkspace(workspace);
@@ -1168,10 +1200,8 @@ export function usePaksapEngine() {
           return;
         }
 
-        if (type === 'auth:error' && isOwnedUser(firebaseUser)) {
-          registeredWsRef.current=null;ownedUserRef.current=null;ownedWorkspaceRef.current=null;
-          transport.closeAll();cleanupCallMedia();setActiveCall(null);setFirebaseUser(null);setProfile(null);setIdentityBundle(null);setPrivateSettings(null);setContacts([]);setBlockedList([]);setMessages([]);setCallHistory([]);setPeerProfiles({});setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});
-          setAuthError('PAKSAP account authentication failed. Please sign in again.');
+        if ((type === 'auth:error'||type==='account:revoked') && isOwnedUser(firebaseUser)) {
+          invalidateOwnedSession(firebaseUser,type==='account:revoked'?'This login was signed out on another device. Sign in again.':'PAKSAP account authentication failed. Please sign in again.');
           return;
         }
         if (type === 'auth:ready') {
@@ -1499,7 +1529,8 @@ export function usePaksapEngine() {
         signalQueue=signalQueue.then(()=>handleSignalMessage(event)).catch((error)=>console.warn('Signalling message failed:',error instanceof Error?error.message:error));
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        if(!closedByUnmount&&event.code===4003&&isOwnedUser(firebaseUser)){invalidateOwnedSession(firebaseUser,'This PAKSAP login expired or was signed out. Sign in again.');return;}
         if(wsRef.current===ws)for(const listener of groupListenersRef.current)listener({type:'group:disconnected'});
         if(ownedSocketChallengeRef.current?.socket===ws)ownedSocketChallengeRef.current=null;
         if (registeredWsRef.current === ws) {registeredWsRef.current = null;onlinePeersRef.current.clear();setPresenceMap({});}
@@ -1724,7 +1755,7 @@ export function usePaksapEngine() {
     setActiveCall(null);
     if(isOwnedUser(firebaseUser)){
       try {await logoutOwned(firebaseUser);}catch(error){setAuthError(error instanceof Error?error.message:'Logout failed.');return;}
-      ownedUserRef.current=null;ownedWorkspaceRef.current=null;setFirebaseUser(null);setMessages([]);setContacts([]);setBlockedList([]);setCallHistory([]);setPeerProfiles({});setProfile(null);setIdentityBundle(null);setPrivateSettings(null);setPrimaryDeviceId(null);setLinkedDevices([]);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});
+      ownedUserRef.current=null;ownedWorkspaceRef.current=null;setRecoveryOwnerId(undefined);setAuthError('');setFirebaseUser(null);setMessages([]);setContacts([]);setBlockedList([]);setCallHistory([]);setPeerProfiles({});setProfile(null);setIdentityBundle(null);setPrivateSettings(null);setPrimaryDeviceId(null);setLinkedDevices([]);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});
       return;
     }
     await firebaseSignOut(auth);
@@ -3073,7 +3104,7 @@ export function usePaksapEngine() {
     if (!firebaseUser) return;
     try {
       const idToken = await firebaseUser.getIdToken();
-      await fetch('/api/devices/revoke', {
+      const response=await fetch('/api/devices/revoke', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3082,11 +3113,12 @@ export function usePaksapEngine() {
         body: JSON.stringify({ deviceId }),
       });
 
-      // Enforce key-revocation & rotation policy upon device removal
-      await rotateMyIdentityKeys();
+      if(!response.ok||!(await response.json()).ok)throw new Error('Could not remove this linked device.');
+      // QR-linked devices have independent keys. Revoking their server session
+      // must not rotate the account identity and lock every other valid login.
       await refreshServerDevices();
-    } catch {
-      // Ignore error
+    } catch(error) {
+      setAuthError(error instanceof Error?error.message:'Could not remove linked device.');
     }
   };
 

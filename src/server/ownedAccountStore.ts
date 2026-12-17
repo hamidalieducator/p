@@ -22,6 +22,13 @@ export class AccountError extends Error {
 
 export type OwnedAccount = { uid: string; username: string; displayName: string; createdAt: number };
 export type OwnedSession = { account: OwnedAccount; token: string; expiresAt: number };
+export type AccountLogin = { id: string; label: string; createdAt: number; expiresAt: number; current: boolean };
+const SESSION_ID = /^[a-f0-9]{32}$/;
+function deviceLabel(ua: string): string {
+  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iPhone / iPad' : /Windows/i.test(ua) ? 'Windows' : /Macintosh|Mac OS/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Linux' : 'Device';
+  const browser = /PAKSAPAndroid|PAKSAPDesktop/i.test(ua) ? 'PAKSAP app' : /Edg|EdgiOS|EdgA/i.test(ua) ? 'Edge' : /Firefox|FxiOS/i.test(ua) ? 'Firefox' : /Chrome|CriOS/i.test(ua) ? 'Chrome' : /Safari/i.test(ua) ? 'Safari' : 'Browser';
+  return os + ' · ' + browser;
+}
 type AccountRow = { uid: string; username: string; display_name: string; created_at: number; salt: Uint8Array; password_hash: Uint8Array };
 
 function canonicalUsername(value: unknown): string {
@@ -82,6 +89,13 @@ export class OwnedAccountStore {
       );
       CREATE INDEX IF NOT EXISTS account_limits_expiry ON account_limits(expires_at);
     `);
+    // Upgrade existing databases without dropping a session or changing its token.
+    this.tx(() => {
+      const cols = this.db.prepare('PRAGMA table_info(account_sessions)').all().map(row => String(row.name));
+      if (!cols.includes('session_id')) this.db.exec('ALTER TABLE account_sessions ADD COLUMN session_id TEXT');
+      if (!cols.includes('device_label')) this.db.exec("ALTER TABLE account_sessions ADD COLUMN device_label TEXT NOT NULL DEFAULT 'Existing device'");
+      this.db.exec("UPDATE account_sessions SET session_id=lower(hex(randomblob(16))) WHERE session_id IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS account_sessions_public_id ON account_sessions(session_id);");
+    });
     this.profiles = new OwnedProfileStore(this.db);
   }
 
@@ -124,21 +138,21 @@ export class OwnedAccountStore {
     return this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as AccountRow | undefined;
   }
 
-  private mintSession(account: OwnedAccount): OwnedSession {
+  private mintSession(account: OwnedAccount, ua = ''): OwnedSession {
     const token = 'paksap_account.' + randomBytes(32).toString('base64url');
     const now = this.now();
     const expiresAt = now + SESSION_TTL;
     this.tx(() => {
       this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND expires_at<=?').run(account.uid, now);
-      this.db.prepare('INSERT INTO account_sessions(token_hash,owner,created_at,expires_at) VALUES(?,?,?,?)')
-        .run(tokenHash(token), account.uid, now, expiresAt);
+      this.db.prepare('INSERT INTO account_sessions(token_hash,owner,created_at,expires_at,session_id,device_label) VALUES(?,?,?,?,?,?)')
+        .run(tokenHash(token), account.uid, now, expiresAt, randomBytes(16).toString('hex'), deviceLabel(ua));
       this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash NOT IN (SELECT token_hash FROM account_sessions WHERE owner=? ORDER BY created_at DESC, rowid DESC LIMIT ?)')
         .run(account.uid, account.uid, MAX_SESSIONS);
     });
     return { account, token, expiresAt };
   }
 
-  async register(input: {username?: unknown; password?: unknown; displayName?: unknown}): Promise<OwnedSession> {
+  async register(input: {username?: unknown; password?: unknown; displayName?: unknown}, ua = ''): Promise<OwnedSession> {
     const username = canonicalUsername(input.username);
     const password = validPassword(input.password, true);
     const displayName = typeof input.displayName === 'string' ? input.displayName.trim() : '';
@@ -157,12 +171,12 @@ export class OwnedAccountStore {
       if (this.findUsername(username)) throw new AccountError(409, 'This username is unavailable.');
       throw error;
     }
-    return this.mintSession(account);
+    return this.mintSession(account,ua);
   }
 
   // Only called after the backend validates a Google-provider Firebase token.
   // No email-based account linking: provider subject is the stable identifier.
-  loginGoogle(providerUid:string,displayName:string):OwnedSession {
+  loginGoogle(providerUid:string,displayName:string,ua=''):OwnedSession {
     if(!/^[A-Za-z0-9_-]{1,128}$/.test(providerUid))throw new AccountError(401,'Invalid Google account identity.');
     const account=this.tx(()=>{
       const existing=this.db.prepare('SELECT a.* FROM google_identities g JOIN accounts a ON a.uid=g.owner WHERE g.provider_uid=?').get(providerUid) as AccountRow|undefined;
@@ -177,10 +191,10 @@ export class OwnedAccountStore {
       this.db.prepare('INSERT INTO google_identities(provider_uid,owner) VALUES(?,?)').run(providerUid,uid);
       return {uid,username,displayName:clean,createdAt};
     });
-    return this.mintSession(account);
+    return this.mintSession(account,ua);
   }
 
-  async login(input: {username?: unknown; password?: unknown}): Promise<OwnedSession> {
+  async login(input: {username?: unknown; password?: unknown}, ua = ''): Promise<OwnedSession> {
     const username = canonicalUsername(input.username);
     const password = validPassword(input.password, false);
     // Limit by normalized username as well as the request IP (at router level).
@@ -190,7 +204,7 @@ export class OwnedAccountStore {
     const actual = await this.hashPassword(password, row?.salt || DUMMY_SALT);
     const expected = row ? Buffer.from(row.password_hash) : Buffer.alloc(64);
     if (!timingSafeEqual(actual, expected) || !row) throw new AccountError(401, 'Invalid username or passphrase.');
-    return this.mintSession(publicAccount(row));
+    return this.mintSession(publicAccount(row),ua);
   }
 
   verify(token: string): OwnedSession | null {
@@ -198,6 +212,30 @@ export class OwnedAccountStore {
     const row = this.db.prepare(`SELECT a.*, s.expires_at FROM account_sessions s JOIN accounts a ON a.uid=s.owner
       WHERE s.token_hash=? AND s.expires_at>?`).get(tokenHash(token), this.now()) as (AccountRow & {expires_at: number}) | undefined;
     return row ? { account: publicAccount(row), token, expiresAt: row.expires_at } : null;
+  }
+
+  listSessions(token: string): AccountLogin[] {
+    const session=this.verify(token);
+    if(!session)throw new AccountError(401,'Sign in required.');
+    return this.db.prepare('SELECT session_id,device_label,created_at,expires_at,token_hash FROM account_sessions WHERE owner=? AND expires_at>? ORDER BY created_at DESC,rowid DESC')
+      .all(session.account.uid,this.now()).map(row=>({id:String(row.session_id),label:String(row.device_label),createdAt:Number(row.created_at),expiresAt:Number(row.expires_at),current:row.token_hash===tokenHash(token)}))
+      .sort((a,b)=>Number(b.current)-Number(a.current));
+  }
+
+  revokeOtherSessions(token:string, target?:string): number {
+    return this.tx(()=>{
+      const session=this.verify(token);
+      if(!session)throw new AccountError(401,'Sign in required.');
+      const current=tokenHash(token);
+      if(target!==undefined){
+        if(!SESSION_ID.test(target))throw new AccountError(400,'Invalid session.');
+        const result=this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND session_id=? AND token_hash<>? AND expires_at>?').run(session.account.uid,target,current,this.now());
+        if(!result.changes)throw new AccountError(404,'Other active session not found.');
+        return Number(result.changes);
+      }
+      const result=this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash<>?').run(session.account.uid,current);
+      return Number(result.changes);
+    });
   }
 
   revoke(token: string): void {

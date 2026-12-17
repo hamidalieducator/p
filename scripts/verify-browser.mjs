@@ -178,6 +178,14 @@ try {
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Settings appearance');
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='light').click()`);
   await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='light'`),'Light appearance');
+  // A separate browser's credential gets a separate revocable session.
+  const secondLogin=await accountStore.login({username:'browser_fixture',password:'Fixture-only passphrase 2026'},'Android Chrome');
+  await evaluate(`document.querySelector('[aria-label="Refresh account logins"]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Sign out Android · Chrome"]')`),'Other signed-in browser listed');
+  await evaluate(`window.confirm=()=>true; document.querySelector('[aria-label="Sign out Android · Chrome"]').click()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Sign out Android · Chrome"]')&&document.body.textContent.includes('1 other login signed out.')`),'Other browser signed out');
+  if(accountStore.verify(secondLogin.token))throw new Error('Other browser session remained valid after revocation');
+  console.log('Account login list, individual logout and persisted server session revocation: PASS');
   const lockFit=await evaluate(`(()=>{const pin=Array.from(document.querySelectorAll('input')).find(i=>i.placeholder.includes('Screen Lock PIN'));if(!pin)return false;const button=pin.closest('form').querySelector('button');return pin.getBoundingClientRect().right<=innerWidth+1&&button.getBoundingClientRect().right<=innerWidth+1&&pin.getBoundingClientRect().width>100&&document.documentElement.scrollWidth<=innerWidth+1})()`);
   if(!lockFit)throw new Error('Screen Lock controls overflow on narrow mobile screen');
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='dark').click()`);

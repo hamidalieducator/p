@@ -66,6 +66,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const socketToUid = new Map<WebSocket, string>();
   const socketToDeviceId = new Map<WebSocket, string>();
   const socketToPcToken = new Map<WebSocket, string>();
+  const socketToOwnedToken = new Map<WebSocket,string>();
   const socketToPcValidatedAt = new Map<WebSocket, number>();
   const pairingSockets = new Map<string, Set<WebSocket>>();
   const socketToRoom = new Map<WebSocket, { roomId: string; peerId: string }>();
@@ -150,7 +151,17 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
   const ownOnly = process.env.PAKSAP_OWNED_ONLY === '1';
   if (ownOnly && !accountStore) throw new Error('PAKSAP_OWNED_ONLY requires PAKSAP_ACCOUNT_DB.');
-  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token)));
+  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token), uid=>{
+    const sockets=users.get(uid)?.sockets;
+    if(!sockets)return;
+    for(const sock of sockets){
+      const token=socketToOwnedToken.get(sock);
+      if(token&&!accountStore.verify(token)){
+        safeSend(sock,{type:'account:revoked'});
+        sock.close(4003,'Account session revoked');
+      }
+    }
+  }));
   else app.get('/api/account/capability', (_req,res) => res.json({enabled:false,version:1,legacyGoogle:true}));
 
   const pairingEngine = new PairingEngine({
@@ -341,6 +352,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           if (uid.startsWith('pk_') && accountStore) ownedProfile = accountStore.profiles.own(uid);
           deviceId = verifiedSession.deviceId;
           firebaseToken = '';
+          socketToOwnedToken.delete(ws);
           socketToPcToken.set(ws, pcToken);
           socketToPcValidatedAt.set(ws, Date.now());
         } else {
@@ -361,6 +373,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
               }
             }
             firebaseToken = idToken;
+            if(verifiedUser.authType==='owned')socketToOwnedToken.set(ws,idToken);else socketToOwnedToken.delete(ws);
             lastAuthCheck = Date.now();
           } catch {
             safeSend(ws, { type: 'auth:error', reason: 'A valid primary account sign-in is required.' });
@@ -565,7 +578,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
       // Authenticated User Events
       if (firebaseToken.startsWith('paksap_account.') && !accountStore?.verify(firebaseToken)) {
-        ws.close(4003,'Account session expired'); return;
+        safeSend(ws,{type:'account:revoked'});ws.close(4003,'Account session expired'); return;
       }
       const senderUid = socketToUid.get(ws);
       if (!senderUid) return;
@@ -798,6 +811,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
             safeSend(ws, { type: 'session:revoked', reason: 'Linked session invalid' });
             ws.close(4001, 'Session invalid');
           }
+        } else if (firebaseToken.startsWith('paksap_account.') && !accountStore?.verify(firebaseToken)) {
+          safeSend(ws,{type:'account:revoked'});ws.close(4003,'Account session expired');
         } else if (firebaseToken && Date.now() - lastAuthCheck >= 60_000) {
           const token = firebaseToken;
           const user = await pairingEngine.verifyPrimaryToken(token);
@@ -813,7 +828,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
       groupCalls.leave(ws);
-      clearInterval(revalidate);clearInterval(pingTimer);
+      clearInterval(revalidate);clearInterval(pingTimer);socketToOwnedToken.delete(ws);
       socketToPcToken.delete(ws);
       socketToPcValidatedAt.delete(ws);
       const uid = socketToUid.get(ws);
