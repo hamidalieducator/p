@@ -11,6 +11,8 @@ import {
   EyeOff,
   PhoneOff,
   Clock,
+  Download,
+  CloudUpload,
 } from 'lucide-react';
 import {
   BlockedEntry,
@@ -23,6 +25,8 @@ import {
 } from '../types/paksap';
 import { hashPin } from '../crypto/paksapCrypto';
 import { LinkedDevicesSection } from './LinkedDevicesSection';
+import {BackupPanel} from './BackupPanel';
+import {requestDeviceNotifications,notificationPermission} from '../services/deviceNotifications';
 
 interface SettingsViewProps {
   profile: UserPublicProfile;
@@ -69,6 +73,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLockNow,
   onSignOut,
 }) => {
+  const [backupMode,setBackupMode]=useState<'backup'|'restore'|null>(null);
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [about, setAbout] = useState(profile.about);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -153,7 +158,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-[#E9EDEF] break-words">Privacy, Encryption & Account</h1>
             <p className="text-sm text-[#8696A0] mt-1">
-              Manage your Paksap identity keys, WhatsApp-style privacy rules, and blocked peers.
+              Manage your PAKSAP identity, privacy settings, backups and blocked contacts.
             </p>
           </div>
           <button
@@ -165,6 +170,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
+        <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3"><h2 className="text-base font-semibold">Your device, your data</h2><p className="text-sm text-[#AEBAC1]">Chats, attachments, local contacts, block lists and private settings stay encrypted on your device. Backups are optional and encrypted before going to your own Drive.</p><div className="flex flex-wrap gap-2">{!isLinkedPcSession&&<><button onClick={()=>setBackupMode('backup')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#00A884] text-[#0B141A] font-semibold rounded-lg text-sm"><CloudUpload size={16}/> Back up to Drive</button><button onClick={()=>setBackupMode('restore')} className="px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold">Restore from Drive</button></>}<a href="/downloads.html" className="inline-flex gap-2 items-center px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold text-[#42dbc0]"><Download size={16}/> All apps & downloads</a></div></section>
+        <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">
+          <h2 className="text-base font-semibold">Messages & notifications</h2>
+          <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">Block messages from unknown contacts</p><p className="text-xs text-[#AEBAC1]">When enabled, only people already in your contacts can send you new messages.</p></div><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.blockUnknownMessages??false} onChange={e=>void onUpdatePrivateSettings({blockUnknownMessages:e.target.checked}).catch(()=>setStatusMessage('Could not save the message privacy preference.'))}/></div>
+          <button className="px-4 py-2 border border-[#34505b] rounded-lg text-sm" onClick={()=>void requestDeviceNotifications().then(s=>setStatusMessage('Notifications: '+s))}>Enable device notifications</button>
+          <p className="text-xs text-[#AEBAC1]">Current permission: {notificationPermission()}. Alerts have no message preview. Keep PAKSAP connected to receive them; a suspended or closed app cannot receive peer-to-peer messages.</p>
+        </section>
+        {backupMode&&<BackupPanel ownerId={profile.uid} initialMode={backupMode} onClose={()=>setBackupMode(null)}/>}
         {statusMessage && (
           <div className="px-4 py-2.5 bg-[#00A884]/15 border border-[#00A884]/40 rounded-lg text-xs text-[#00A884] font-medium">
             {statusMessage}
@@ -411,7 +424,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <button
               onClick={() => void handleRotateKeys()}
-              disabled={firstPartyAccount || rotatingKeys}
+              disabled title="Identity rotation is unavailable until safe migration and recovery are verified"
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingKeys ? 'animate-spin' : ''}`} />

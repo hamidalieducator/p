@@ -205,8 +205,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   // Incoming Ringing Modal
   if (call.status === 'ringing' && call.direction === 'incoming') {
     return (
-      <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-[#111B21] border border-[#2A3942] rounded-2xl p-6 text-center space-y-6 shadow-2xl">
+      <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 overflow-y-auto">
+        <div className="w-full max-w-sm bg-[#111B21] border border-[#2A3942] rounded-2xl p-3 sm:p-6 text-center space-y-6 shadow-2xl">
           <div className="flex items-center justify-center gap-1.5 text-xs text-[#00A884] font-medium">
             <Lock className="w-3.5 h-3.5" />
             <span>End-to-end encrypted {call.mediaType} call</span>
@@ -233,7 +233,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-3 pt-2">
             <button
               onClick={onDeclineCall}
               className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-[#EA4335] text-white hover:bg-red-600 transition-colors"
@@ -362,7 +362,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       )}
 
       {/* Main Stage: Video Stream or Acoustic Voice Stage */}
-      <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
         {hasRemoteVideoTrack ? (
           <video
             ref={remoteVideoRef}
@@ -420,7 +420,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
         {/* Picture-in-Picture Local Video Preview */}
         {localStream && !call.isCameraOff && (isVideo || call.isScreenSharing) && (
-          <div className="absolute bottom-24 right-5 w-40 sm:w-52 aspect-video rounded-xl overflow-hidden border border-[#2A3942] bg-[#111B21] shadow-2xl">
+          <div className="absolute bottom-4 right-2 w-28 sm:w-52 aspect-video rounded-xl overflow-hidden border border-[#2A3942] bg-[#111B21] shadow-2xl">
             <video
               ref={localVideoRef}
               autoPlay
@@ -433,8 +433,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       </div>
 
       {/* Bottom Call Controls Bar */}
-      <footer className="relative z-20 px-6 py-5 bg-gradient-to-t from-black/90 via-black/70 to-transparent flex items-center justify-center">
-        <div className="flex items-center gap-3 sm:gap-4 bg-[#111B21]/95 border border-[#2A3942] rounded-2xl px-4 py-3">
+      <footer className="relative z-20 px-2 sm:px-6 py-3 bg-gradient-to-t from-black/90 via-black/70 to-transparent flex items-center justify-center">
+        <div className="flex flex-wrap justify-center max-w-full items-center gap-1 sm:gap-4 bg-[#111B21]/95 border border-[#2A3942] rounded-2xl px-2 sm:px-4 py-3">
           <button
             onClick={onToggleSpeaker}
             aria-label={call.isSpeakerMuted ? 'Unmute speaker' : 'Mute speaker'}

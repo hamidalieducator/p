@@ -3,11 +3,23 @@ package com.paksap.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.os.Build;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.util.Base64;
+import android.widget.Toast;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -25,6 +37,13 @@ public class MainActivity extends Activity {
     private static final String APP_URL = "https://" + HOST + "/";
     private static final int MEDIA_REQUEST = 120;
     private static final int FILE_REQUEST = 121;
+    private static final int BACKUP_REQUEST = 122;
+    private static final int NOTIFICATION_REQUEST = 123;
+    private static final String MESSAGE_CHANNEL="paksap_messages";
+    private static final String CALL_CHANNEL="paksap_calls";
+    private boolean foreground=true;
+    private static final int MAX_BACKUP_BYTES=32*1024*1024;
+    private byte[] pendingBackup;
     private WebView web;
     private PermissionRequest mediaRequest;
     private ValueCallback<Uri[]> fileRequest;
@@ -42,7 +61,9 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        // Android document picker returns an explicitly user-granted content URI.
+        // Cross-origin subframe navigation and file:// access remain disabled.
+        settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -50,6 +71,15 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         WebView.setWebContentsDebuggingEnabled(false);
+        web.addJavascriptInterface(new BackupExport(),"PaksapBackup");
+        web.addJavascriptInterface(new LocalAlerts(),"PaksapAlerts");
+        if(Build.VERSION.SDK_INT>=26){
+            NotificationManager manager=getSystemService(NotificationManager.class);
+            NotificationChannel messages=new NotificationChannel(MESSAGE_CHANNEL,"Encrypted messages",NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationChannel calls=new NotificationChannel(CALL_CHANNEL,"Incoming calls",NotificationManager.IMPORTANCE_HIGH);
+            calls.enableVibration(true);
+            manager.createNotificationChannel(messages);manager.createNotificationChannel(calls);
+        }
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return !trusted(request.getUrl());
@@ -99,6 +129,54 @@ public class MainActivity extends Activity {
         if (state==null || web.restoreState(state)==null) web.loadUrl(APP_URL);
     }
 
+    private final class LocalAlerts {
+        private boolean allowed(){return Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;}
+        @JavascriptInterface public String permission(){return allowed()&&getSystemService(NotificationManager.class).areNotificationsEnabled()?"granted":"not granted";}
+        @JavascriptInterface public void requestPermission(){runOnUiThread(()->{
+            if(web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
+            if(Build.VERSION.SDK_INT>=33&&!allowed())requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION_REQUEST);
+            else if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
+                Intent settings=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);settings.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());
+                startActivity(settings);
+            }
+        });}
+        @JavascriptInterface public void post(String kind){
+            if(!"message".equals(kind)&&!"call".equals(kind))return;
+            runOnUiThread(()->{
+                if(web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))||!allowed()||foreground)return;
+                boolean call="call".equals(kind);
+                NotificationManager manager=getSystemService(NotificationManager.class);
+                Intent launch=new Intent(MainActivity.this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent target=PendingIntent.getActivity(MainActivity.this,0,launch,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                Notification.Builder builder=Build.VERSION.SDK_INT>=26?new Notification.Builder(MainActivity.this,call?CALL_CHANNEL:MESSAGE_CHANNEL):new Notification.Builder(MainActivity.this);
+                builder.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("PAKSAP").setContentText(call?"Incoming encrypted call":"New encrypted message")
+                    .setContentIntent(target).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(call?Notification.CATEGORY_CALL:Notification.CATEGORY_MESSAGE);
+                if(Build.VERSION.SDK_INT>=26&&call)builder.setTimeoutAfter(30000);
+                if(Build.VERSION.SDK_INT<26)builder.setDefaults(Notification.DEFAULT_ALL).setPriority(call?Notification.PRIORITY_HIGH:Notification.PRIORITY_DEFAULT);
+                manager.notify(call?2:1,builder.build());
+            });
+        }
+        @JavascriptInterface public void clearCall(){runOnUiThread(()->getSystemService(NotificationManager.class).cancel(2));}
+    }
+    @Override protected void onResume(){super.onResume();foreground=true;getSystemService(NotificationManager.class).cancel(1);}
+    @Override protected void onPause(){foreground=false;super.onPause();}
+    /** Only pass an already encrypted PAKSAP archive to the system's explicit
+     * Save document dialog. No passphrase, account token or cloud credential is accepted. */
+    private final class BackupExport {
+        @JavascriptInterface public void saveEncryptedBackup(String encoded,String name) {
+            if(encoded==null||encoded.length()>((long)MAX_BACKUP_BYTES*4/3+8)||name==null||!name.matches("PAKSAP-backup-[A-Za-z0-9_.-]{1,80}\\.paksap"))return;
+            byte[] payload;
+            try{payload=Base64.decode(encoded,Base64.DEFAULT);}catch(IllegalArgumentException ex){return;}
+            byte[] magic="PAKSAP-BACKUP-V1\n".getBytes(StandardCharsets.UTF_8);
+            if(payload.length<magic.length+44||payload.length>MAX_BACKUP_BYTES||!Arrays.equals(Arrays.copyOf(payload,magic.length),magic))return;
+            runOnUiThread(()->{
+                if(web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))||pendingBackup!=null)return;
+                pendingBackup=payload;
+                Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");intent.putExtra(Intent.EXTRA_TITLE,name);
+                try{startActivityForResult(intent,BACKUP_REQUEST);}catch(Exception ex){pendingBackup=null;Toast.makeText(MainActivity.this,"Could not open file save dialog",Toast.LENGTH_LONG).show();}
+            });
+        }
+    }
     private void completeMediaPermission() {
         PermissionRequest request=mediaRequest;mediaRequest=null;
         if(request==null)return;
@@ -117,6 +195,14 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==BACKUP_REQUEST){
+            byte[] payload=pendingBackup;pendingBackup=null;
+            if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&payload!=null){
+                Uri destination=data.getData();
+                new Thread(()->{boolean success=false;try(OutputStream out=getContentResolver().openOutputStream(destination,"w")){if(out!=null){out.write(payload);out.flush();success=true;}}catch(Exception ignored){}
+                    boolean saved=success;runOnUiThread(()->Toast.makeText(MainActivity.this,saved?"Encrypted backup saved to selected location":"Backup save failed. Local data is unchanged.",Toast.LENGTH_LONG).show());}).start();
+            }
+        }
         if(requestCode==FILE_REQUEST&&fileRequest!=null){
             ValueCallback<Uri[]> callback=fileRequest;fileRequest=null;
             callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode,data));
@@ -127,7 +213,8 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy(){
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
-        if(web!=null){web.destroy();web=null;}
+        pendingBackup=null;
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapAlerts");web.destroy();web=null;}
         super.onDestroy();
     }
 }

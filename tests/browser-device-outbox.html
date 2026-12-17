@@ -4,11 +4,14 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {CallOverlay} from '../src/components/CallOverlay.tsx';
-import { saveLocalMessage, readLocalMessages } from '../src/services/localEncryptedHistory.ts';
+import { saveLocalMessage, readLocalMessages, clearLocalHistory } from '../src/services/localEncryptedHistory.ts';
 import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
 import { P2PDataChannelTransport } from '../src/services/p2pDataChannel.ts';
 import { generateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope } from '../src/crypto/paksapCrypto.ts';
-import {authenticateOwned,restoreOwnedUser,ownedAccountCapability,publishOwnedProfile,getOwnedProfile,signOwnedSocketChallenge,saveOwnedIdentity,loadOwnedIdentity,mutateOwnedWorkspace,loadOwnedWorkspace,logoutOwned} from '../src/services/ownedAccountClient.ts';
+import {authenticateOwned,restoreOwnedUser,ownedAccountCapability,publishOwnedProfile,getOwnedProfile,signOwnedSocketChallenge,saveOwnedIdentity,loadOwnedIdentity,mutateOwnedWorkspace,loadOwnedWorkspace,logoutOwned,importLegacyWorkspace} from '../src/services/ownedAccountClient.ts';
+import {createDeviceBackup,restoreDeviceBackup} from '../src/services/deviceBackup.ts';
+import {getDeterministicConvId} from '../src/services/paksapPrivacy.ts';
+import {createEncryptedFileManifest,encryptFileChunk,encodeEncryptedChunk,storeEncryptedFileChunk,clearLocalFiles,downloadEncryptedFile} from '../src/services/paksapFileTransfer.ts';
 window.fixtureBootId = crypto.randomUUID();
 const owner = 'outbox_browser_alice', peer = 'outbox_browser_bob', conversationId = 'browser_test_chat';
 const check = (value, message) => { if (!value) throw new Error(message); };
@@ -107,6 +110,7 @@ window.ownedCreateTest = async () => {
   check(!document.cookie.includes('paksap_account'),'Session cookie exposed to JavaScript');
   return 'First-party registration, signed public-key directory, device-authenticated WebSocket and encrypted workspace: PASS';
 };
+window.ownedLoginForLayout=()=>authenticateOwned({username:'browser_fixture',displayName:'Browser Fixture',password:'Fixture-only passphrase 2026'},false);
 window.ownedRestoreTest = async () => {
   const user=await restoreOwnedUser();
   check(user && user.username==='browser_fixture','Owned session lost on reload');
@@ -153,6 +157,33 @@ window.videoCallTest=async()=>{
     }
     throw new Error('Remote video did not render a decoded frame');
   }finally{clearInterval(timer);local.getTracks().forEach(t=>t.stop());remote.getTracks().forEach(t=>t.stop());left.close();right.close();root.unmount();host.remove();}
+};
+window.backupTest=async()=>{
+  const owner='pk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',peer='pk_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',user={uid:owner,username:'backup_fixture'},passphrase='Backup-only passphrase 2026 #1';
+  const bundle=await generateIdentityBundle(),bob=await generateIdentityBundle();await saveOwnedIdentity(owner,bundle);
+  let imports=0;
+  const original=await importLegacyWorkspace(user,async()=>{imports++;return {contacts:[],blocked:[],calls:[],disappearing:{},settings:{ownerId:owner,email:'fixture',securityNotifications:true,defaultDisappearingSeconds:0,appLockEnabled:false,appLockPinHash:'',twoStepEnabled:false,twoStepPinHash:''}}});
+  await mutateOwnedWorkspace(user,w=>({...w,removedContacts:[peer],settings:{...w.settings,defaultDisappearingSeconds:60}}));
+  const workspace=await importLegacyWorkspace(user,async()=>{imports++;return original;});
+  check(imports===1&&workspace.removedContacts.includes(peer)&&workspace.settings.defaultDisappearingSeconds===60,'Re-import replaced local changes or removed contacts');
+  const conversationId=getDeterministicConvId(owner,peer),file=new File(['exact attachment bytes'],'fixture.txt',{type:'text/plain'});
+  const manifest=await createEncryptedFileManifest({file,conversationId,senderUid:owner,recipientUid:peer});
+  const data=encodeEncryptedChunk(await encryptFileChunk(file,manifest,0));await storeEncryptedFileChunk({conversationId,fileId:manifest.fileId,index:0,chunkCount:1,data});
+  const plaintext='PAKSAP_FILE_V1:'+JSON.stringify(manifest),env=await encryptMessageForPeer({senderUid:owner,recipientUid:peer,plaintext,ratchetCounter:1,senderIdentity:bundle,recipientEcdhPub:bob.ecdhPub});
+  const envelope={...env,id:'backup-fixture-file',senderUid:owner,recipientUid:peer,msgType:'file',status:'sent',createdAtMs:Date.now(),expiresAtMs:0};
+  await saveLocalMessage({id:owner+':'+envelope.id,conversationId,ownerId:owner,createdAt:envelope.createdAtMs,payload:{envelope,plaintext,pendingDelivery:true,verifiedSignature:true}});
+  const blob=await createDeviceBackup(owner,passphrase);
+  check(!(await blob.text()).includes('exact attachment bytes')&&!(await blob.text()).includes(owner),'Backup includes unencrypted data');
+  await clearLocalHistory(undefined,owner);await clearLocalFiles(conversationId);
+  let wrong=false;try{await restoreDeviceBackup(blob,'wrong backup passphrase')}catch{wrong=true}check(wrong&&!(await loadOwnedIdentity(owner)),'Wrong passphrase wrote data');
+  await restoreDeviceBackup(blob,passphrase,owner);
+  check((await loadOwnedIdentity(owner)).keyFingerprint===bundle.keyFingerprint,'Identity did not restore');
+  check((await loadOwnedWorkspace(user)).removedContacts.includes(peer),'Removed contact not restored');
+  check((await readLocalMessages(conversationId,owner))[0].payload.pendingDelivery===true,'Queued file did not restore');
+  check(await (await downloadEncryptedFile(manifest)).text()==='exact attachment bytes','Attachment bytes did not restore');
+  await mutateOwnedWorkspace(user,w=>({...w,settings:{...w.settings,defaultDisappearingSeconds:120}}));await restoreDeviceBackup(blob,passphrase,owner);
+  check((await loadOwnedWorkspace(user)).settings.defaultDisappearingSeconds===120,'Repeated restore overwrote newer settings');
+  return 'Encrypted backup, wrong passphrase, exact file and key recovery, removed-contact migration and non-overwriting restore: PASS';
 };
 document.querySelector('#result').textContent='Ready: run queueTest(), reload, run deliveryTest()';
 </script></body></html>

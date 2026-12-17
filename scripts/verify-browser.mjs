@@ -88,6 +88,19 @@ try {
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
   console.log(await evaluate('videoCallTest()'));
+  console.log(await evaluate('backupTest()'));
+  await evaluate('ownedLoginForLayout()');
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
+  await send('Page.navigate',{url:origin+'/'});
+  await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))"),'signed-in workspace');
+  await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Paksap Echo Vault')).click()");
+  for(const [width,height] of [[320,640],[360,740],[390,844],[768,1024],[960,720],[1440,900]]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await sleep(250);
+    const report=await evaluate(`(()=>{const form=document.querySelector('.paksap-composer'),button=form?.querySelector('[aria-label="Send encrypted message"]'),input=form?.querySelector('input[type=text]');if(!form||!button||!input)return null;const b=button.getBoundingClientRect(),i=input.getBoundingClientRect(),f=form.getBoundingClientRect();return {width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,buttonRight:b.right,buttonBottom:b.bottom,buttonWidth:b.width,inputWidth:i.width,formRight:f.right};})()`);
+    if(!report||report.scrollWidth>width+1||report.buttonRight>width+1||report.formRight>width+1||report.buttonBottom>height+1||report.buttonWidth<39||report.inputWidth<40) throw new Error('Responsive composer overflow: '+JSON.stringify(report));
+    console.log('Responsive signed-in composer '+width+'x'+height+': PASS');
+  }
   console.log('PAKSAP real-browser fixture: PASS');
 } finally {
   if(socket) socket.close();

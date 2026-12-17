@@ -86,9 +86,11 @@ export interface OwnedWorkspace {
   calls:CallRecord[];
   settings:UserPrivateSettings;
   disappearing:Record<string,number>;
+  removedContacts?:string[];
 }
-function emptyWorkspace(user:OwnedUser):OwnedWorkspace{
-  return {contacts:[],blocked:[],calls:[],disappearing:{},settings:{ownerId:user.uid,email:'@'+user.username,securityNotifications:true,
+export type WorkspaceOwner = {uid:string; username?:string; email?:string|null};
+function emptyWorkspace(user:WorkspaceOwner):OwnedWorkspace{
+  return {contacts:[],blocked:[],calls:[],disappearing:{},settings:{ownerId:user.uid,email:user.email||'@'+(user.username||'paksap'),securityNotifications:true,
     defaultDisappearingSeconds:0,appLockEnabled:false,appLockPinHash:'',twoStepEnabled:false,twoStepPinHash:''}};
 }
 function vaultId(uid:string,kind:string){return 'owned-vault:'+kind+':'+uid;}
@@ -99,22 +101,36 @@ export async function saveOwnedIdentity(uid:string,bundle:StoredIdentityBundle):
   const id=vaultId(uid,'identity');
   await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:bundle});
 }
-export async function loadOwnedWorkspace(user:OwnedUser):Promise<OwnedWorkspace>{
+export async function loadOwnedWorkspace(user:WorkspaceOwner):Promise<OwnedWorkspace>{
   const id=vaultId(user.uid,'workspace');
   return (await readLocalMessages<OwnedWorkspace>(id,user.uid))[0]?.payload||emptyWorkspace(user);
 }
 const mutations=new Map<string,Promise<unknown>>();
-export async function mutateOwnedWorkspace(user:OwnedUser,update:(workspace:OwnedWorkspace)=>OwnedWorkspace):Promise<OwnedWorkspace>{
-  const id=vaultId(user.uid,'workspace');
-  // Individual updates are serialized inside this tab; Web Locks serialize
-  // across tabs when available. Do not store unencrypted copies in localStorage.
-  const apply=async()=>{
-    const workspace=update(await loadOwnedWorkspace(user));
-    await saveLocalMessage({id,conversationId:id,ownerId:user.uid,createdAt:0,payload:workspace});
-    return workspace;
-  };
+async function withWorkspaceLock<T>(uid:string,apply:()=>Promise<T>):Promise<T>{
+  const id=vaultId(uid,'workspace');
   const work=(mutations.get(id)||Promise.resolve()).catch(()=>{}).then(()=>
     typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request(id,apply) : apply());
   mutations.set(id,work);
   try {return await work;}finally{if(mutations.get(id)===work)mutations.delete(id);}
+}
+/** Import legacy cloud data once, only after the complete read succeeds.
+ * Subsequent opens never re-import or overwrite device-local changes. */
+export async function importLegacyWorkspace(user:WorkspaceOwner,read:()=>Promise<OwnedWorkspace>):Promise<OwnedWorkspace>{
+  const id=vaultId(user.uid,'workspace');
+  return withWorkspaceLock(user.uid,async()=>{
+    const existing=(await readLocalMessages<OwnedWorkspace>(id,user.uid))[0]?.payload;
+    if(existing)return existing;
+    const workspace=await read();
+    if(workspace.settings.ownerId!==user.uid||workspace.contacts.some(c=>c.ownerId!==user.uid)||workspace.blocked.some(b=>b.ownerId!==user.uid)||workspace.calls.some(c=>c.ownerId!==user.uid))throw new Error('Imported workspace owner mismatch.');
+    await saveLocalMessage({id,conversationId:id,ownerId:user.uid,createdAt:0,payload:workspace});
+    return workspace;
+  });
+}
+export async function mutateOwnedWorkspace(user:WorkspaceOwner,update:(workspace:OwnedWorkspace)=>OwnedWorkspace):Promise<OwnedWorkspace>{
+  const id=vaultId(user.uid,'workspace');
+  return withWorkspaceLock(user.uid,async()=>{
+    const workspace=update(await loadOwnedWorkspace(user));
+    await saveLocalMessage({id,conversationId:id,ownerId:user.uid,createdAt:0,payload:workspace});
+    return workspace;
+  });
 }

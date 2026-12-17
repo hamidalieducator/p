@@ -25,6 +25,7 @@ public partial class MainWindow : Window
             await Browser.EnsureCoreWebView2Async();
             Browser.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
             Browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            Browser.CoreWebView2.Settings.UserAgent += " PAKSAPDesktop/1";
             Browser.CoreWebView2.PermissionRequested += CoreWebView2_PermissionRequested;
             ServerAddress.Text = "https://paksap-production.up.railway.app";
             NavigateToServer(ServerAddress.Text);
@@ -74,6 +75,13 @@ public partial class MainWindow : Window
 
     private void CoreWebView2_PermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
     {
+        // Only grant microphone/camera to the explicitly connected origin.
+        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var origin) ||
+            !Uri.TryCreate(Browser.CoreWebView2.Source, UriKind.Absolute, out var current) ||
+            !Uri.TryCreate(ServerAddress.Text.Trim(), UriKind.Absolute, out var configured) ||
+            origin.GetLeftPart(UriPartial.Authority) != current.GetLeftPart(UriPartial.Authority) ||
+            origin.GetLeftPart(UriPartial.Authority) != configured.GetLeftPart(UriPartial.Authority))
+        { e.State = CoreWebView2PermissionState.Deny; return; }
         if (e.PermissionKind is not (CoreWebView2PermissionKind.Camera or CoreWebView2PermissionKind.Microphone))
         {
             e.State = CoreWebView2PermissionState.Deny;

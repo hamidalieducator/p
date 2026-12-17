@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
+  Bell,
   PhoneCall,
   Users,
   Ban,
@@ -119,6 +120,15 @@ function PaksapWorkspace() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const initialRoomCode = useMemo(() => parseRoomFromHash(), []);
+  const [wideLayout,setWideLayout]=useState(()=>matchMedia('(min-width: 960px)').matches);
+  useEffect(()=>{const query=matchMedia('(min-width: 960px)');const update=()=>setWideLayout(query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update);},[]);
+  useEffect(()=>{
+    const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
+    update();document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);
+  },[engine.activePeerUid,engine.isAppLocked,navTab,wideLayout,mobileShowChat,engine.setViewedPeer]);
+  useEffect(()=>{if(!engine.lastAlert)return;const timer=window.setTimeout(engine.dismissAlert,6500);return()=>clearTimeout(timer);},[engine.lastAlert,engine.dismissAlert]);
+  const unreadTotal=Object.values(engine.unreadByPeer).reduce((sum,n)=>sum+n,0);
+
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -437,10 +447,11 @@ function PaksapWorkspace() {
   ];
 
   return (
-    <div className="h-screen w-screen bg-[#0B141A] text-[#E9EDEF] flex flex-col md:flex-row overflow-hidden">
+    <div className="paksap-workspace h-dvh w-full bg-[#0B141A] text-[#E9EDEF] flex flex-col min-[960px]:flex-row overflow-hidden">
+      {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button onClick={engine.dismissAuthError} className="underline shrink-0">Dismiss</button></div>}
       {/* Desktop Left Navigation Rail */}
-      <aside className="hidden md:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
+      <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
           <div className="w-10 h-10 rounded-xl bg-[#00A884]/15 flex items-center justify-center text-[#00A884]">
             <ShieldCheck className="w-5 h-5" />
@@ -454,7 +465,7 @@ function PaksapWorkspace() {
                   key={item.id}
                   onClick={() => {
                     setNavTab(item.id);
-                    if (item.id === 'settings') setMobileShowChat(false);
+                    setMobileShowChat(false);
                   }}
                   title={item.label}
                   aria-label={item.label}
@@ -465,6 +476,7 @@ function PaksapWorkspace() {
                   }`}
                 >
                   {item.icon}
+                  {item.id === 'chats' && unreadTotal > 0 && <span className="absolute top-0 right-0 text-[10px] bg-[#00A884] text-[#0B141A] rounded-full min-w-4 px-1">{Math.min(unreadTotal,99)}</span>}
                   {item.id === 'blocked' && engine.blockedList.length > 0 && (
                     <span className="absolute top-1.5 right-1.5 text-[10px] font-mono text-[#EA4335]">
                       {engine.blockedList.length}
@@ -534,8 +546,8 @@ function PaksapWorkspace() {
           {/* Middle Sidebar List */}
           <section
             className={`${
-              mobileShowChat ? 'hidden md:flex' : 'flex'
-            } w-full md:w-[340px] shrink-0 bg-[#111B21] border-r border-[#2A3942] flex-col min-h-0`}
+              mobileShowChat ? 'hidden min-[960px]:flex' : 'flex'
+            } w-full min-[960px]:w-[min(32vw,340px)] shrink-0 bg-[#111B21] border-r border-[#2A3942] flex-col min-h-0`}
           >
             <header className="px-4 py-3.5 bg-[#202C33] border-b border-[#2A3942] flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -578,7 +590,7 @@ function PaksapWorkspace() {
             </div>
 
             {/* List Body */}
-            <div className="flex-1 overflow-y-auto divide-y divide-[#2A3942]/60 pb-16 md:pb-0">
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#2A3942]/60">
               {navTab === 'chats' &&
                 filteredContacts.map((c) => {
                   const isSelected = activeContact?.contactUid === c.contactUid;
@@ -634,6 +646,7 @@ function PaksapWorkspace() {
                           <span className="text-[11px] font-mono text-[#8696A0] shrink-0">
                             {c.paksapCode}
                           </span>
+                          {!!engine.unreadByPeer[c.contactUid]&&<span className="bg-[#00A884] rounded-full px-2 text-xs text-[#0B141A] font-semibold shrink-0">{Math.min(engine.unreadByPeer[c.contactUid],99)}</span>}
                         </div>
                         <div className="flex items-center gap-1.5 text-xs text-[#8696A0] mt-0.5 truncate">
                           {blocked ? (
@@ -677,7 +690,7 @@ function PaksapWorkspace() {
                           key={call.id}
                           className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#182229]"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
+                          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
                             <div className="w-9 h-9 rounded-full bg-[#202C33] flex items-center justify-center shrink-0">
                               {call.outcome === 'missed' ||
                               call.outcome === 'declined' ||
@@ -827,25 +840,25 @@ function PaksapWorkspace() {
           {/* Active Chat & Call Stage */}
           <main
             className={`${
-              mobileShowChat ? 'flex' : 'hidden md:flex'
+              mobileShowChat ? 'flex' : 'hidden min-[960px]:flex'
             } flex-1 flex-col min-w-0 min-h-0 bg-[#0B141A] relative`}
           >
             {activeContact ? (
               <>
                 {/* Chat Top Bar */}
-                <header className="px-4 py-3 bg-[#202C33] border-b border-[#2A3942] flex items-center justify-between gap-4 shrink-0">
-                  <div className="flex items-center gap-3 min-w-0">
+                <header className="px-2 sm:px-4 py-3 bg-[#202C33] border-b border-[#2A3942] flex items-center justify-between gap-1 sm:gap-4 shrink-0 min-w-0">
+                  <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
                     <button
                       onClick={() => setMobileShowChat(false)}
                       aria-label="Back to chats"
-                      className="md:hidden p-1.5 text-[#8696A0] hover:text-[#E9EDEF]"
+                      className="min-[960px]:hidden p-1.5 text-[#8696A0] hover:text-[#E9EDEF]"
                     >
                       <ArrowLeft className="w-5 h-5" />
                     </button>
 
                     <button
                       onClick={() => setShowInfoDrawer((prev) => !prev)}
-                      className="flex items-center gap-3 min-w-0 text-left"
+                      className="flex items-center gap-1.5 sm:gap-3 min-w-0 text-left"
                     >
                       <div className="w-10 h-10 rounded-full bg-[#111B21] border border-[#2A3942] overflow-hidden flex items-center justify-center text-sm font-semibold text-[#E9EDEF] shrink-0">
                         {maskedActive.photoUrl ? (
@@ -883,13 +896,13 @@ function PaksapWorkspace() {
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
                     <button
                       disabled={isBlockedByMe}
                       onClick={() => void engine.startCall('video')}
                       aria-label="Start encrypted video call"
                       title={isBlockedByMe ? 'Unblock contact to call' : 'Video Call'}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-30 transition-colors"
+                      className="min-w-[34px] sm:min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-30 transition-colors"
                     >
                       <Video className="w-4 h-4 text-[#00A884]" />
                     </button>
@@ -899,7 +912,7 @@ function PaksapWorkspace() {
                       onClick={() => void engine.startCall('audio')}
                       aria-label="Start encrypted voice call"
                       title={isBlockedByMe ? 'Unblock contact to call' : 'Voice Call'}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-30 transition-colors"
+                      className="min-w-[34px] sm:min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-30 transition-colors"
                     >
                       <PhoneCall className="w-4 h-4 text-[#00A884]" />
                     </button>
@@ -908,7 +921,7 @@ function PaksapWorkspace() {
                       onClick={() => setShowSafetyModal(true)}
                       aria-label="Verify security code"
                       title="Verify Security Code"
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#8696A0] hover:text-[#E9EDEF] hover:bg-[#2A3942] transition-colors"
+                      className="min-w-[34px] sm:min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#8696A0] hover:text-[#E9EDEF] hover:bg-[#2A3942] transition-colors"
                     >
                       <Lock className="w-4 h-4" />
                     </button>
@@ -917,7 +930,7 @@ function PaksapWorkspace() {
                       onClick={() => setShowInfoDrawer((prev) => !prev)}
                       aria-label="Contact info"
                       title="Contact Info & Blocking"
-                      className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg transition-colors ${
+                      className={`min-w-[34px] sm:min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg transition-colors ${
                         showInfoDrawer
                           ? 'bg-[#2A3942] text-[#00A884]'
                           : 'text-[#8696A0] hover:text-[#E9EDEF] hover:bg-[#2A3942]'
@@ -930,7 +943,7 @@ function PaksapWorkspace() {
 
                 {/* Encrypted Message Canvas */}
                 <div
-                  className="flex-1 overflow-y-auto px-4 lg:px-10 py-5 space-y-3 bg-cover bg-center"
+                  className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-2 sm:px-4 lg:px-10 py-5 space-y-3 bg-cover bg-center"
                   style={{
                     backgroundImage: `linear-gradient(rgba(11, 20, 26, 0.88), rgba(11, 20, 26, 0.92)), url('/src/assets/images/paksap_chat_wallpaper_1797318816165.jpg')`,
                   }}
@@ -993,7 +1006,7 @@ function PaksapWorkspace() {
                         className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
-                          className={`max-w-[78%] sm:max-w-md px-3.5 py-2.5 rounded-xl border ${
+                          className={`min-w-0 max-w-[88%] sm:max-w-md px-3.5 py-2.5 rounded-xl border ${
                             isMine
                               ? 'bg-[#005C4B] border-[#00A884]/30 text-[#E9EDEF]'
                               : 'bg-[#202C33] border-[#2A3942] text-[#E9EDEF]'
@@ -1003,7 +1016,7 @@ function PaksapWorkspace() {
                             (() => {
                               const attachment = parseFileMessagePayload(m.plaintext);
                               return attachment ? (
-                                <div className="flex items-center gap-3 min-w-[190px] max-w-full">
+                                <div className="flex items-center gap-3 min-w-0 max-w-full">
                                   <div className="w-10 h-10 rounded-lg bg-[#2A3942] flex items-center justify-center shrink-0"><FileIcon className="w-5 h-5" /></div>
                                   <div className="min-w-0 flex-1">
                                     <p className="text-sm font-medium break-all">{attachment.name}</p>
@@ -1022,14 +1035,14 @@ function PaksapWorkspace() {
                               <audio
                                 controls
                                 preload="metadata"
-                                className="max-w-full min-w-[220px] h-10"
+                                className="w-56 max-w-full min-w-0 h-10"
                                 src={`data:${voicePayload.mimeType};base64,${voicePayload.data}`}
                               />
                             ) : (
                               <p className="text-sm text-[#8696A0]">Voice message could not be decoded on this device.</p>
                             )
                           ) : (
-                            <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                            <p className="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
                               {m.plaintext}
                             </p>
                           )}
@@ -1071,16 +1084,16 @@ function PaksapWorkspace() {
                 ) : (
                   <form
                     onSubmit={handleSend}
-                    className="relative px-4 py-3 bg-[#202C33] border-t border-[#2A3942] flex items-center gap-3 pb-20 md:pb-3"
+                    className="paksap-composer relative w-full min-w-0 shrink-0 px-2 sm:px-4 py-3 bg-[#202C33] border-t border-[#2A3942] flex items-center gap-1.5 sm:gap-3"
                   >
                     {fileProgress !== null && (
-                      <div className="absolute bottom-[76px] left-4 right-4 md:bottom-[64px] md:left-6 md:right-6 z-10 rounded-lg bg-[#182229] px-3 py-2 text-xs text-[#E9EDEF]">
+                      <div className="absolute bottom-full left-2 right-2 sm:left-4 sm:right-4 z-10 rounded-lg bg-[#182229] px-3 py-2 text-xs text-[#E9EDEF]">
                         Preparing encrypted local file: {fileProgress}%
                         <div className="mt-1 h-1.5 rounded bg-[#2A3942] overflow-hidden"><div className="h-full bg-[#00A884] transition-all" style={{ width: `${fileProgress}%` }} /></div>
                       </div>
                     )}
                     {composerError && (
-                      <div role="alert" className="absolute bottom-[76px] left-4 right-4 md:bottom-[64px] md:left-6 md:right-6 z-10 rounded-lg border border-red-500/40 bg-[#3A2024] px-3 py-2 text-xs text-red-200">
+                      <div role="alert" className="absolute bottom-full left-2 right-2 sm:left-4 sm:right-4 z-10 rounded-lg border border-red-500/40 bg-[#3A2024] px-3 py-2 text-xs text-red-200">
                         {composerError}
                       </div>
                     )}
@@ -1091,7 +1104,7 @@ function PaksapWorkspace() {
                       disabled={isSending || isRecordingVoice}
                       aria-label="Attach file"
                       title="Attach any file type"
-                      className="min-w-[44px] min-h-[44px] rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
+                      className="w-11 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
                     >
                       <Paperclip className="w-5 h-5" />
                     </button>
@@ -1101,7 +1114,7 @@ function PaksapWorkspace() {
                       disabled={isSending}
                       aria-label={isRecordingVoice ? 'Stop and send voice note' : 'Record voice note'}
                       title={isRecordingVoice ? 'Stop and send voice note' : 'Record voice note (up to 20 seconds)'}
-                      className={`min-w-[44px] min-h-[44px] rounded-lg flex items-center justify-center transition-colors disabled:opacity-40 ${
+                      className={`w-11 h-11 shrink-0 rounded-lg flex items-center justify-center transition-colors disabled:opacity-40 ${
                         isRecordingVoice ? 'bg-red-600 text-white' : 'bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751]'
                       }`}
                     >
@@ -1112,14 +1125,14 @@ function PaksapWorkspace() {
                       maxLength={2000}
                       value={composerText}
                       onChange={(e) => handleComposerChange(e.target.value)}
-                      placeholder="Write an end-to-end encrypted message..."
-                      className="flex-1 px-4 py-2.5 bg-[#2A3942] rounded-lg text-sm text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:ring-1 focus:ring-[#00A884]"
+                      placeholder="Message"
+                      className="flex-1 min-w-0 w-0 px-2 sm:px-4 py-2.5 bg-[#2A3942] rounded-lg text-base sm:text-sm text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:ring-1 focus:ring-[#00A884]"
                     />
                     <button
                       type="submit"
                       disabled={!composerText.trim() || isSending || isRecordingVoice}
                       aria-label="Send encrypted message"
-                      className="min-w-[44px] min-h-[44px] px-4 bg-[#00A884] text-[#0B141A] rounded-lg font-semibold flex items-center justify-center hover:bg-[#06CF9C] disabled:opacity-40 transition-colors"
+                      className="w-11 h-11 shrink-0 bg-[#00A884] text-[#0B141A] rounded-lg font-semibold flex items-center justify-center hover:bg-[#06CF9C] disabled:opacity-40 transition-colors"
                     >
                       {isSending ? <span className="text-xs">...</span> : <Send className="w-4 h-4" />}
                     </button>
@@ -1131,7 +1144,7 @@ function PaksapWorkspace() {
                 <img
                   src="/src/assets/images/paksap_empty_vault_1797318817229.jpg"
                   alt="Paksap encrypted vault"
-                  className="w-72 h-40 object-cover rounded-xl border border-[#2A3942]"
+                  className="w-72 max-w-full h-40 object-cover rounded-xl border border-[#2A3942]"
                   referrerPolicy="no-referrer"
                 />
                 <h2 className="text-xl font-semibold text-[#E9EDEF]">Paksap End-to-End Encrypted</h2>
@@ -1175,19 +1188,20 @@ function PaksapWorkspace() {
       )}
 
       {/* Mobile Bottom Tab Navigation (Hidden when inside mobile chat view) */}
-      {!mobileShowChat && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#202C33]/95 backdrop-blur-md border-t border-[#2A3942] grid grid-cols-5 h-16">
+      {(!mobileShowChat || navTab === 'settings') && (
+        <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-5">
           {navItems.map((item) => {
             const active = navTab === item.id;
             return (
               <button
                 key={item.id}
-                onClick={() => setNavTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 ${
+                onClick={() => {setNavTab(item.id);setMobileShowChat(false);}}
+                className={`relative min-w-0 flex flex-col items-center justify-center gap-1 ${
                   active ? 'text-[#00A884]' : 'text-[#8696A0]'
                 }`}
               >
                 {item.icon}
+                {item.id==='chats'&&unreadTotal>0&&<span className="absolute top-1 right-2 rounded-full bg-[#00A884] text-[#0B141A] text-[10px] px-1">{Math.min(unreadTotal,99)}</span>}
                 <span className="text-[10px] font-medium">{item.label}</span>
               </button>
             );
@@ -1232,7 +1246,7 @@ function PaksapWorkspace() {
             isOpen={showAddModal}
             onClose={() => setShowAddModal(false)}
             myPaksapCode={engine.profile.paksapCode}
-            onAddByCode={engine.addContactByCode}
+            onAddByCode={async (code,alias)=>{const result=await engine.addContactByCode(code,alias);if(result.ok){setNavTab('chats');setMobileShowChat(true);}return result;}}
             onStartDirectRoom={(roomId, mediaType) =>
               void engine.startDirectRoom(roomId, mediaType)
             }
