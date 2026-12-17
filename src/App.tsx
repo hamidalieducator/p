@@ -236,6 +236,7 @@ function PaksapWorkspace() {
     ? 'online · E2EE WebRTC test line'
     : activePresence?.typing
     ? 'typing...'
+    : !activePresence ? 'Checking connection…'
     : formatLastSeen(
         activePresence?.lastSeenAt ?? null,
         Boolean(activePresence?.online),
@@ -437,6 +438,7 @@ function PaksapWorkspace() {
 
   return (
     <div className="h-screen w-screen bg-[#0B141A] text-[#E9EDEF] flex flex-col md:flex-row overflow-hidden">
+      {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button onClick={engine.dismissAuthError} className="underline shrink-0">Dismiss</button></div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden md:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
@@ -642,7 +644,7 @@ function PaksapWorkspace() {
                               <span className="truncate">
                                 {c.isEchoBot
                                   ? 'Real WebRTC & AES-256-GCM test line'
-                                  : masked.about || 'End-to-end encrypted'}
+                                  : engine.presenceMap[c.contactUid]?.online && !engine.presenceMap[c.contactUid]?.hidden ? 'Online' : masked.about || 'End-to-end encrypted'}
                               </span>
                             </>
                           )}

@@ -82,7 +82,7 @@ export interface PairingEngineOptions {
   sessionTtlMs?: number;
   sessionSecret?: string;
   verifyOwnedAccountToken?: (token: string) => Promise<{ uid: string } | null>;
-  verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean }>;
+  verifyFirebaseIdToken?: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string }>;
   onPairingStatusPush?: (pairingId: string, payload: Record<string, unknown>) => void;
   onDeviceRevokedPush?: (uid: string, deviceId: string) => void;
   onSnapshotUpdatedPush?: (uid: string, targetDeviceId: string, encryptedSnapshot: string) => void;
@@ -109,7 +109,7 @@ export class PairingEngine {
   readonly pairingTtlMs: number;
   readonly sessionTtlMs: number;
   private readonly sessionSecret: string;
-  private readonly verifyFirebaseToken: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean }>;
+  private readonly verifyFirebaseToken: (idToken: string) => Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string }>;
   private readonly options: PairingEngineOptions;
   private readonly storage: PairingStorage;
 
@@ -138,7 +138,7 @@ export class PairingEngine {
     }
   }
 
-  async verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email?: string; emailVerified?: boolean }> {
+  async verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email?: string; emailVerified?: boolean; provider?: string; displayName?: string }> {
     if (!idToken || idToken.length > 8192) throw new Error('A valid Firebase ID token is required.');
     const verified = await this.verifyFirebaseToken(idToken);
     if (!verified.uid || !ID_REGEX.test(verified.uid)) throw new Error('Firebase ID token contains an invalid user ID.');

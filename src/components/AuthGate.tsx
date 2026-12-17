@@ -35,7 +35,7 @@ export interface PcPairedPollPayload {
 }
 
 interface AuthGateProps {
-  onSignInGoogle: () => Promise<void>;
+  onSignInGoogle: (useLegacy?:boolean) => Promise<void>;
   onSignInOwned?: (input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<void>;
   legacyGoogle?: boolean;
   onJoinDirectRoom: (roomCode: string, displayName: string, mediaType: 'audio' | 'video') => void;
@@ -436,13 +436,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <button type="submit" disabled={signingIn} className="w-full px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold text-sm disabled:opacity-50">{signingIn?'Connecting…':registerOwned?'Create Paksap account':'Sign in to Paksap'}</button>
               </form>
             )}
-            {legacyGoogle && (
+            {legacyGoogle && !navigator.userAgent.includes('PAKSAPAndroid/2') && (
               <div className="flex flex-wrap items-center gap-4 pt-2">
                 <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
-                  <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : onSignInOwned ? 'Sign in to existing Google account' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
+                  <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
                 </button>
+                {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Google sign-in creates or opens a PAKSAP account on the new account service. Older Firebase contacts and keys are not automatically transferred.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
               </div>
             )}
+            {legacyGoogle && navigator.userAgent.includes('PAKSAPAndroid/2') && <p className="text-xs text-[#AEBAC1]">Use a PAKSAP username or link this Android app via QR from a signed-in browser. Google does not permit embedded WebView sign-in.</p>}
 
             <div className="grid sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
@@ -507,7 +509,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span>Encrypted Media</span>
               </div>
               <p className="text-xs text-[#8696A0] leading-relaxed">
-                WebRTC DTLS-SRTP paired with ephemeral ECDH call SAS codes and frame ciphers.
+                WebRTC DTLS-SRTP media encryption with ephemeral ECDH call verification codes.
               </p>
             </div>
             <div id="privacy" className="space-y-1.5">

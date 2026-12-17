@@ -93,8 +93,8 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     const challenge=await received;
     return {ws,nonce:String(challenge.nonce)};
   };
-  const waitMessage=(ws:WebSocket,type:string)=>new Promise<Record<string,unknown>>((resolve,reject)=>{
-    const listener=(raw:Buffer)=>{const msg=JSON.parse(raw.toString());if(msg.type===type){clearTimeout(timer);ws.off('message',listener);resolve(msg);}};
+  const waitMessage=(ws:WebSocket,type:string,matches:(msg:Record<string,unknown>)=>boolean=()=>true)=>new Promise<Record<string,unknown>>((resolve,reject)=>{
+    const listener=(raw:Buffer)=>{const msg=JSON.parse(raw.toString());if(msg.type===type&&matches(msg)){clearTimeout(timer);ws.off('message',listener);resolve(msg);}};
     const timer=setTimeout(()=>{ws.off('message',listener);reject(new Error('Expected '+type));},2500);
     ws.on('message',listener);
   });
@@ -125,7 +125,18 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
       deviceProof:sign('sha256',Buffer.from(ownedSocketProof(session.account.uid,'phone',nonce)),{key:keys.key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')});
     const registerA=register(alice,ap.profile,bob.account.uid,a.nonce,aliceKeys);
     let ready=waitMessage(wsA,'auth:ready');wsA.send(JSON.stringify(registerA));await ready;
+    const aSeesB=waitMessage(wsA,'presence:update',m=>m.uid===bob.account.uid&&m.online===true);
+    const bSeesA=waitMessage(wsB,'presence:update',m=>m.uid===alice.account.uid&&m.online===true);
     ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid,b.nonce,bobKeys)));await ready;
+    assert.equal((await aSeesB).hidden,false);assert.equal((await bSeesA).hidden,false);
+    const pong=waitMessage(wsA,'presence:pong');wsA.send(JSON.stringify({type:'presence:ping'}));await pong;
+    // Text works over an ephemeral encrypted relay even before RTC opens.
+    const envelope={id:'message-test',senderUid:alice.account.uid,recipientUid:bob.account.uid,msgType:'text',status:'sent',ciphertext:'encrypted-ciphertext',iv:'iv',ephemeralPub:'ephemeral',signature:'signed',ratchetCounter:1,createdAtMs:Date.now(),expiresAtMs:0,plaintext:'must-not-forward'};
+    const message=waitMessage(wsB,'chat:live-envelope'),forwarded=waitMessage(wsA,'chat:live-forwarded');
+    wsA.send(JSON.stringify({type:'chat:live-envelope',targetUid:bob.account.uid,envelope}));
+    const packet=await message;assert.equal(packet.fromUid,alice.account.uid);assert.equal((packet.envelope as Record<string,unknown>).ciphertext,envelope.ciphertext);assert.equal('plaintext' in (packet.envelope as object),false);await forwarded;
+    const receipt=waitMessage(wsA,'chat:live-receipt');wsB.send(JSON.stringify({type:'chat:live-receipt',targetUid:alice.account.uid,messageId:envelope.id,status:'delivered'}));assert.equal((await receipt).fromUid,bob.account.uid);
+
     const routed=waitMessage(wsB,'rtc:offer');
     wsA.send(JSON.stringify({type:'rtc:offer',targetUid:bob.account.uid,sessionId:'test-session-12345',sdp:'local-test-sdp'}));
     assert.equal((await routed).fromUid,alice.account.uid);
@@ -144,6 +155,15 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     assert.equal((await request('/api/account/session',alice.token)).status,401);
     assert.equal((await request('/api/devices',alice.token)).status,401);
     assert.ok(store.verify(bob.token));
+    // When a recipient socket closes, presence changes without sending a message.
+    // Use a fresh valid session for Alice before checking the disconnect.
+    const aliceAgain=await store.login(credentials);
+    const aliceSocket=await wsOpen(),againReady=waitMessage(aliceSocket.ws,'auth:ready');
+    aliceSocket.ws.send(JSON.stringify(register(aliceAgain,ap.profile,bob.account.uid,aliceSocket.nonce,aliceKeys)));await againReady;
+    // Register listener before closing the last Bob socket.
+    const wentOffline=waitMessage(aliceSocket.ws,'presence:update',m=>m.uid===bob.account.uid&&m.online===false);
+    wsB.close();assert.equal((await wentOffline).hidden,false);
+
   }finally{
     for(const ws of wss.clients)ws.terminate();
     await new Promise<void>(resolve=>wss.close(()=>resolve()));
@@ -151,4 +171,26 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     store.close();
     if(old===undefined)delete process.env.PAKSAP_OWNED_ONLY;else process.env.PAKSAP_OWNED_ONLY=old;
   }
+});
+
+
+test('Google-provider identity creates a first-party account without Firestore, pins mapping and rejects impostors',async()=>{
+  const store=new OwnedAccountStore(':memory:');
+  const old=process.env.PAKSAP_OWNED_ONLY;delete process.env.PAKSAP_OWNED_ONLY;
+  const {server,wss}=await createPaksapApp({verifyFirebaseIdToken:async(token)=>{
+    if(token==='verified-google')return {uid:'firebase-google-uid',emailVerified:true,provider:'google.com',displayName:'Google Tester'};
+    if(token==='verified-other')return {uid:'other-provider',emailVerified:true,provider:'password'};
+    throw Error('invalid token');
+  }},store);
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/account/google';
+    const login=(idToken:string)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken,uid:'forged'})});
+    assert.equal((await login('forged')).status,401);
+    assert.equal((await login('verified-other')).status,401);
+    const one=await login('verified-google');assert.equal(one.status,200);
+    const first=await one.json(),second=await(await login('verified-google')).json();
+    assert.match(first.account.uid,/^pk_[a-f0-9]{32}$/);assert.equal(first.account.uid,second.account.uid);
+    assert.notEqual(first.token,second.token);assert.equal(store.verify(first.token)?.account.displayName,'Google Tester');
+  }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();if(old!==undefined)process.env.PAKSAP_OWNED_ONLY=old;}
 });

@@ -21,7 +21,7 @@ function safeRequest(req: Request): boolean {
   return true;
 }
 
-export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=true) {
+export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=true, verifyGoogle?: (token:string)=>Promise<{uid:string;emailVerified?:boolean;provider?:string;displayName?:string}>) {
   const router = express.Router();
   const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' as const, path: '/' };
   const issue = (res: Response, session: OwnedSession) => {
@@ -54,6 +54,20 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       store.revoke(previous);
       issue(res,session);
     } catch(error) { errorResponse(res,error); }
+  });
+  router.post('/google',async(req,res)=>{
+    if(!verifyGoogle||!legacyGoogle){res.status(503).json({error:'Google sign-in is not configured.'});return;}
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON requests required.'});return;}
+    try{
+      if(!store.rateLimit('google-ip',req.ip||req.socket.remoteAddress||'unknown',20,15*60_000))throw new AccountError(429,'Too many sign-in attempts.');
+      const token=req.body?.idToken;
+      if(typeof token!=='string'||!token||token.length>8192)throw new AccountError(401,'A verified Google sign-in is required.');
+      let user;
+      try{user=await verifyGoogle(token);}catch{throw new AccountError(401,'Google authentication could not be verified. Try again or use a PAKSAP account.');}
+      if(user.emailVerified!==true||user.provider!=='google.com')throw new AccountError(401,'A verified Google account is required.');
+      const session=store.loginGoogle(user.uid,user.displayName||'Paksap User');
+      store.revoke(sessionCookie(req));issue(res,session);
+    }catch(error){errorResponse(res,error);}
   });
   router.get('/session', (req,res) => {
     if (!safeRequest(req)) { res.status(403).json({error:'Same-origin request required.'}); return; }

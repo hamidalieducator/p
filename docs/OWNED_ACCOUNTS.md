@@ -18,8 +18,10 @@ without a backup, migration plan and verified clients.
 
 The account service stores only usernames, display names, salted password
 hashes, hashed session tokens, public identity keys, connection codes, limited
-public profile details and rate-limit state. There is no server message or
-file spool in the first-party path. Private identity material, contacts, block
+public profile details and rate-limit state. There is no server message or file spool. Direct WebRTC transfers are preferred;
+while a data channel is unavailable, short encrypted text envelopes and receipt
+metadata may be relayed through authenticated, online-only WebSockets. No relay
+content is persisted. Private identity material, contacts, block
 lists, settings, call history and queued delivery data use encrypted local
 storage. An undelivered item stays on its sender's device; it can only arrive
 after the sender and receiver become mutually reachable. Closing the app or
@@ -57,7 +59,11 @@ logs out. It does not replace two independent devices or a native UI test.
 
 There is no email/password recovery or automatic key recovery in this pilot.
 An existing owned account cannot silently regenerate identity keys on another
-device. QR-linked device behaviour requires separate validation. An offline
-browser restart currently requires connectivity to restore the login session.
+device. QR-linked device behaviour requires separate validation. An offline browser restart currently requires connectivity to restore the login session.
+Google-linked PAKSAP accounts use a verified Google-provider Firebase ID token
+exchange, not Firestore profile reads. Existing legacy accounts are separate;
+no identity or old contact migration occurs automatically. Android’s new
+standalone WebView client supports first-party sign-in and QR linking; embedded
+Google authentication is not enabled.
 The old Firebase SDK remains in the bundle for compatibility; owned-only mode
 disables legacy server authentication, not every legacy code dependency.

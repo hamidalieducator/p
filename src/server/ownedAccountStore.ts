@@ -68,6 +68,9 @@ export class OwnedAccountStore {
         uid TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL,
         salt BLOB NOT NULL, password_hash BLOB NOT NULL, created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS google_identities(
+        provider_uid TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE
+      );
       CREATE TABLE IF NOT EXISTS account_sessions(
         token_hash TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE,
         created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
@@ -154,6 +157,26 @@ export class OwnedAccountStore {
       if (this.findUsername(username)) throw new AccountError(409, 'This username is unavailable.');
       throw error;
     }
+    return this.mintSession(account);
+  }
+
+  // Only called after the backend validates a Google-provider Firebase token.
+  // No email-based account linking: provider subject is the stable identifier.
+  loginGoogle(providerUid:string,displayName:string):OwnedSession {
+    if(!/^[A-Za-z0-9_-]{1,128}$/.test(providerUid))throw new AccountError(401,'Invalid Google account identity.');
+    const account=this.tx(()=>{
+      const existing=this.db.prepare('SELECT a.* FROM google_identities g JOIN accounts a ON a.uid=g.owner WHERE g.provider_uid=?').get(providerUid) as AccountRow|undefined;
+      if(existing)return publicAccount(existing);
+      const uid='pk_'+randomUUID().replace(/-/g,'');
+      const username='google_'+randomBytes(10).toString('hex');
+      const clean=[...displayName.replace(/[\u0000-\u001f\u007f]/g,'').trim()].slice(0,64).join('')||'Paksap User';
+      const createdAt=this.now();
+      // Google-only accounts have no usable password. Store a random
+      // unreachable verifier rather than a generated password or provider token.
+      this.db.prepare('INSERT INTO accounts(uid,username,display_name,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)').run(uid,username,clean,randomBytes(24),randomBytes(64),createdAt);
+      this.db.prepare('INSERT INTO google_identities(provider_uid,owner) VALUES(?,?)').run(providerUid,uid);
+      return {uid,username,displayName:clean,createdAt};
+    });
     return this.mintSession(account);
   }
 
