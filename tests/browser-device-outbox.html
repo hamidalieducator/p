@@ -2,6 +2,8 @@
 <pre id="result">Ready</pre>
 <script type="module">
 import React from 'react';
+import '../src/index.css';
+import {EMPTY_CALL_STATS,configureVideoQuality,summarizeCallStats} from '../src/services/callQuality.ts';
 import {setupRelayFixture,relayCallTest,closeRelayFixture} from './browser-relay-call.mjs';
 Object.assign(window,{setupRelayFixture,relayCallTest,closeRelayFixture});
 import {createRoot} from 'react-dom/client';
@@ -207,15 +209,16 @@ window.groupCallTest=async()=>{
 };
 window.videoCallTest=async()=>{
   const left=new RTCPeerConnection({iceServers:[]}),right=new RTCPeerConnection({iceServers:[]});
-  const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
+  const canvas=document.createElement('canvas');canvas.width=720;canvas.height=1280;
   const ctx=canvas.getContext('2d');let counter=0;
-  const timer=setInterval(()=>{ctx.fillStyle=counter++%2?'#168f70':'#b64b23';ctx.fillRect(0,0,320,240)},100);
-  ctx.fillStyle='#168f70';ctx.fillRect(0,0,320,240);
+  const timer=setInterval(()=>{ctx.fillStyle=counter++%2?'#168f70':'#b64b23';ctx.fillRect(0,0,720,1280)},100);
+  ctx.fillStyle='#168f70';ctx.fillRect(0,0,720,1280);
   const local=canvas.captureStream(10),remote=new MediaStream();
   const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
   const config={callId:'video-fixture',peerUid:'fixture-peer',peerName:'Video Fixture',peerPhoto:'',mediaType:'video',direction:'outgoing',status:'connected',startedAtMs:Date.now(),sasCode:'TEST-VIDEO',frameCipherMode:'DTLS-SRTP',isMicMuted:false,isCameraOff:false,isScreenSharing:false,isSpeakerMuted:true};
   const noop=()=>{};
-  const render=()=>root.render(React.createElement(CallOverlay,{call:config,localStream:local,remoteStream:new MediaStream(remote.getTracks()),callStats:{rttMs:null,bitrateKbps:null,resolution:null},onAcceptCall:noop,onDeclineCall:noop,onHangup:noop,onToggleMic:noop,onToggleCamera:noop,onToggleSpeaker:noop,onToggleScreenShare:noop,onUpgradeToVideo:noop}));
+  let quality={...EMPTY_CALL_STATS,quality:'good',bitrateKbps:1234,receiveKbps:1500,availableKbps:3000,rttMs:70};
+  const render=()=>root.render(React.createElement(CallOverlay,{call:config,localStream:local,remoteStream:new MediaStream(remote.getTracks()),callStats:quality,onAcceptCall:noop,onDeclineCall:noop,onHangup:noop,onToggleMic:noop,onToggleCamera:noop,onToggleSpeaker:noop,onToggleScreenShare:noop,onUpgradeToVideo:noop}));
   let leftPending=[],rightPending=[];
   left.onicecandidate=e=>{if(e.candidate){if(right.remoteDescription)void right.addIceCandidate(e.candidate).catch(()=>{});else rightPending.push(e.candidate)}};
   right.onicecandidate=e=>{if(e.candidate){if(left.remoteDescription)void left.addIceCandidate(e.candidate).catch(()=>{});else leftPending.push(e.candidate)}};
@@ -227,10 +230,41 @@ window.videoCallTest=async()=>{
     for(const c of rightPending.splice(0))await right.addIceCandidate(c);
     await right.setLocalDescription(await right.createAnswer());await left.setRemoteDescription(right.localDescription);
     for(const c of leftPending.splice(0))await left.addIceCandidate(c);
+    await configureVideoQuality(left);
     for(let j=0;j<150;j++){
-      const video=host.querySelector('video');
+      const video=host.querySelector('[data-video-tile=remote] video');
       if(remote.getVideoTracks().length&&video&&video.srcObject?.getVideoTracks().some(t=>t.id===remote.getVideoTracks()[0].id)&&video.videoWidth>0&&video.readyState>=2&&video.currentTime>0){
-        return 'Real WebRTC remote video frames displayed in CallOverlay: PASS';
+        check(video.videoWidth>=480&&video.videoHeight>=640,'Portrait stream was downscaled below the HD-capable test target');
+        const initialStats=summarizeCallStats((await right.getStats()).values(),new Map(),right.connectionState,true);
+        let liveStats;
+        for(let attempt=0;attempt<10;attempt++){
+          await new Promise(r=>setTimeout(r,250));
+          liveStats=summarizeCallStats((await right.getStats()).values(),initialStats.history,right.connectionState,true).stats;
+          if(liveStats.receiveKbps>0&&liveStats.remoteResolution)break;
+        }
+        check(liveStats.receiveKbps>0&&liveStats.remoteResolution,'Actual decoded video and measured receive bitrate unavailable');
+        const wait=()=>new Promise(r=>setTimeout(r,120));
+        const stage=host.querySelector('.paksap-video-stage'),localTile=host.querySelector('[data-video-tile=local]'),remoteTile=host.querySelector('[data-video-tile=remote]');
+        const localVideo=localTile.querySelector('video');
+        check(stage.dataset.focus==='remote'&&remoteTile.offsetHeight>localTile.offsetHeight,'Default remote focus failed');
+        localTile.click();await wait();
+        check(stage.dataset.focus==='local'&&localTile.offsetHeight>remoteTile.offsetHeight,'Tap to enlarge self did not swap focus');
+        check(remoteTile.querySelector('video')===video&&localTile.querySelector('video')===localVideo,'Swapping remounted video streams');
+        remoteTile.click();await wait();
+        check(stage.dataset.focus==='remote','Tap other participant did not restore focus');
+        host.querySelector('[aria-label="Show both videos in split view"]').click();await wait();
+        check(stage.dataset.layout==='split','Split view failed');
+        const r=remoteTile.getBoundingClientRect(),l=localTile.getBoundingClientRect();
+        check(Math.abs(r.height-l.height)<3&&Math.abs(r.width-l.width)<3,'Split tiles not equally sized');
+        if(innerHeight>innerWidth)check(l.top>=r.bottom-2,'Portrait split does not stack the videos');
+        else if(innerWidth>=600)check(l.left>=r.right-2,'Landscape split did not arrange side-by-side');
+        check(Math.max(r.right,l.right)<=innerWidth+1&&Math.max(r.bottom,l.bottom)<=innerHeight+1,'Video tiles overflow viewport');
+        check(host.querySelector('.paksap-call-network').dataset.quality==='good','Green connection status missing');
+        host.querySelector('.paksap-call-network').click();await wait();
+        check(host.querySelector('.paksap-call-network-details').textContent.includes('3.0 Mbps'),'Upload capacity not displayed');
+        quality={...quality,quality:'weak',rttMs:600};render();await wait();
+        check(host.querySelector('.paksap-call-network').dataset.quality==='weak','Weak connection did not turn red');
+        return 'Real WebRTC remote video, stable tappable video tiles, responsive split view and live green/red speed indicator: PASS';
       }
       await new Promise(r=>setTimeout(r,100));
     }

@@ -119,3 +119,31 @@ html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current=
   .paksap-chat-header{gap:4px;}
   .paksap-message-bubble{max-width:94%;}
 }
+
+/* Video call canvas: preserve the true video frame and keep both views tappable. */
+.paksap-video-stage{position:relative;width:100%;height:100%;min-height:0;min-width:0;padding:4px;display:grid;gap:6px;overflow:hidden}
+.paksap-video-tile{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;border:1px solid #28423e;border-radius:16px;background:#081b1a;color:#e8f8f3;cursor:pointer;isolation:isolate;padding:0}
+.paksap-video-tile:focus-visible{outline:3px solid #65e9bd;outline-offset:-3px}
+.paksap-call-video{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain;display:block;background:#071312;pointer-events:none}
+.paksap-video-stage[data-layout=focus] .paksap-video-tile{position:absolute;inset:4px}
+.paksap-video-stage[data-layout=focus][data-focus=remote] [data-video-tile=local],
+.paksap-video-stage[data-layout=focus][data-focus=local] [data-video-tile=remote]{inset:auto max(10px,env(safe-area-inset-right)) 10px auto;width:clamp(92px,27vw,190px);aspect-ratio:9/16;max-height:48%;z-index:2;border:2px solid #6cd2b2;box-shadow:0 6px 25px #0008;border-radius:14px}
+.paksap-video-stage[data-layout=split]{grid-template-rows:minmax(0,1fr) minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+@media (orientation:landscape) and (min-width:600px){
+  .paksap-video-stage[data-layout=split]{grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .paksap-video-stage[data-layout=focus][data-focus=remote] [data-video-tile=local],
+  .paksap-video-stage[data-layout=focus][data-focus=local] [data-video-tile=remote]{aspect-ratio:16/10;width:clamp(120px,24vw,260px);max-height:50%}
+}
+.paksap-video-label{position:absolute;bottom:7px;left:7px;right:auto;max-width:calc(100% - 14px);padding:4px 9px;border-radius:8px;background:#092321d9;color:#dff8ef;font-size:11px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+.paksap-video-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;color:#a8c1b9;max-width:100%;padding:8px;text-align:center}
+.paksap-video-avatar{width:clamp(36px,12vw,96px);aspect-ratio:1;display:grid;place-items:center;border-radius:50%;background:#254940;color:#d9fff1;font-size:clamp(17px,4vw,32px);overflow:hidden}
+.paksap-video-avatar img{width:100%;height:100%;object-fit:cover}
+.paksap-call-network{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;width:100%;padding:7px 10px;border-radius:10px;background:#132b29;border:1px solid #3c5753;color:#b9cbc8;font-size:11px;line-height:1.3;text-align:left}
+.paksap-call-network[data-quality=good]{color:#91f4bc;border-color:#296447;background:#12362a}
+.paksap-call-network[data-quality=weak]{color:#ffadad;border-color:#9f4646;background:#492326}
+.paksap-call-network-status,.paksap-call-network-rates{display:flex;align-items:center;gap:6px;min-width:0}
+.paksap-call-network-status{font-weight:700}
+.paksap-call-network-rates{flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.paksap-call-network-details{position:absolute;z-index:32;left:8px;right:8px;top:calc(100% - 3px);max-width:440px;background:#102522;border:1px solid #3a625a;color:#d6e9e3;border-radius:12px;box-shadow:0 12px 32px #0009;padding:10px 12px;display:grid;gap:6px;font-size:12px}
+.paksap-call-network-details span{display:flex;justify-content:space-between;gap:8px}
+.paksap-call-network-details p{font-size:10px;color:#a8c1b9;margin:3px 0 0}

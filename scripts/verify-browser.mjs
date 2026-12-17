@@ -88,7 +88,11 @@ try {
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
   console.log(await evaluate('voiceCancelTest()'));
-  console.log(await evaluate('videoCallTest()'));
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
+  console.log('Portrait 320×640: '+await evaluate('videoCallTest()'));
+  await send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+  console.log('Landscape 1280×800: '+await evaluate('videoCallTest()'));
+  await send('Emulation.clearDeviceMetricsOverride');
   if(process.env.PAKSAP_TEST_TURN==='1'){
     console.log(await evaluate('setupRelayFixture()'));
     try{
