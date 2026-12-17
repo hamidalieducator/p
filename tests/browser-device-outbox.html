@@ -4,7 +4,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {CallOverlay} from '../src/components/CallOverlay.tsx';
-import { saveLocalMessage, readLocalMessages, clearLocalHistory } from '../src/services/localEncryptedHistory.ts';
+import { saveLocalMessage, readLocalMessages, clearLocalHistory, mutateLocalMessage } from '../src/services/localEncryptedHistory.ts';
 import { isPendingDelivery, applyDeliveryReceipt } from '../src/services/deviceOutbox.ts';
 import { P2PDataChannelTransport } from '../src/services/p2pDataChannel.ts';
 import { generateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope } from '../src/crypto/paksapCrypto.ts';
@@ -29,6 +29,21 @@ window.queueTest = async () => {
   check(rows.length === 1 && isPendingDelivery(rows[0],owner,peer),'Queue not persisted');
   check((await readLocalMessages(conversationId,peer)).length === 0,'Cross-account history leaked');
   return 'Encrypted IndexedDB save and owner isolation: PASS';
+};
+window.voiceCancelTest=async()=>{
+  const base={id:owner+':voice-cas',ownerId:owner,conversationId:'voice-cas-test',createdAt:Date.now(),payload:{pendingDelivery:true,deliveryAttempted:false}};
+  await saveLocalMessage(base);
+  const wrongOwner=await mutateLocalMessage(base.id,peer,()=>null);
+  check(!wrongOwner.changed,'Wrong account can cancel recording');
+  const [claim,cancel]=await Promise.all([
+    mutateLocalMessage(base.id,owner,p=>p.pendingDelivery?{...p,deliveryAttempted:true}:undefined),
+    mutateLocalMessage(base.id,owner,p=>p.pendingDelivery&&!p.deliveryAttempted?null:undefined)
+  ]);
+  check(claim.changed!==cancel.changed,'Send and cancellation both won');
+  const rows=await readLocalMessages(base.conversationId,owner);
+  check(claim.changed?rows[0]?.payload.deliveryAttempted===true:rows.length===0,'Atomic claim/cancel failed');
+  await clearLocalHistory(base.conversationId,owner);
+  return 'Encrypted voice cancel and send race: PASS';
 };
 window.deliveryTest = async () => {
   const rows = await read();

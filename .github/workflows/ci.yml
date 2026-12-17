@@ -100,6 +100,15 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs release-android/paksap-android.apk | tee "$RUNNER_TEMP/paksap-cert.txt"
           CERT="$(bash scripts/verify-android-certificate.sh "$RUNNER_TEMP/paksap-cert.txt")"
           [[ "$CERT" =~ ^[a-f0-9]{64}$ ]] || { echo "APK certificate verification failed"; exit 1; }
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          "$AAPT" dump badging release-android/paksap-android.apk > "$RUNNER_TEMP/paksap-badging.txt"
+          if [[ -n "${PAKSAP_ANDROID_EXPECTED_CERT:-}" ]]; then
+            EXPECTED_PACKAGE=com.paksap.messenger
+          else
+            EXPECTED_PACKAGE=com.paksap.messenger.preview
+          fi
+          grep -Fq "package: name='$EXPECTED_PACKAGE'" "$RUNNER_TEMP/paksap-badging.txt"
+          grep -Fq "launchable-activity: name='com.paksap.app.MainActivity'" "$RUNNER_TEMP/paksap-badging.txt"
           cp android/app/build/outputs/bundle/release/app-release.aab release-android/paksap-android.aab
           jarsigner -verify release-android/paksap-android.aab | tee "$RUNNER_TEMP/paksap-bundle-verification.txt"
           grep -Fq 'jar verified.' "$RUNNER_TEMP/paksap-bundle-verification.txt"
@@ -245,7 +254,7 @@ jobs:
   public-downloads:
     # Do not silently replace a downloadable APK with a different disposable signer.
     # Until a persistent, pinned certificate has been configured, keep existing files.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.outputs.android_release_ready == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.verify.outputs.android_release_ready == 'true'
     needs: [verify, windows-desktop]
     runs-on: ubuntu-latest
     permissions:
@@ -276,7 +285,7 @@ jobs:
             Android: signed standalone direct-install build, verified against the pinned persistent certificate.
             Windows: unsigned self-contained WebView2 desktop preview; extract the ZIP and run Paksap.Desktop.exe.
             iPhone/iPad: install the live web app with Safari Add to Home Screen (no signed native IPA).
-            Android has its own installation and security confirmation; no silent install. Back up old preview data before migrating to a differently signed release.
+            Android stable installs under com.paksap.messenger, separate from the earlier previews. Restore your verified encrypted backup in the new app; keep the old copy until recovery succeeds. Android controls installation confirmation and Play Protect.
             Open https://paksap-production.up.railway.app/downloads.html for instructions.
           files: downloads/*
           fail_on_unmatched_files: true

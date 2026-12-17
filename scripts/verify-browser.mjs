@@ -87,6 +87,7 @@ try {
   await ready(bootId);
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
+  console.log(await evaluate('voiceCancelTest()'));
   console.log(await evaluate('videoCallTest()'));
   console.log(await evaluate('backupTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});
@@ -139,6 +140,24 @@ try {
     if(!report||report.scrollWidth>width+1||report.buttonRight>width+1||report.formRight>width+1||report.buttonBottom>height+1||report.buttonWidth<39||report.inputWidth<40) throw new Error('Responsive composer overflow: '+JSON.stringify(report));
     console.log('Responsive signed-in composer '+width+'x'+height+': PASS');
   }
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
+  await evaluate(`(()=>{const input=document.querySelector('.paksap-composer input[type=text]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Quick tools fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate("!document.querySelector('[aria-label=\"Send encrypted message\"]').disabled"),'composer ready');
+  await evaluate("document.querySelector('[aria-label=\"Send encrypted message\"]').click()");
+  await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('main p')).some(p=>p.textContent==='Quick tools fixture')"),'test message visible');
+  await evaluate("Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.trim()==='Find').click()");
+  await waitUntil(()=>evaluate("!!document.querySelector('[aria-label=\"Find messages in this chat\"]')"),'chat search field');
+  await evaluate(`(()=>{const input=document.querySelector('[aria-label="Find messages in this chat"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Quick tools fixture');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate("document.querySelector('[aria-label=\"Find messages in this chat\"]').value==='Quick tools fixture' && !document.querySelector('main').textContent.includes('Test encrypted messaging and voice or video calls with Echo Vault.')"),'search filters message canvas');
+  await evaluate("document.querySelector('[aria-label=\"Clear chat search\"]').click()");
+  await evaluate("Array.from(document.querySelectorAll('main button')).find(b=>b.textContent.includes('Copy & save chat')).click()");
+  await waitUntil(()=>evaluate("!!document.querySelector('[aria-label=\"Chat transcript preview\"]')"),'chat export dialog');
+  const chatCopy=await evaluate(`(()=>{const preview=document.querySelector('[aria-label="Chat transcript preview"]');const dialog=document.querySelector('[aria-label="Copy or save chat"]');return {text:preview.value.includes('Quick tools fixture'),privacy:dialog.textContent.includes('not encrypted'),button:Array.from(dialog.querySelectorAll('button')).some(b=>b.textContent.includes('Save image')&&!b.disabled),fits:document.documentElement.scrollWidth<=innerWidth+1&&dialog.getBoundingClientRect().right<=innerWidth+1}})()`);
+  if(!chatCopy.text||!chatCopy.privacy||!chatCopy.button||!chatCopy.fits)throw new Error('Chat export UI regression: '+JSON.stringify(chatCopy));
+  const imageValid=await evaluate(`(async()=>{const {chatImage}=await import('/src/services/chatExport.ts');const blob=await chatImage([{id:'1',senderUid:'a',recipientUid:'b',plaintext:'Image fixture',msgType:'text',status:'read',verifiedSignature:true,ratchetCounter:0,expiresAtMs:0,createdAtMs:Date.now()}],'a','b','Fixture');const bytes=new Uint8Array(await blob.arrayBuffer());return blob.type==='image/png'&&bytes[0]===137&&bytes[1]===80&&bytes.length>100;})()`);
+  if(!imageValid)throw new Error('Local PNG copy was not generated');
+  await evaluate("document.querySelector('[aria-label=\"Close chat export\"]').click()");
+  console.log('Chat search, scoped local transcript, private export dialog at 320px and PNG image generation: PASS');
   console.log('PAKSAP real-browser fixture: PASS');
 } finally {
   if(socket) socket.close();

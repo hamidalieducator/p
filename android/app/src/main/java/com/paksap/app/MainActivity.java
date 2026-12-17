@@ -45,9 +45,14 @@ public class MainActivity extends Activity {
     private static final int FILE_REQUEST = 121;
     private static final int BACKUP_REQUEST = 122;
     private static final int NOTIFICATION_REQUEST = 123;
+    private static final int CHAT_EXPORT_REQUEST = 124;
+    private static final int MAX_CHAT_EXPORT_BYTES = 8*1024*1024;
+    private byte[] pendingChatExport;
     private static final String MESSAGE_CHANNEL="paksap_messages";
     private static final String CALL_CHANNEL="paksap_calls";
-    private boolean foreground=true;
+    private volatile boolean foreground=true;
+    private volatile boolean trustedPage=false;
+    private android.content.ClipboardManager clipboard;
     private static final int MAX_BACKUP_BYTES=32*1024*1024;
     private byte[] pendingBackup;
     private WebView web;
@@ -61,6 +66,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        clipboard=getSystemService(android.content.ClipboardManager.class);
         web = new WebView(this);
         setContentView(web);
         WebSettings settings = web.getSettings();
@@ -73,11 +79,12 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " PAKSAPAndroid/4");
+        settings.setUserAgentString(settings.getUserAgentString() + " PAKSAPAndroid/5");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         WebView.setWebContentsDebuggingEnabled(false);
         web.addJavascriptInterface(new BackupExport(),"PaksapBackup");
+        web.addJavascriptInterface(new ChatExport(),"PaksapChatExport");
         web.addJavascriptInterface(new LocalAlerts(),"PaksapAlerts");
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager manager=getSystemService(NotificationManager.class);
@@ -87,9 +94,11 @@ public class MainActivity extends Activity {
             manager.createNotificationChannel(messages);manager.createNotificationChannel(calls);
         }
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){trustedPage=trusted(Uri.parse(url==null?"":url));super.onPageStarted(view,url,icon);}
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                // Keep the same production HTTPS origin so existing local keys,
-                // cookies, IndexedDB and authenticated API calls remain valid.
+                // Keep the production HTTPS origin within this installed app.
+                // Separate Android packages intentionally have separate sandboxes;
+                // restore an encrypted backup to migrate from a legacy preview.
                 Uri url=request.getUrl();
                 if(!trusted(url)||!"GET".equals(request.getMethod()))return null;
                 String path=url.getPath();
@@ -206,10 +215,44 @@ public class MainActivity extends Activity {
             byte[] magic="PAKSAP-BACKUP-V1\n".getBytes(StandardCharsets.UTF_8);
             if(payload.length<magic.length+44||payload.length>MAX_BACKUP_BYTES||!Arrays.equals(Arrays.copyOf(payload,magic.length),magic))return;
             runOnUiThread(()->{
-                if(web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))||pendingBackup!=null)return;
+                if(web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))||pendingBackup!=null||pendingChatExport!=null)return;
                 pendingBackup=payload;
                 Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");intent.putExtra(Intent.EXTRA_TITLE,name);
                 try{startActivityForResult(intent,BACKUP_REQUEST);}catch(Exception ex){pendingBackup=null;Toast.makeText(MainActivity.this,"Could not open file save dialog",Toast.LENGTH_LONG).show();}
+            });
+        }
+    }
+    /** Chat export is explicitly requested by a user from the bundled UI. The
+     * system document picker chooses the destination; no network upload occurs. */
+    private final class ChatExport {
+        @JavascriptInterface public boolean copyChatText(String text) {
+            if(text==null||text.getBytes(StandardCharsets.UTF_8).length>250000)return false;
+            if(!foreground||!trustedPage||clipboard==null)return false;
+            try {
+                android.content.ClipData clip=android.content.ClipData.newPlainText("PAKSAP",text);
+                if(Build.VERSION.SDK_INT>=33){
+                    android.os.PersistableBundle extras=new android.os.PersistableBundle();
+                    extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true);
+                    clip.getDescription().setExtras(extras);
+                }
+                clipboard.setPrimaryClip(clip);
+                return true;
+            } catch(Exception error){return false;}
+        }
+        @JavascriptInterface public void saveChatFile(String encoded,String name,String mime) {
+            if(encoded==null||encoded.length()>((long)MAX_CHAT_EXPORT_BYTES*4/3+8)||name==null||mime==null)return;
+            boolean image=mime.equals("image/png")&&name.matches("PAKSAP-chat-[A-Za-z0-9_.-]{1,80}\\.png");
+            boolean text=mime.equals("text/plain")&&name.matches("PAKSAP-chat-[A-Za-z0-9_.-]{1,80}\\.txt");
+            if(!image&&!text)return;
+            byte[] payload;
+            try{payload=Base64.decode(encoded,Base64.DEFAULT);}catch(IllegalArgumentException ex){return;}
+            if(payload.length==0||payload.length>MAX_CHAT_EXPORT_BYTES)return;
+            if(image&&!Arrays.equals(Arrays.copyOf(payload,8),new byte[]{(byte)137,80,78,71,13,10,26,10}))return;
+            runOnUiThread(()->{
+                if(!foreground||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))||pendingBackup!=null||pendingChatExport!=null)return;
+                pendingChatExport=payload;
+                Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType(mime);intent.putExtra(Intent.EXTRA_TITLE,name);
+                try{startActivityForResult(intent,CHAT_EXPORT_REQUEST);}catch(Exception ex){pendingChatExport=null;Toast.makeText(MainActivity.this,"Could not open chat save dialog",Toast.LENGTH_LONG).show();}
             });
         }
     }
@@ -239,6 +282,14 @@ public class MainActivity extends Activity {
                     boolean saved=success;runOnUiThread(()->Toast.makeText(MainActivity.this,saved?"Encrypted backup saved to selected location":"Backup save failed. Local data is unchanged.",Toast.LENGTH_LONG).show());}).start();
             }
         }
+        if(requestCode==CHAT_EXPORT_REQUEST){
+            byte[] payload=pendingChatExport;pendingChatExport=null;
+            if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&payload!=null){
+                Uri destination=data.getData();
+                new Thread(()->{boolean success=false;try(OutputStream out=getContentResolver().openOutputStream(destination,"w")){if(out!=null){out.write(payload);out.flush();success=true;}}catch(Exception ignored){}
+                    boolean saved=success;runOnUiThread(()->Toast.makeText(MainActivity.this,saved?"Chat copy saved to selected location":"Chat save failed. Local chat is unchanged.",Toast.LENGTH_LONG).show());}).start();
+            }
+        }
         if(requestCode==FILE_REQUEST&&fileRequest!=null){
             ValueCallback<Uri[]> callback=fileRequest;fileRequest=null;
             callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode,data));
@@ -249,8 +300,8 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy(){
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
-        pendingBackup=null;
-        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapAlerts");web.destroy();web=null;}
+        pendingBackup=null;pendingChatExport=null;
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.destroy();web=null;}
         super.onDestroy();
     }
 }

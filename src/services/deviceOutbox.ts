@@ -3,6 +3,7 @@
  * attempting transport; only an acknowledgement retires the pending flag.
  */
 import type { EncryptedMessageEnvelope } from '../types/paksap';
+import type { VoiceRecallPacket,VoiceRecallState } from './voiceRecall';
 import type { LocalHistoryRecord } from './localEncryptedHistory';
 
 export type PaksapLocalMessage = {
@@ -11,6 +12,10 @@ export type PaksapLocalMessage = {
   verifiedSignature: boolean;
   fileTransferComplete?: boolean;
   pendingDelivery?: boolean;
+  deliveryAttempted?: boolean;
+  voiceUnseen?: boolean;
+  voiceRecallState?: VoiceRecallState;
+  voiceRecallRequest?: VoiceRecallPacket;
 };
 
 export function isPendingDelivery(row: LocalHistoryRecord<PaksapLocalMessage>, owner: string, peer: string, now = Date.now()): boolean {

@@ -235,3 +235,35 @@ export async function readLocalOwnerRecords(ownerId:string):Promise<LocalHistory
   for(const conversation of conversations)records.push(...await readLocalMessages(conversation,ownerId));
   return records;
 }
+
+/** Compare-and-swap an encrypted row across tabs. Crypto runs outside the
+ * IDB transaction; the random IV is the version token. Never resurrect a
+ * deleted row. undefined means no change; null means delete. */
+export async function mutateLocalMessage<T>(id:string, ownerId:string, update:(payload:T)=>T|null|undefined):Promise<{changed:boolean;payload?:T|null}> {
+  const db=await openDb();
+  try {
+    for(let attempt=0;attempt<8;attempt++){
+      const read=db.transaction(MESSAGE_STORE,'readonly'),rd=transactionDone(read);
+      const row=await requestResult(read.objectStore(MESSAGE_STORE).get(id)) as CipherRecord|undefined;
+      await rd;
+      if(!row||row.ownerId!==ownerId)return {changed:false};
+      const key=await getExistingKey(db,row.keyId||LEGACY_KEY_ID);
+      const aad=toArrayBuffer(aadFor(row.id,row.conversationId,row.createdAt));
+      const decoded=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData:aad},key,row.ciphertext))) as T;
+      const next=update(decoded);
+      if(next===undefined)return {changed:false,payload:decoded};
+      const iv=toArrayBuffer(crypto.getRandomValues(new Uint8Array(12)));
+      const ciphertext=next===null?null:await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},key,new TextEncoder().encode(JSON.stringify(next)));
+      const tx=db.transaction(MESSAGE_STORE,'readwrite'),done=transactionDone(tx),store=tx.objectStore(MESSAGE_STORE);
+      const latest=await requestResult(store.get(id)) as CipherRecord|undefined;
+      if(!latest||latest.ownerId!==ownerId){await done;return {changed:false};}
+      const prior=new Uint8Array(row.iv),current=new Uint8Array(latest.iv);
+      if(prior.length!==current.length||!prior.every((v,i)=>v===current[i])){await done;continue;}
+      if(next===null)await requestResult(store.delete(id));
+      else await requestResult(store.put({...row,iv,ciphertext:ciphertext!} satisfies CipherRecord));
+      await done;
+      return {changed:true,payload:next};
+    }
+    throw new Error('The recording changed on another tab. Please try again.');
+  }finally{db.close();}
+}

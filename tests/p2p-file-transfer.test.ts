@@ -23,7 +23,7 @@ test('sender transfers encrypted chunks over DataChannel and persists them local
   assert.match(hook, /readEncryptedFileChunk\(conversationId, manifest\.fileId, index\)/);
 });
 
-test('file sender does not write attachment messages to Firestore or relay them through WebSocket', () => {
+test('file sender does not write attachment messages to Firestore or persist them in a server mailbox', () => {
   const start = hook.indexOf('const sendFile = async');
   const end = hook.indexOf('const downloadFile = async', start);
   assert.ok(start >= 0 && end > start);
@@ -48,7 +48,7 @@ test('DataChannel file transfer applies bounded buffering and retries chunk ackn
   assert.match(transport, /FRAGMENT_KIND/);
   assert.match(transport, /pending\.received === pending\.count/);
   assert.match(hook, /attempt < 3/);
-  assert.match(hook, /20_000/);
+  assert.match(hook, /8_000/);
 });
 
 test('file chunks round-trip through AES-GCM with authenticated SHA-256 metadata', async () => {
@@ -129,7 +129,7 @@ test('DataChannel transport fragments and reassembles large application packets'
   senderChannel.peer = receiverChannel;
   receiverChannel.peer = senderChannel;
   receiverPc.ondatachannel?.({ channel: receiverChannel });
-  const payload = { kind: 'large-test', content: 'x'.repeat(120_000) };
+  const payload = { kind: 'large-test', content: 'x'.repeat(18_000) };
   sender.send('bob', payload);
   assert.deepEqual(received, payload);
   const secondPayload = { kind: 'large-backpressure-test', content: 'y'.repeat(96_000) };

@@ -103,6 +103,7 @@ export interface DecryptedMessage {
   expiresAtMs: number;
   createdAtMs: number;
   fileTransferComplete?: boolean;
+  voiceRecallState?: import('../services/voiceRecall').VoiceRecallState;
 }
 
 export interface PresenceState {
