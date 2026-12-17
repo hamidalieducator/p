@@ -12,6 +12,8 @@ import {
   CheckCircle2,
   XCircle,
   Smartphone,
+  Monitor,
+  CloudDownload,
   Copy,
   Check,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import {
   detectClientDeviceInfo,
   DeviceIdentityBundle,
 } from '../crypto/paksapCrypto';
+import {BackupPanel} from './BackupPanel';
 
 export interface PcPairedPollPayload {
   pairingId: string;
@@ -61,6 +64,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   authError,
   signingIn,
 }) => {
+  const [showBackup,setShowBackup]=useState(false);
   const [registerOwned,setRegisterOwned]=useState(false);
   const [accountUsername,setAccountUsername]=useState('');
   const [accountPassword,setAccountPassword]=useState('');
@@ -348,7 +352,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   return (
     <div className="min-h-screen bg-[#0B141A] text-[#E9EDEF] flex flex-col">
       {/* Top Bar Contract: 3 zones */}
-      <header className="flex items-center justify-between gap-8 px-6 lg:px-10 py-4 border-b border-[#2A3942] bg-[#111B21]">
+      <header className="flex flex-wrap items-center justify-between gap-3 px-4 lg:px-10 py-4 border-b border-[#2A3942] bg-[#111B21]">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           <svg
             width="24"
@@ -389,14 +393,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </a>
         </nav>
 
-        <button
+        <div className="flex flex-wrap items-center gap-2"><a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a><button onClick={()=>setShowBackup(true)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore from Drive</button><button
           onClick={() => onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
         >
           {signingIn ? 'Connecting...' : 'Sign In'}
-        </button>
+        </button></div>
       </header>
+      {showBackup&&<BackupPanel onClose={()=>setShowBackup(false)}/>}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 lg:py-14 grid lg:grid-cols-12 gap-10 items-stretch">
         {/* Left Hero Column */}
@@ -436,7 +441,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <button type="submit" disabled={signingIn} className="w-full px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold text-sm disabled:opacity-50">{signingIn?'Connecting…':registerOwned?'Create Paksap account':'Sign in to Paksap'}</button>
               </form>
             )}
-            {legacyGoogle && !navigator.userAgent.includes('PAKSAPAndroid/2') && (
+            {legacyGoogle && !/PAKSAPAndroid\/2|PAKSAPDesktop\//.test(navigator.userAgent) && (
               <div className="flex flex-wrap items-center gap-4 pt-2">
                 <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
                   <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
@@ -444,7 +449,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Google sign-in creates or opens a PAKSAP account on the new account service. Older Firebase contacts and keys are not automatically transferred.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
               </div>
             )}
-            {legacyGoogle && navigator.userAgent.includes('PAKSAPAndroid/2') && <p className="text-xs text-[#AEBAC1]">Use a PAKSAP username or link this Android app via QR from a signed-in browser. Google does not permit embedded WebView sign-in.</p>}
+            {legacyGoogle && /PAKSAPAndroid\/2|PAKSAPDesktop\//.test(navigator.userAgent) && <p className="text-xs text-[#AEBAC1]">Use a PAKSAP username or link this app via QR from a signed-in browser. Google does not permit embedded WebView sign-in.</p>}
 
             <div className="grid sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
@@ -485,7 +490,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </div>
             </div>
 
-            <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Windows, Android, iPhone and web <ArrowRight className="w-4 h-4" /></a>
+            <div className="grid sm:grid-cols-2 gap-3"><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Windows PC</div><a className="text-xs font-semibold text-[#42dbc0]" href="https://github.com/hamidalieducator/p/releases/download/downloads/paksap-windows.zip">Download desktop app</a></div><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Mac & Linux</div><a className="text-xs font-semibold text-[#42dbc0]" href="/downloads.html#desktop">Install web app</a></div></div>
+            <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Android, Windows, iPhone, Mac, Linux and web <ArrowRight className="w-4 h-4" /></a>
 
             {authError && (
               <p className="text-xs text-[#EA4335] pt-1">{authError}</p>
@@ -500,7 +506,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span>Device-local Keys</span>
               </div>
               <p className="text-xs text-[#8696A0] leading-relaxed">
-                Private keys never leave your device. QR pairing transfers only wrapped session keys.
+                Private keys stay on your device unless you create an encrypted backup or approve a protected QR device link.
               </p>
             </div>
             <div id="calls" className="space-y-1.5">

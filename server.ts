@@ -56,6 +56,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const { PairingEngine } = await import('./src/server/pairingEngine.ts');
   const app = express();
   const users = new Map<string, UserSessionRecord>();
+  // Transient reverse presence subscribers: no scan of every account at each update.
+  const presenceSubscribers=new Map<string,Set<string>>();
   const rooms = new Map<string, Map<string, RoomPeer>>();
   const socketToUid = new Map<WebSocket, string>();
   const socketToDeviceId = new Map<WebSocket, string>();
@@ -109,11 +111,18 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   function syncContactPresence(ws: WebSocket, viewer: UserSessionRecord) {
     for (const uid of viewer.contacts) sendPresence(ws,viewer.uid,uid);
   }
-  function broadcastPresenceToContacts(targetUid: string) {
-    for (const [viewerUid, viewer] of users) {
-      if (viewerUid === targetUid || !viewer.contacts.has(targetUid)) continue;
-      for (const ws of viewer.sockets) sendPresence(ws,viewerUid,targetUid);
-    }
+  function replaceContactSubscriptions(viewer:UserSessionRecord,next:Set<string>){
+    for(const target of viewer.contacts){if(next.has(target))continue;const subscribers=presenceSubscribers.get(target);subscribers?.delete(viewer.uid);if(subscribers?.size===0)presenceSubscribers.delete(target);}
+    for(const target of next){let subscribers=presenceSubscribers.get(target);if(!subscribers){subscribers=new Set();presenceSubscribers.set(target,subscribers);}subscribers.add(viewer.uid);}
+    viewer.contacts=next;
+  }
+  function broadcastPresenceToContacts(targetUid:string){
+    for(const viewerUid of presenceSubscribers.get(targetUid)||[]){const viewer=users.get(viewerUid);if(!viewer||viewerUid===targetUid)continue;for(const ws of viewer.sockets)sendPresence(ws,viewerUid,targetUid);}
+  }
+  function removeOfflineUser(record:UserSessionRecord){
+    if(record.sockets.size)return;
+    record.lastSeenAt=Date.now();broadcastPresenceToContacts(record.uid);
+    replaceContactSubscriptions(record,new Set());users.delete(record.uid);
   }
 
   // Railway terminates TLS at its proxy. Trust the single platform proxy so
@@ -353,8 +362,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           if (previousUser) {
             previousUser.sockets.delete(ws);
             if (previousUser.sockets.size === 0) {
-              previousUser.lastSeenAt = Date.now();
-              broadcastPresenceToContacts(previousUid);
+              removeOfflineUser(previousUser);
             }
           }
           socketToUid.delete(ws);
@@ -398,7 +406,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           identityKeyPub: typeof msg.identityKeyPub === 'string' ? msg.identityKeyPub.slice(0, 512) : '',
           ecdhKeyPub: typeof msg.ecdhKeyPub === 'string' ? msg.ecdhKeyPub.slice(0, 512) : '',
           privacy,
-          contacts: new Set(contactsArr),
+          contacts: new Set(),
           blocked: new Set(blockedArr),
           lastSeenAt: Date.now(),
           sockets: new Set(),
@@ -410,7 +418,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         record.identityKeyPub = typeof msg.identityKeyPub === 'string' ? msg.identityKeyPub.slice(0, 512) : record.identityKeyPub;
         record.ecdhKeyPub = typeof msg.ecdhKeyPub === 'string' ? msg.ecdhKeyPub.slice(0, 512) : record.ecdhKeyPub;
         record.privacy = privacy;
-        record.contacts = new Set(contactsArr);
+        replaceContactSubscriptions(record,new Set(contactsArr));
         record.blocked = new Set(blockedArr);
         record.lastSeenAt = Date.now();
         record.sockets.add(ws);
@@ -561,7 +569,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         const contactsArr = Array.isArray(msg.contacts)
           ? msg.contacts.filter((c): c is string => typeof c === 'string' && ID_REGEX.test(c))
           : [];
-        sender.contacts = new Set(contactsArr);
+        replaceContactSubscriptions(sender,new Set(contactsArr));
         syncContactPresence(ws,sender);
         broadcastPresenceToContacts(senderUid);
         return;
@@ -780,8 +788,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         const rec = users.get(uid);
         if (rec) {
           rec.sockets.delete(ws);
-          rec.lastSeenAt = Date.now();
-          broadcastPresenceToContacts(uid);
+          if(rec.sockets.size===0)removeOfflineUser(rec);else broadcastPresenceToContacts(uid);
         }
       }
       for (const [pid, set] of pairingSockets.entries()) {

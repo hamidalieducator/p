@@ -30,6 +30,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle
+            android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Install dependencies
         run: npm ci
@@ -88,7 +92,14 @@ jobs:
 
       - name: Build signed Android preview APK
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease
+        run: |
+          set -eo pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon assembleRelease 2>&1 | tee "$RUNNER_TEMP/android-build.log"; then exit 0; fi
+            # Retry dependency transport throttling, not deterministic compile failures.
+            if ! grep -Eq '429|Too Many Requests|Connection timed out|Read timed out' "$RUNNER_TEMP/android-build.log" || [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt*20))
+          done
 
       - name: Verify and name Android APK
         run: |

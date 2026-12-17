@@ -3,6 +3,7 @@ import {
   signCallPayload,
   deriveCallSessionSecrets
 } from '../crypto/paksapCallCrypto';
+import { notifyDevice, clearCallNotification } from '../services/deviceNotifications';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
@@ -16,15 +17,13 @@ import {
 } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
-  limit,
+  getDocFromServer,
+  getDocsFromServer,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -63,7 +62,6 @@ import {
   getOrCreateIdentityBundle,
   generateIdentityBundle,
   getOrCreatePrimaryDeviceId,
-  rotateIdentityBundle,
   StoredIdentityBundle,
   unwrapDeviceKeyBundleOnPc,
   wrapDeviceKeyBundleForPc,
@@ -82,7 +80,7 @@ const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
 import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, getOwnedProfile, publishOwnedProfile,
-  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace } from '../services/ownedAccountClient';
+  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
 type PaksapP2PPacket =
@@ -166,6 +164,17 @@ export function usePaksapEngine() {
   const [activePeerUid, setActivePeerUid] = useState<string>(ECHO_BOT_UID);
   const [disappearingSeconds, setDisappearingSeconds] = useState<number>(0);
   const [messages, setMessages] = useState<DecryptedMessage[]>([]);
+  const [unreadByPeer,setUnreadByPeer]=useState<Record<string,number>>({});
+  const [lastAlert,setLastAlert]=useState<{peerUid:string;id:string}|null>(null);
+  const viewedPeerRef=useRef('');
+  const settingsRef=useRef<UserPrivateSettings|null>(null);
+  settingsRef.current=privateSettings;
+  const setViewedPeer=useCallback((peer:string)=>{
+    viewedPeerRef.current=peer;
+    if(peer)setUnreadByPeer(previous=>{if(!previous[peer])return previous;const next={...previous};delete next[peer];return next;});
+  },[]);
+  const dismissAlert=useCallback(()=>setLastAlert(null),[]);
+
   const [echoMessages, setEchoMessages] = useState<DecryptedMessage[]>([]);
   const [ratchetCounter, setRatchetCounter] = useState<number>(1);
   const [safetyNumber, setSafetyNumber] = useState<string>('');
@@ -174,7 +183,7 @@ export function usePaksapEngine() {
   const activeIdentity: StoredIdentityBundle | null = identityBundle || pcDeviceIdentity;
   const isLinkedPcSession = Boolean(!firebaseUser && linkedPcSession);
 
-  useEffect(() => { activeUidRef.current = activeUid; deletedPeerRef.current.clear(); outboxAttemptRef.current.clear(); }, [activeUid]);
+  useEffect(() => { activeUidRef.current = activeUid; deletedPeerRef.current.clear(); outboxAttemptRef.current.clear();setUnreadByPeer({});setLastAlert(null); }, [activeUid]);
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
   useEffect(() => { peerProfilesRef.current = peerProfiles; }, [peerProfiles]);
   useEffect(() => { profileRef.current = profile; }, [profile]);
@@ -192,6 +201,9 @@ export function usePaksapEngine() {
     resolution: string | null;
   }>({ rttMs: null, bitrateKbps: null, resolution: null });
 
+  useEffect(()=>{
+    if(activeCall?.direction==='incoming'&&activeCall.status==='ringing'){void notifyDevice('call');return ()=>{void clearCallNotification();};}
+  },[activeCall?.callId,activeCall?.direction,activeCall?.status]);
   const wsRef = useRef<WebSocket | null>(null);
   const p2pTransportRef = useRef<P2PDataChannelTransport | null>(null);
   const p2pInboundQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -360,15 +372,19 @@ export function usePaksapEngine() {
 
   const applyOwnedWorkspace = (workspace: OwnedWorkspace) => {
     ownedWorkspaceRef.current=workspace;
+    deletedPeerRef.current=new Set(workspace.removedContacts||[]);
+    contactsRef.current=workspace.contacts;
+    settingsRef.current=workspace.settings;
+    blockedUidSetRef.current=new Set(workspace.blocked.map(b=>b.blockedUid));
     setContacts(workspace.contacts);
     setBlockedList(workspace.blocked);
     setCallHistory(workspace.calls);
     setPrivateSettings(workspace.settings);
   };
 
-  const updateOwnedWorkspace = async (user:OwnedUser, change:(workspace:OwnedWorkspace)=>OwnedWorkspace) => {
+  const updateOwnedWorkspace = async (user:WorkspaceOwner, change:(workspace:OwnedWorkspace)=>OwnedWorkspace) => {
     const workspace=await mutateOwnedWorkspace(user,change);
-    if(ownedUserRef.current===user)applyOwnedWorkspace(workspace);
+    if(activeUidRef.current===user.uid)applyOwnedWorkspace(workspace);
     return workspace;
   };
 
@@ -403,227 +419,70 @@ export function usePaksapEngine() {
     return()=>{stopped=true;};
   },[authReady,firebaseUser]);
 
-  // Bootstrap User Identity Keys + Firestore Public Profile + Private Settings
+  // Legacy Google accounts import private workspace once, then keep it on-device.
+  // Existing cloud records are left intact for recovery; only public directory metadata is written.
   useEffect(() => {
     if (!authReady) return;
     if (!firebaseUser) {
       if (!linkedPcSession) {
-        setProfile(null);
-        setPrivateSettings(null);
-        setIdentityBundle(null);
-        setPrimaryDeviceId(null);
-        setLinkedDevices([]);
+        setProfile(null);setPrivateSettings(null);setIdentityBundle(null);setPrimaryDeviceId(null);setLinkedDevices([]);
+        setContacts([]);setBlockedList([]);setCallHistory([]);ownedWorkspaceRef.current=null;
       }
       return;
     }
-
     if (isOwnedUser(firebaseUser)) return;
-    let cancelled = false;
-    const uid = firebaseUser.uid;
-
-    const bootstrap = async () => {
-      const bundle = await getOrCreateIdentityBundle(uid);
-      if (cancelled) return;
-      setIdentityBundle(bundle);
-
-      const paksapCode = generateDeterministicPaksapCode(uid);
-      const userDocRef = doc(db, 'users', uid);
-      const privateDocRef = doc(db, 'users', uid, 'private', 'settings');
-      const dirDocRef = doc(db, 'directory', paksapCode);
-
-      try {
-        const snap = await getDoc(userDocRef);
-        if (!snap.exists()) {
-          const initialProfile: UserPublicProfile = {
-            uid,
-            displayName: (firebaseUser.displayName || 'Paksap User').slice(0, 64),
-            paksapCode,
-            about: 'Available on Paksap E2EE',
-            photoUrl: (firebaseUser.photoURL || '').slice(0, 512),
-            identityKeyPub: bundle.identitySignPub,
-            ecdhKeyPub: bundle.ecdhPub,
-            keyFingerprint: bundle.keyFingerprint,
-            privacyLastSeen: 'everyone',
-            privacyPhoto: 'everyone',
-            privacyAbout: 'everyone',
-            privacyCalls: 'everyone',
-            readReceipts: true,
-          };
-
-          const batch = writeBatch(db);
-          batch.set(userDocRef, {
-            ...initialProfile,
-            lastSeenAt: serverTimestamp(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          batch.set(dirDocRef, {
-            code: paksapCode,
-            uid,
-            displayName: initialProfile.displayName,
-            keyFingerprint: bundle.keyFingerprint,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          batch.set(privateDocRef, {
-            ownerId: uid,
-            email: firebaseUser.email || 'user@paksap.local',
-            securityNotifications: true,
-            defaultDisappearingSeconds: 0,
-            appLockEnabled: false,
-            appLockPinHash: '',
-            twoStepEnabled: false,
-            twoStepPinHash: '',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+    const user=firebaseUser,uid=user.uid;
+    let cancelled=false, unsub:(()=>void)|undefined;
+    void (async()=>{
+      try{
+        const userDocRef=doc(db,'users',uid), paksapCode=generateDeterministicPaksapCode(uid);
+        const snap=await getDocFromServer(userDocRef);
+        // Preserve the registered key: a new browser must restore or QR-link, not rotate silently.
+        let bundle=await loadOwnedIdentity(uid);
+        const oldKey='paksap_vault_v1_'+uid;
+        if(!bundle){
+          const raw=localStorage.getItem(oldKey);
+          if(raw){const candidate=JSON.parse(raw) as StoredIdentityBundle;
+            if(!candidate.identitySignPub||!candidate.ecdhPub||!candidate.identitySignPrivJwk||!candidate.ecdhPrivJwk)throw new Error('The old local identity is damaged. Restore a backup or use the original device.');
+            bundle=candidate;
+          }else if(snap.exists())throw new Error('Your identity is on another device. Restore your backup or link this device by QR.');
+          else bundle=await generateIdentityBundle();
+        }
+        if(snap.exists()&&(snap.data().ecdhKeyPub!==bundle.ecdhPub||snap.data().identityKeyPub!==bundle.identitySignPub))throw new Error('This device does not have the registered identity. Restore a backup or use the original device.');
+        await saveOwnedIdentity(uid,bundle);
+        localStorage.removeItem(oldKey);
+        let remote=snap.exists()?snap.data() as UserPublicProfile:null;
+        if(!remote){
+          remote={uid,displayName:(user.displayName||'Paksap User').slice(0,64),paksapCode,about:'',photoUrl:'',identityKeyPub:bundle.identitySignPub,ecdhKeyPub:bundle.ecdhPub,keyFingerprint:bundle.keyFingerprint,privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true};
+          const batch=writeBatch(db);
+          batch.set(userDocRef,{...remote,lastSeenAt:serverTimestamp(),createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+          batch.set(doc(db,'directory',paksapCode),{code:paksapCode,uid,displayName:remote.displayName,keyFingerprint:bundle.keyFingerprint,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
           await batch.commit();
-        } else {
-          const existingData = snap.data() as UserPublicProfile;
-          if (existingData.ecdhKeyPub !== bundle.ecdhPub) {
-            await updateDoc(userDocRef, {
-              identityKeyPub: bundle.identitySignPub,
-              ecdhKeyPub: bundle.ecdhPub,
-              keyFingerprint: bundle.keyFingerprint,
-              updatedAt: serverTimestamp(),
-            });
-            await updateDoc(dirDocRef, {
-              displayName: existingData.displayName,
-              keyFingerprint: bundle.keyFingerprint,
-              updatedAt: serverTimestamp(),
-            });
-          }
-          const privSnap = await getDoc(privateDocRef);
-          if (!privSnap.exists()) {
-            await setDoc(privateDocRef, {
-              ownerId: uid,
-              email: firebaseUser.email || 'user@paksap.local',
-              securityNotifications: true,
-              defaultDisappearingSeconds: 0,
-              appLockEnabled: false,
-              appLockPinHash: '',
-              twoStepEnabled: false,
-              twoStepPinHash: '',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
         }
-      } catch (err) {
-        if(!cancelled)setAuthError('Older Google profile data could not be loaded. Use Continue with Google for the new account service or create a PAKSAP username.');
-      }
-    };
-
-    void bootstrap();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, firebaseUser]);
-
-  // Firestore Real-time Listeners (Profile, Private Settings, Contacts, Blocked, Calls)
-  useEffect(() => {
-    if (!authReady || !firebaseUser || isOwnedUser(firebaseUser)) return;
-    const uid = firebaseUser.uid;
-
-    const unsubProfile = onSnapshot(
-      doc(db, 'users', uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as UserPublicProfile);
-        }
-      },
-      () => setAuthError('Older Google account data is unavailable. Please try the new Google account option.')
-    );
-
-    let initialLockEvaluated = false;
-    const unsubPrivate = onSnapshot(
-      doc(db, 'users', uid, 'private', 'settings'),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as UserPrivateSettings;
-          setPrivateSettings(data);
-          if (!initialLockEvaluated) {
-            initialLockEvaluated = true;
-            if (data.appLockEnabled && data.appLockPinHash) {
-              setIsAppLocked(true);
-            }
-          }
-        }
-      },
-      () => setAuthError('Older Google account data is unavailable. Please try the new Google account option.')
-    );
-
-    const contactsQuery = query(
-      collection(db, 'users', uid, 'contacts'),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
-    const unsubContacts = onSnapshot(
-      contactsQuery,
-      (snap) => {
-        const items: ContactEntry[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<ContactEntry, 'id'>),
-        }));
-        setContacts(items);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/contacts`)
-    );
-
-    const blockedQuery = query(
-      collection(db, 'users', uid, 'blocked'),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
-    const unsubBlocked = onSnapshot(
-      blockedQuery,
-      (snap) => {
-        setBlockedList(snap.docs.map((d) => d.data() as BlockedEntry));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/blocked`)
-    );
-
-    const callsQuery = query(
-      collection(db, 'users', uid, 'calls'),
-      where('ownerId', '==', uid),
-      orderBy('createdAt', 'desc'),
-      limit(50)
-    );
-    const unsubCalls = onSnapshot(
-      callsQuery,
-      (snap) => {
-        const rows: CallRecord[] = snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          const createdAtMs = readFirestoreTimestampMillis(
-            data.createdAt,
-            readFirestoreTimestampMillis(data.createdAtMs, Date.now())
-          );
-          return {
-            id: d.id,
-            ownerId: String(data.ownerId || uid),
-            peerUid: String(data.peerUid || ''),
-            peerName: String(data.peerName || 'Unknown'),
-            mediaType: data.mediaType === 'video' ? 'video' : 'audio',
-            direction: data.direction === 'incoming' ? 'incoming' : 'outgoing',
-            outcome: (data.outcome as CallRecord['outcome']) || 'connected',
-            durationSeconds: Number(data.durationSeconds || 0),
-            sasCode: String(data.sasCode || ''),
-            createdAtMs,
-          };
+        const workspace=await importLegacyWorkspace(user,async()=>{
+          const [settings,contacts,blocked,calls,asA,asB]=await Promise.all([
+            getDocFromServer(doc(db,'users',uid,'private','settings')),
+            getDocsFromServer(query(collection(db,'users',uid,'contacts'),where('ownerId','==',uid))),
+            getDocsFromServer(query(collection(db,'users',uid,'blocked'),where('ownerId','==',uid))),
+            getDocsFromServer(query(collection(db,'users',uid,'calls'),where('ownerId','==',uid))),
+            getDocsFromServer(query(collection(db,'conversations'),where('participantA','==',uid))),
+            getDocsFromServer(query(collection(db,'conversations'),where('participantB','==',uid))),
+          ]);
+          const old=settings.data() as Partial<UserPrivateSettings>|undefined;
+          const disappearing:Record<string,number>={};
+          for(const row of [...asA.docs,...asB.docs]){const value=row.data().disappearingSeconds;if(Number.isSafeInteger(value)&&value>=0)disappearing[row.id]=value;}
+          return {settings:{ownerId:uid,email:user.email||'',securityNotifications:old?.securityNotifications??true,defaultDisappearingSeconds:old?.defaultDisappearingSeconds??0,appLockEnabled:old?.appLockEnabled??false,appLockPinHash:old?.appLockPinHash??'',twoStepEnabled:old?.twoStepEnabled??false,twoStepPinHash:old?.twoStepPinHash??''},
+            contacts:contacts.docs.map(d=>({...(d.data() as Omit<ContactEntry,'id'>),id:d.id})),blocked:blocked.docs.map(d=>d.data() as BlockedEntry),
+            calls:calls.docs.map(d=>{const data=d.data();return {id:d.id,ownerId:String(data.ownerId),peerUid:String(data.peerUid||''),peerName:String(data.peerName||'Unknown'),mediaType:data.mediaType==='video'?'video' as const:'audio' as const,direction:data.direction==='incoming'?'incoming' as const:'outgoing' as const,outcome:data.outcome as CallRecord['outcome'],durationSeconds:Number(data.durationSeconds||0),sasCode:String(data.sasCode||''),createdAtMs:readFirestoreTimestampMillis(data.createdAt,readFirestoreTimestampMillis(data.createdAtMs,Date.now()))};}).sort((a,b)=>b.createdAtMs-a.createdAtMs),disappearing};
         });
-        setCallHistory(rows);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/calls`)
-    );
-
-    return () => {
-      unsubProfile();
-      unsubPrivate();
-      unsubContacts();
-      unsubBlocked();
-      unsubCalls();
-    };
-  }, [authReady, firebaseUser, primaryDeviceId]);
+        if(cancelled)return;
+        setIdentityBundle(bundle);setProfile(remote);applyOwnedWorkspace(workspace);
+        if(workspace.settings.appLockEnabled&&workspace.settings.appLockPinHash)setIsAppLocked(true);
+        unsub=onSnapshot(userDocRef,profileSnap=>{if(!cancelled&&profileSnap.exists())setProfile(profileSnap.data() as UserPublicProfile);},()=>{if(!cancelled)setAuthError('Older public profile is temporarily unavailable.');});
+      }catch(error){if(!cancelled)setAuthError(error instanceof Error?error.message:'Older account data could not be migrated. Your existing records have not been changed.');}
+    })();
+    return()=>{cancelled=true;unsub?.();};
+  },[authReady,firebaseUser]);
 
   // Register primary device and sync the authoritative server device list.
   const refreshServerDevices = useCallback(async () => {
@@ -845,63 +704,22 @@ export function usePaksapEngine() {
     ).then(setSafetyNumber);
   }, [activeIdentity, activeUid, selectedContact, echoBundle]);
 
-  // Load persisted Echo messages from localStorage
-  useEffect(() => {
-    if (!activeUid) {
-      setEchoMessages([]);
-      return;
-    }
-    if (isLinkedPcSession) {
-      setEchoMessages((prev) =>
-        prev.length > 0
-          ? prev
-          : [
-              {
-                id: 'welcome_e2ee_pc',
-                senderUid: ECHO_BOT_UID,
-                recipientUid: activeUid,
-                plaintext:
-                  'Linked PC session active with independent P-256 cryptographic keys. Messages and calls here use AES-256-GCM and DTLS-SRTP.',
-                msgType: 'key_notice',
-                status: 'read',
-                verifiedSignature: true,
-                ratchetCounter: 0,
-                expiresAtMs: 0,
-                createdAtMs: Date.now(),
-              },
-            ]
-      );
-      return;
-    }
-    try {
-      const raw = localStorage.getItem(`paksap_echo_msgs_${activeUid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as DecryptedMessage[];
-        const now = Date.now();
-        setEchoMessages(parsed.filter((m) => m.expiresAtMs === 0 || m.expiresAtMs > now));
-      } else {
-        setEchoMessages([
-          {
-            id: 'welcome_e2ee',
-            senderUid: ECHO_BOT_UID,
-            recipientUid: activeUid,
-            plaintext:
-              'Messages and calls in this chat are end-to-end encrypted with ECDH P-256 and AES-256-GCM. Place a voice or video call anytime to test live WebRTC encryption, or block this contact to verify WhatsApp blocking rules.',
-            msgType: 'key_notice',
-            status: 'read',
-            verifiedSignature: true,
-            ratchetCounter: 0,
-            expiresAtMs: 0,
-            createdAtMs: Date.now(),
-          },
-        ]);
-      }
-    } catch {
-      setEchoMessages([]);
-    }
-  }, [activeUid, isLinkedPcSession]);
+  // Echo test messages use the same encrypted account-local vault. Import old plaintext once.
+  useEffect(()=>{
+    let cancelled=false;
+    if(!activeUid){setEchoMessages([]);return;}
+    const uid=activeUid,id='owned-vault:echo:'+uid;
+    const welcome:DecryptedMessage={id:'welcome_e2ee',senderUid:ECHO_BOT_UID,recipientUid:uid,plaintext:'Test encrypted messaging and voice or video calls with Echo Vault.',msgType:'key_notice',status:'read',verifiedSignature:true,ratchetCounter:0,expiresAtMs:0,createdAtMs:Date.now()};
+    if(isLinkedPcSession){setEchoMessages([welcome]);return;}
+    void(async()=>{try{
+      let existing=(await readLocalMessages<DecryptedMessage[]>(id,uid))[0]?.payload;
+      if(!existing){const raw=localStorage.getItem('paksap_echo_msgs_'+uid);if(raw){existing=JSON.parse(raw);if(!Array.isArray(existing))throw new Error('Invalid Echo history.');await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:existing});localStorage.removeItem('paksap_echo_msgs_'+uid);}}
+      if(!cancelled)setEchoMessages((existing||[welcome]).filter(m=>!m.expiresAtMs||m.expiresAtMs>Date.now()));
+    }catch{if(!cancelled)setAuthError('Local Echo history could not be opened. No original history was deleted.');}})();
+    return()=>{cancelled=true;};
+  },[activeUid,isLinkedPcSession]);
 
-  // Helper to log call record to Firestore
+  // Save call records only in the encrypted device workspace
   const logCallRecord = useCallback(
     async (params: {
       peerUid: string;
@@ -914,26 +732,8 @@ export function usePaksapEngine() {
     }) => {
       if (!firebaseUser) return;
       const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      if(isOwnedUser(firebaseUser)){
-        const user=firebaseUser;
-        try {await updateOwnedWorkspace(user,w=>({...w,calls:[{id:callId,ownerId:user.uid,...params,createdAtMs:Date.now()},...w.calls].slice(0,500)}));}catch{/* Local log failure must not interrupt calls. */}
-        return;
-      }
-      try {
-        await setDoc(doc(db, 'users', firebaseUser.uid, 'calls', callId), {
-          ownerId: firebaseUser.uid,
-          peerUid: params.peerUid,
-          peerName: params.peerName.slice(0, 64),
-          mediaType: params.mediaType,
-          direction: params.direction,
-          outcome: params.outcome,
-          durationSeconds: Math.min(86400, Math.max(0, Math.round(params.durationSeconds))),
-          sasCode: params.sasCode.slice(0, 32),
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Ignore logging failures on disconnect
-      }
+      const user=firebaseUser;
+      try {await updateOwnedWorkspace(user,w=>({...w,calls:[{id:callId,ownerId:user.uid,...params,createdAtMs:Date.now()},...w.calls]}));}catch{/* Local log failure must not interrupt calls. */}
     },
     [firebaseUser]
   );
@@ -1056,6 +856,8 @@ export function usePaksapEngine() {
     }
 
     if (packet.kind !== 'paksap:message:v1' || !isP2PEnvelope(packet.envelope)) return;
+    const unknown= !contactsRef.current.some(contact=>contact.contactUid===peerUid);
+    if(unknown&&settingsRef.current?.blockUnknownMessages)return;
     const envelope = packet.envelope;
     if (envelope.senderUid !== peerUid || envelope.recipientUid !== ownerUid) return;
     if (envelope.expiresAtMs > 0 && envelope.expiresAtMs <= Date.now()) return;
@@ -1063,8 +865,13 @@ export function usePaksapEngine() {
       contactsRef.current.find((contact) => contact.contactUid === peerUid)?.identityKeyPub;
     let incomingProfile:UserPublicProfile|null=null;
     const ownedUser=ownedUserRef.current;
-    if(!senderKey&&ownedUser&&ownedUser.uid===ownerUid&&peerUid.startsWith('pk_')){
+    if((!senderKey||unknown)&&ownedUser&&ownedUser.uid===ownerUid&&peerUid.startsWith('pk_')){
       try{incomingProfile=await lookupOwnedPeer(ownedUser,'uid',peerUid);senderKey=incomingProfile.identityKeyPub;}catch{return;}
+    }
+    // Legacy authenticated accounts also accept the first message from a
+    // real directory identity. The signed envelope is verified before adding it.
+    if((!senderKey||unknown)&&firebaseUser&&!isOwnedUser(firebaseUser)&&firebaseUser.uid===ownerUid){
+      try{const snap=await getDoc(doc(db,'users',peerUid));if(snap.exists()){incomingProfile=snap.data() as UserPublicProfile;if(incomingProfile.uid!==peerUid)return;senderKey=incomingProfile.identityKeyPub;}}catch{return;}
     }
     if (!senderKey) return;
 
@@ -1077,16 +884,20 @@ export function usePaksapEngine() {
       });
       if (!decrypted.verifiedSignature) return;
       if(activeUidRef.current!==ownerUid)return;
-      if(incomingProfile&&ownedUser&&!contactsRef.current.some(c=>c.contactUid===peerUid)){
+      if(deletedPeerRef.current.has(peerUid)||blockedUidSetRef.current.has(peerUid)||(unknown&&settingsRef.current?.blockUnknownMessages))return;
+      const workspaceUser=ownedUser||(firebaseUser&&firebaseUser.uid===ownerUid?firebaseUser:null);
+      if(incomingProfile&&workspaceUser&&!contactsRef.current.some(c=>c.contactUid===peerUid)){
         const peer=incomingProfile;
         const contact:ContactEntry={id:peer.uid,ownerId:ownerUid,contactUid:peer.uid,alias:peer.displayName,paksapCode:peer.paksapCode,
           verifiedFingerprint:peer.keyFingerprint,isVerified:false,isMuted:false,photoUrl:peer.photoUrl,about:peer.about,
           ecdhKeyPub:peer.ecdhKeyPub,identityKeyPub:peer.identityKeyPub,liveKeyFingerprint:peer.keyFingerprint,
           privacyLastSeen:peer.privacyLastSeen,privacyPhoto:peer.privacyPhoto,privacyAbout:peer.privacyAbout,privacyCalls:peer.privacyCalls,readReceipts:peer.readReceipts};
-        await updateOwnedWorkspace(ownedUser,w=>w.contacts.some(c=>c.contactUid===peerUid)?w:{...w,contacts:[...w.contacts,contact]});
+        await updateOwnedWorkspace(workspaceUser,w=>w.contacts.some(c=>c.contactUid===peerUid)||(w.removedContacts||[]).includes(peerUid)||w.settings.blockUnknownMessages?w:{...w,contacts:[...w.contacts,contact]});
       }
+      if(deletedPeerRef.current.has(peerUid)||blockedUidSetRef.current.has(peerUid)||(unknown&&ownedWorkspaceRef.current?.settings.blockUnknownMessages))return;
       const isActiveConversation = activePeerUidRef.current === peerUid;
-      const nextStatus: EncryptedMessageEnvelope['status'] = isActiveConversation && profileRef.current?.readReceipts
+      const isViewed=isActiveConversation&&viewedPeerRef.current===peerUid&&document.visibilityState==='visible';
+      const nextStatus: EncryptedMessageEnvelope['status'] = isViewed && profileRef.current?.readReceipts
         ? 'read' : 'delivered';
       const storedEnvelope = { ...envelope, status: nextStatus };
       const conversationId = getDeterministicConvId(ownerUid, peerUid);
@@ -1113,6 +924,13 @@ export function usePaksapEngine() {
           verifiedSignature: true, ratchetCounter: envelope.ratchetCounter,
           expiresAtMs: envelope.expiresAtMs, createdAtMs: envelope.createdAtMs,
         }].sort((a, b) => a.createdAtMs - b.createdAtMs));
+      }
+      if(activeUidRef.current===ownerUid&&!isViewed){
+        setUnreadByPeer(prev=>({...prev,[peerUid]:Math.min(999,(prev[peerUid]||0)+1)}));
+        if(!contactsRef.current.find(c=>c.contactUid===peerUid)?.isMuted){
+          setLastAlert({peerUid,id:envelope.id});
+          void notifyDevice('message');
+        }
       }
       if(envelope.msgType!=='file')receipt(envelope.id,nextStatus==='read'?'read':'delivered');
     } catch (error) {
@@ -1759,7 +1577,7 @@ export function usePaksapEngine() {
 
   const signInWithGoogle = async (useLegacy=false) => {
     if(!legacyGoogle){setAuthError('Use your PAKSAP account to sign in.');return;}
-    if(navigator.userAgent.includes('PAKSAPAndroid/2')){setAuthError('Google blocks sign-in inside Android WebViews. Use a PAKSAP username or link this app by QR from your signed-in browser.');return;}
+    if(/PAKSAPAndroid\/2|PAKSAPDesktop\//.test(navigator.userAgent)){setAuthError('Google sign-in requires a supported browser. Use a PAKSAP username or link this app by QR from your signed-in browser.');return;}
     setAuthError('');setSigningIn(true);
     const exchange=ownedEnabled&&!useLegacy;
     googleExchangeRef.current=exchange;
@@ -1823,7 +1641,7 @@ export function usePaksapEngine() {
           photoUrl:peer.photoUrl,about:peer.about,ecdhKeyPub:peer.ecdhKeyPub,identityKeyPub:peer.identityKeyPub,
           liveKeyFingerprint:peer.keyFingerprint,privacyLastSeen:peer.privacyLastSeen,privacyPhoto:peer.privacyPhoto,
           privacyAbout:peer.privacyAbout,privacyCalls:peer.privacyCalls,readReceipts:peer.readReceipts};
-        await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==peer.uid),contact]}));
+        await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==peer.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==peer.uid)}));
         deletedPeerRef.current.delete(peer.uid);setActivePeerUid(peer.uid);
         return {ok:true};
       }
@@ -1835,17 +1653,9 @@ export function usePaksapEngine() {
       const peerSnap = await getDoc(doc(db, 'users', dir.uid));
       const peerData = peerSnap.exists() ? (peerSnap.data() as UserPublicProfile) : null;
 
-      await setDoc(doc(db, 'users', firebaseUser.uid, 'contacts', dir.uid), {
-        ownerId: firebaseUser.uid,
-        contactUid: dir.uid,
-        alias: (alias || peerData?.displayName || dir.displayName).slice(0, 64),
-        paksapCode: cleanCode,
-        verifiedFingerprint: dir.keyFingerprint,
-        isVerified: false,
-        isMuted: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const user=firebaseUser;
+      const contact:ContactEntry={id:dir.uid,ownerId:user.uid,contactUid:dir.uid,alias:(alias||peerData?.displayName||dir.displayName).slice(0,64),paksapCode:cleanCode,verifiedFingerprint:dir.keyFingerprint,isVerified:false,isMuted:false};
+      await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==dir.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==dir.uid)}));
       deletedPeerRef.current.delete(dir.uid);
       setActivePeerUid(dir.uid);
       return { ok: true };
@@ -1948,13 +1758,9 @@ export function usePaksapEngine() {
       };
 
       setRatchetCounter(nextCounter);
-      setEchoMessages((prev) => {
-        const next = [...prev, userMsg, botMsg];
-        if (!isLinkedPcSession) {
-          localStorage.setItem(`paksap_echo_msgs_${activeUid}`, JSON.stringify(next));
-        }
-        return next;
-      });
+      const next=[...echoMessages,userMsg,botMsg];
+      if(!isLinkedPcSession){const id='owned-vault:echo:'+activeUid;try{await saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:next});}catch{return {ok:false,error:'Echo message could not be saved on this device.'};}}
+      if(activeUidRef.current===activeUid)setEchoMessages(next);
       return { ok: true };
     }
 
@@ -2721,41 +2527,14 @@ export function usePaksapEngine() {
   };
 
   // Blocking, Unblocking, Privacy, Profile, and Key Rotation
-  const blockUser = async (params: {
-    targetUid: string;
-    displayName: string;
-    reason: string;
-    report: boolean;
-  }) => {
-    if (!firebaseUser) return;
-    try {
-      if(isOwnedUser(firebaseUser)){
-        const user=firebaseUser;
-        p2pTransportRef.current?.closePeer(params.targetUid);
-        await updateOwnedWorkspace(user,w=>({...w,blocked:[...w.blocked.filter(b=>b.blockedUid!==params.targetUid),{ownerId:user.uid,blockedUid:params.targetUid,displayName:params.displayName,reason:params.reason,reported:params.report,createdAt:Date.now()}]}));
-        return;
-      }
-      await setDoc(doc(db, 'users', firebaseUser.uid, 'blocked', params.targetUid), {
-        ownerId: firebaseUser.uid,
-        blockedUid: params.targetUid,
-        displayName: params.displayName.slice(0, 64),
-        reason: params.reason.slice(0, 160),
-        reported: params.report,
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${firebaseUser.uid}/blocked`);
-    }
+  const blockUser = async (params:{targetUid:string;displayName:string;reason:string;report:boolean}) => {
+    if(!firebaseUser)return;
+    const user=firebaseUser;
+    p2pTransportRef.current?.closePeer(params.targetUid);
+    await updateOwnedWorkspace(user,w=>({...w,blocked:[...w.blocked.filter(b=>b.blockedUid!==params.targetUid),{ownerId:user.uid,blockedUid:params.targetUid,displayName:params.displayName,reason:params.reason,reported:params.report,createdAt:Date.now()}]}));
   };
-
-  const unblockUser = async (blockedUid: string) => {
-    if (!firebaseUser) return;
-    try {
-      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,blocked:w.blocked.filter(b=>b.blockedUid!==blockedUid)}));return;}
-      await deleteDoc(doc(db, 'users', firebaseUser.uid, 'blocked', blockedUid));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `users/${firebaseUser.uid}/blocked/${blockedUid}`);
-    }
+  const unblockUser = async (blockedUid:string) => {
+    if(firebaseUser)await updateOwnedWorkspace(firebaseUser,w=>({...w,blocked:w.blocked.filter(b=>b.blockedUid!==blockedUid)}));
   };
 
   const updateProfileInfo = async (updates: { displayName: string; about: string }) => {
@@ -2797,46 +2576,11 @@ export function usePaksapEngine() {
     }
   };
 
-  const updatePrivateSettings = async (updates: Partial<UserPrivateSettings>) => {
-    if (!firebaseUser || !privateSettings) return;
-    try {
-      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,settings:{...w.settings,...updates,ownerId:w.settings.ownerId,email:w.settings.email}}));return;}
-      await updateDoc(doc(db, 'users', firebaseUser.uid, 'private', 'settings'), {
-        securityNotifications:
-          updates.securityNotifications ?? privateSettings.securityNotifications,
-        defaultDisappearingSeconds:
-          updates.defaultDisappearingSeconds ?? privateSettings.defaultDisappearingSeconds,
-        appLockEnabled: updates.appLockEnabled ?? privateSettings.appLockEnabled,
-        appLockPinHash: updates.appLockPinHash ?? privateSettings.appLockPinHash,
-        twoStepEnabled: updates.twoStepEnabled ?? privateSettings.twoStepEnabled,
-        twoStepPinHash: updates.twoStepPinHash ?? privateSettings.twoStepPinHash,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}/private/settings`);
-    }
+  const updatePrivateSettings = async (updates:Partial<UserPrivateSettings>) => {
+    if(firebaseUser&&privateSettings)await updateOwnedWorkspace(firebaseUser,w=>({...w,settings:{...w.settings,...updates,ownerId:w.settings.ownerId,email:w.settings.email}}));
   };
-
   const rotateMyIdentityKeys = async () => {
-    if (!firebaseUser || !profile) return;
-    if(isOwnedUser(firebaseUser)){throw new Error('First-party key rotation is disabled in this pilot until device recovery and queued delivery are validated.');}
-    const rotated = await rotateIdentityBundle(firebaseUser.uid);
-    setIdentityBundle(rotated);
-    try {
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        identityKeyPub: rotated.identitySignPub,
-        ecdhKeyPub: rotated.ecdhPub,
-        keyFingerprint: rotated.keyFingerprint,
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'directory', profile.paksapCode), {
-        displayName: profile.displayName,
-        keyFingerprint: rotated.keyFingerprint,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
-    }
+    throw new Error('Key rotation is unavailable until safe identity recovery and contact migration are verified.');
   };
 
   const deleteContact = async (contact: ContactEntry): Promise<{ ok: boolean; error?: string }> => {
@@ -2846,8 +2590,7 @@ export function usePaksapEngine() {
     try {
       deletedPeerRef.current.add(contact.contactUid);
       p2pTransportRef.current?.closePeer(contact.contactUid);
-      if(isOwnedUser(firebaseUser))await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.filter(c=>c.contactUid!==contact.contactUid)}));
-      else await deleteDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id));
+      await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.filter(c=>c.contactUid!==contact.contactUid),removedContacts:[...new Set([...(w.removedContacts||[]),contact.contactUid])]}));
       setContacts(previous => previous.filter(c => c.contactUid !== contact.contactUid));
       if (activePeerUidRef.current === contact.contactUid) setActivePeerUid(ECHO_BOT_UID);
       return { ok: true };
@@ -2857,71 +2600,17 @@ export function usePaksapEngine() {
     }
   };
 
-  const toggleContactVerified = async (contact: ContactEntry) => {
-    if (!firebaseUser || contact.contactUid === ECHO_BOT_UID) return;
-    try {
-      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isVerified:!c.isVerified}:c)}));return;}
-      await updateDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id), {
-        alias: contact.alias,
-        verifiedFingerprint: contact.liveKeyFingerprint || contact.verifiedFingerprint,
-        isVerified: !contact.isVerified,
-        isMuted: contact.isMuted,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}/contacts/${contact.id}`);
-    }
+  const toggleContactVerified = async (contact:ContactEntry) => {
+    if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isVerified:!c.isVerified,verifiedFingerprint:contact.liveKeyFingerprint||contact.verifiedFingerprint}:c)}));
   };
-
-  const toggleContactMuted = async (contact: ContactEntry) => {
-    if (!firebaseUser || contact.contactUid === ECHO_BOT_UID) return;
-    try {
-      if(isOwnedUser(firebaseUser)){await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isMuted:!c.isMuted}:c)}));return;}
-      await updateDoc(doc(db, 'users', firebaseUser.uid, 'contacts', contact.id), {
-        alias: contact.alias,
-        verifiedFingerprint: contact.verifiedFingerprint,
-        isVerified: contact.isVerified,
-        isMuted: !contact.isMuted,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}/contacts/${contact.id}`);
-    }
+  const toggleContactMuted = async (contact:ContactEntry) => {
+    if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isMuted:!c.isMuted}:c)}));
   };
-
-  const updateConversationDisappearing = async (seconds: number) => {
+  const updateConversationDisappearing = async (seconds:number) => {
     setDisappearingSeconds(seconds);
-    if (!firebaseUser || !selectedContact || selectedContact.contactUid === ECHO_BOT_UID) return;
-    const convId = getDeterministicConvId(firebaseUser.uid, selectedContact.contactUid);
-    if (isOwnedUser(firebaseUser)) {
-      await updateOwnedWorkspace(firebaseUser,w=>({...w,disappearing:{...w.disappearing,[convId]:seconds}}));
-      return;
-    }
-    const convRef = doc(db, 'conversations', convId);
-    try {
-      const snap = await getDoc(convRef);
-      if (snap.exists()) {
-        await updateDoc(convRef, {
-          disappearingSeconds: seconds,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        const [participantA, participantB] =
-          firebaseUser.uid < selectedContact.contactUid
-            ? [firebaseUser.uid, selectedContact.contactUid]
-            : [selectedContact.contactUid, firebaseUser.uid];
-        await setDoc(convRef, {
-          convId,
-          participantA,
-          participantB,
-          disappearingSeconds: seconds,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `conversations/${convId}`);
-    }
+    if(!firebaseUser||!selectedContact||selectedContact.contactUid===ECHO_BOT_UID)return;
+    const convId=getDeterministicConvId(firebaseUser.uid,selectedContact.contactUid);
+    await updateOwnedWorkspace(firebaseUser,w=>({...w,disappearing:{...w.disappearing,[convId]:seconds}}));
   };
 
   const clearCurrentChat = () => {
@@ -2929,7 +2618,7 @@ export function usePaksapEngine() {
     if (activePeerUid === ECHO_BOT_UID) {
       setEchoMessages([]);
       if (!isLinkedPcSession) {
-        localStorage.removeItem(`paksap_echo_msgs_${activeUid}`);
+        const id="owned-vault:echo:"+activeUid;void saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:[]}).then(()=>localStorage.removeItem(`paksap_echo_msgs_${activeUid}`)).catch(()=>setAuthError("Could not clear local Echo history."));
       }
     } else {
       p2pTransportRef.current?.closePeer(activePeerUid);
@@ -3012,6 +2701,7 @@ export function usePaksapEngine() {
           ownerId: profile.uid,
           email: privateSettings.email,
           securityNotifications: privateSettings.securityNotifications,
+          blockUnknownMessages: privateSettings.blockUnknownMessages??false,
           defaultDisappearingSeconds: privateSettings.defaultDisappearingSeconds,
           appLockEnabled: false,
           appLockPinHash: '',
@@ -3254,6 +2944,7 @@ export function usePaksapEngine() {
     setActivePeerUid,
     selectedContact,
     messages,
+    unreadByPeer,lastAlert,setViewedPeer,dismissAlert,
     disappearingSeconds,
     safetyNumber,
     activeCall,

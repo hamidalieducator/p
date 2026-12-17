@@ -121,7 +121,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return buffer;
 }
 export async function saveLocalMessage<T>(
-  record: LocalHistoryRecord<T>
+  record: LocalHistoryRecord<T>, onlyIfAbsent = false
 ): Promise<void> {
   if (!record.id || !record.conversationId) throw new Error('Message and conversation IDs are required.');
   if (!globalThis.crypto?.subtle) throw new Error('WebCrypto is unavailable in this browser context.');
@@ -139,7 +139,9 @@ export async function saveLocalMessage<T>(
     );
     const tx = db.transaction(MESSAGE_STORE, 'readwrite');
     const done = transactionDone(tx);
-    await requestResult(tx.objectStore(MESSAGE_STORE).put({
+    const store=tx.objectStore(MESSAGE_STORE);
+    if(onlyIfAbsent && await requestResult(store.getKey(record.id))!==undefined){await done;return;}
+    await requestResult(store.put({
       id: record.id,
       conversationId: record.conversationId,
       createdAt: record.createdAt,
@@ -216,4 +218,20 @@ export async function clearLocalHistory(conversationId?: string, ownerId?: strin
   } finally {
     db.close();
   }
+}
+
+/** Export only the selected account's locally encrypted records; never upload here. */
+export async function readLocalOwnerRecords(ownerId:string):Promise<LocalHistoryRecord[]> {
+  if(!ownerId)throw new Error('Choose an account first.');
+  const db=await openDb();
+  let conversations:string[];
+  try{
+    const tx=db.transaction(MESSAGE_STORE,'readonly'),done=transactionDone(tx);
+    const rows=await requestResult(tx.objectStore(MESSAGE_STORE).getAll()) as CipherRecord[];
+    await done;
+    conversations=[...new Set(rows.filter(row=>row.ownerId===ownerId).map(row=>row.conversationId))];
+  }finally{db.close();}
+  const records:LocalHistoryRecord[]=[];
+  for(const conversation of conversations)records.push(...await readLocalMessages(conversation,ownerId));
+  return records;
 }

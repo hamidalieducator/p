@@ -24,6 +24,7 @@ export interface UserPrivateSettings {
   ownerId: string;
   email: string;
   securityNotifications: boolean;
+  blockUnknownMessages?: boolean;
   defaultDisappearingSeconds: number;
   appLockEnabled: boolean;
   appLockPinHash: string;
