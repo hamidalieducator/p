@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { UserPlus, Link2, Copy, Check, Video, PhoneCall, X } from 'lucide-react';
+import { UserPlus, Link2, Copy, Check, Video, PhoneCall, X, Share2 } from 'lucide-react';
+
+import {copyChatText} from '../services/chatExport';
+import {shareText} from '../services/shareText';
 
 interface AddContactModalProps {
   isOpen: boolean;
@@ -27,6 +30,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
     return `PK-ROOM-${rand}`;
   });
   const [copiedLink, setCopiedLink] = useState(false);
+  const [shareNotice,setShareNotice]=useState('');
 
   if (!isOpen) return null;
 
@@ -54,11 +58,11 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
 
   const handleCopyRoomLink = async () => {
     try {
-      await navigator.clipboard.writeText(shareUrl);
+      await copyChatText(shareUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
     } catch {
-      // Ignore clipboard failures
+      setShareNotice('Copy the invite link manually.');
     }
   };
 
@@ -175,7 +179,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
 
             <div className="flex items-center gap-2 bg-[#0B141A] border border-[#2A3942] rounded-lg p-2.5">
               <Link2 className="w-4 h-4 text-[#00A884] shrink-0" />
-              <span className="text-xs font-mono text-[#8696A0] truncate flex-1">{shareUrl}</span>
+              <input aria-label="Room invite link" readOnly value={shareUrl} onFocus={e=>e.target.select()} className="text-xs font-mono text-[#8696A0] bg-transparent min-w-0 flex-1"/>
               <button
                 onClick={() => void handleCopyRoomLink()}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#202C33] text-[#E9EDEF] text-xs font-medium rounded-md hover:bg-[#2A3942] whitespace-nowrap shrink-0"
@@ -183,7 +187,9 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                 {copiedLink ? <Check className="w-3.5 h-3.5 text-[#00A884]" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedLink ? 'Copied' : 'Copy'}
               </button>
+              <button type="button" aria-label="Share room invite" className="p-2 rounded-md bg-[#202C33] shrink-0" onClick={async()=>{const result=await shareText({title:'Join my PAKSAP call',url:shareUrl});setShareNotice(result==='copied'?'Invite copied. Paste it into any app.':result==='shared'?'Invite shared.':result==='opened'?'Choose an app to share the invite.':result==='unavailable'?'Copy the invite link manually.':'');}}><Share2 size={17}/></button>
             </div>
+            {shareNotice&&<p role="status" className="text-xs text-[#E9EDEF] break-words">{shareNotice}</p>}
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <button

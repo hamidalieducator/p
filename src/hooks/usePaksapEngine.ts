@@ -249,6 +249,7 @@ export function usePaksapEngine() {
   const loopbackPcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const screenShareBusyRef=useRef(false);
   const callEphPrivRef = useRef<CryptoKey | null>(null);
   const callFrameKeyRef = useRef<Uint8Array | null>(null);
   const activeCallRef = useRef<ActiveCallSession | null>(null);
@@ -1416,7 +1417,9 @@ export function usePaksapEngine() {
         if (type === 'call:decline' || type === 'call:busy' || type === 'call:hangup' || type==='call:unavailable') {
           const cur = activeCallRef.current;
           if(!cur||String(msg.callId||'')!==cur.callId||String(msg.fromUid||'')!==cur.peerUid)return;
-          if(type==='call:unavailable')setAuthError('This contact is not currently reachable. Try again when their app is open.');
+          if(type==='call:unavailable')setAuthError(cur.peerName+' is offline or unavailable. Call again when they are online.');
+          else if(type==='call:busy')setAuthError(cur.peerName+' is on another call.');
+          else if(type==='call:decline')setAuthError('Call declined.');
           if (cur) {
             const dur = cur.startedAtMs ? Math.floor((Date.now() - cur.startedAtMs) / 1000) : 0;
             void logCallRecord({
@@ -2352,16 +2355,13 @@ export function usePaksapEngine() {
     }catch{/* Use the last successful configuration. */}
     return iceServersRef.current;
   };
-  const hasTurnRelay=(servers:RTCIceServer[])=>servers.some(server=>(Array.isArray(server.urls)?server.urls:[server.urls]).some(url=>/^turns?:/i.test(url)));
   const callConnectionFailed=(pc:RTCPeerConnection)=>{
     if(pcRef.current!==pc)return;
     const call=activeCallRef.current;
     if(call&&wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)
       wsRef.current.send(JSON.stringify({type:'call:hangup',targetUid:call.peerUid,callId:call.callId}));
     if(call)void logCallRecord({peerUid:call.peerUid,peerName:call.peerName,mediaType:call.mediaType,direction:call.direction,outcome:'missed',durationSeconds:0,sasCode:call.sasCode});
-    setAuthError(hasTurnRelay(pc.getConfiguration().iceServers||[])?
-      'Could not establish the media connection, even with a relay. Please try again on a different network.':
-      'Direct media connection failed. This network needs a TURN relay, which is not configured on Paksap yet. Text and voice notes can still use encrypted live delivery.');
+    setAuthError('Call could not connect. Check your internet connection and try again.');
     cleanupCallMedia();setActiveCall(null);
   };
   // Avoid leaving users on Connecting indefinitely. Restarting a negotiation
@@ -2371,6 +2371,19 @@ export function usePaksapEngine() {
     const pc=pcRef.current;
     const timer=window.setTimeout(()=>{if(pc&&pcRef.current===pc&&pc.connectionState!=='connected')callConnectionFailed(pc);},35000);
     return ()=>window.clearTimeout(timer);
+  },[activeCall?.callId,activeCall?.status]);
+
+  useEffect(()=>{
+    if(activeCall?.status!=='calling'||activeCall.isLoopbackEcho||roomPeerIdRef.current)return;
+    const callId=activeCall.callId;
+    const timer=window.setTimeout(()=>{
+      const call=activeCallRef.current;
+      if(!call||call.callId!==callId||call.status!=='calling')return;
+      if(wsRef.current?.readyState===WebSocket.OPEN)wsRef.current.send(JSON.stringify({type:'call:hangup',targetUid:call.peerUid,callId}));
+      void logCallRecord({peerUid:call.peerUid,peerName:call.peerName,mediaType:call.mediaType,direction:call.direction,outcome:'missed',durationSeconds:0,sasCode:call.sasCode});
+      cleanupCallMedia();setActiveCall(null);setAuthError(call.peerName+' did not answer. They may be offline.');
+    },45000);
+    return()=>window.clearTimeout(timer);
   },[activeCall?.callId,activeCall?.status]);
 
   // Start Real WebRTC Encrypted Voice or Video Call
@@ -2780,49 +2793,50 @@ export function usePaksapEngine() {
   };
 
   const toggleScreenShare = async () => {
-    const pc = pcRef.current;
-    const call = activeCallRef.current;
-    if (!pc || !call) return;
-
-    if (call.isScreenSharing) {
-      if (screenStreamRef.current) {
-        screenStreamRef.current.getTracks().forEach((t) => t.stop());
-        screenStreamRef.current = null;
-      }
-      const camTrack = localStreamRef.current?.getVideoTracks()[0];
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && camTrack) {
-        await sender.replaceTrack(camTrack);
-      }
-      void configureVideoQuality(pc);
-      setLocalStream(localStreamRef.current);
-      setActiveCall((prev) => (prev ? { ...prev, isScreenSharing: false } : null));
-      return;
+    const pc=pcRef.current,call=activeCallRef.current;
+    if(!pc||!call||call.status!=='connected'){setAuthError('Connect the call before sharing your screen.');return;}
+    if(screenShareBusyRef.current)return;
+    // Only replace a negotiated video sender: adding an unnegotiated sender
+    // would falsely show sharing without delivering frames to the other peer.
+    const sender=pc.getTransceivers().find(t=>t.receiver.track.kind==='video'&&(t.currentDirection==='sendrecv'||t.currentDirection==='sendonly'))?.sender;
+    if(!sender){setAuthError('Start a video call to share your screen.');return;}
+    if(!screenStreamRef.current&&typeof navigator.mediaDevices?.getDisplayMedia!=='function'){
+      setAuthError('Screen sharing is not supported by this device or browser. Use PAKSAP in a desktop browser that supports screen capture.');return;
     }
-
-    try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      const screenTrack = displayStream.getVideoTracks()[0];
-      if(screenTrack)screenTrack.contentHint='detail';
-      screenStreamRef.current = displayStream;
-
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) {
-        await sender.replaceTrack(screenTrack);
-      } else {
-        pc.addTrack(screenTrack, displayStream);
+    const current=()=>pcRef.current===pc&&activeCallRef.current?.callId===call.callId;
+    const stop=async()=>{
+      const screen=screenStreamRef.current;if(!screen||!current())return;
+      screenStreamRef.current=null;
+      const camera=localStreamRef.current?.getVideoTracks().find(t=>t.readyState==='live')||null;
+      try{await sender.replaceTrack(camera);}
+      catch{setAuthError('Screen sharing stopped, but the camera could not be restored. Restart the video call if needed.');}
+      finally{screen.getTracks().forEach(t=>{t.onended=null;t.stop();});}
+      if(current()){
+        setLocalStream(localStreamRef.current?new MediaStream(localStreamRef.current.getTracks()):null);
+        setActiveCall(prev=>prev?.callId===call.callId?{...prev,isScreenSharing:false,isCameraOff:!camera?.enabled}:prev);
+        void configureVideoQuality(pc);
       }
+    };
+    screenShareBusyRef.current=true;
+    let display:MediaStream|null=null;
+    try{
+      if(screenStreamRef.current){await stop();return;}
+      display=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:15,max:30},width:{ideal:1280},height:{ideal:720}},audio:false});
+      const track=display.getVideoTracks()[0];
+      if(!current()||!track||track.readyState!=='live'){display.getTracks().forEach(t=>t.stop());return;}
+      track.contentHint='detail';
+      await sender.replaceTrack(track);
+      if(!current()){display.getTracks().forEach(t=>t.stop());return;}
+      screenStreamRef.current=display;
+      track.onended=()=>{void stop();};
       void configureVideoQuality(pc,true,true);
-      setLocalStream(displayStream);
-      setActiveCall((prev) =>
-        prev ? { ...prev, isScreenSharing: true, mediaType: 'video', isCameraOff: false } : null
-      );
-      screenTrack.onended = () => {
-        void toggleScreenShare();
-      };
-    } catch {
-      // User canceled screen share picker
-    }
+      setLocalStream(new MediaStream([track,...(localStreamRef.current?.getAudioTracks()||[])]));
+      setActiveCall(prev=>prev?.callId===call.callId?{...prev,isScreenSharing:true,isCameraOff:false}:prev);
+      if(track.readyState!=='live')await stop();
+    }catch(error){
+      display?.getTracks().forEach(t=>t.stop());
+      if(current()&&!(error instanceof DOMException&&error.name==='AbortError'))setAuthError('Screen sharing was not started. Select a screen and allow capture when prompted.');
+    }finally{screenShareBusyRef.current=false;}
   };
 
   const upgradeToVideo = async () => {

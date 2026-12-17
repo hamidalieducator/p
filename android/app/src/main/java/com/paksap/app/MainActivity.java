@@ -259,6 +259,19 @@ public class MainActivity extends Activity {
                 return true;
             } catch(Exception error){return false;}
         }
+        // Only explicit user-invoked invitation content; the Android chooser
+        // lets the user select the destination, never sends it automatically.
+        @JavascriptInterface public boolean shareInvite(String text) {
+            if(text==null||text.isEmpty()||text.getBytes(StandardCharsets.UTF_8).length>4096||!foreground||!trustedPage)return false;
+            runOnUiThread(()->{
+                if(!foreground||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
+                try{
+                    Intent intent=new Intent(Intent.ACTION_SEND);intent.setType("text/plain");intent.putExtra(Intent.EXTRA_TEXT,text);
+                    startActivity(Intent.createChooser(intent,"Share PAKSAP invitation"));
+                }catch(Exception ex){Toast.makeText(MainActivity.this,"Could not share. Copy the invitation instead.",Toast.LENGTH_LONG).show();}
+            });
+            return true;
+        }
         @JavascriptInterface public void saveChatFile(String encoded,String name,String mime) {
             if(encoded==null||encoded.length()>((long)MAX_CHAT_EXPORT_BYTES*4/3+8)||name==null||mime==null)return;
             boolean image=mime.equals("image/png")&&name.matches("PAKSAP-chat-[A-Za-z0-9_.-]{1,80}\\.png");

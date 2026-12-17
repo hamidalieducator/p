@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   Focus,
   Signal,
+  MessageSquare,
 } from 'lucide-react';
 import { ActiveCallSession } from '../types/paksap';
 import { formatCallRate, type CallStats } from '../services/callQuality';
@@ -34,6 +35,7 @@ interface CallOverlayProps {
   onToggleSpeaker: () => void;
   onToggleScreenShare: () => void;
   onUpgradeToVideo: () => void;
+  onOpenChat?: () => void;
 }
 
 export const CallOverlay: React.FC<CallOverlayProps> = ({
@@ -49,6 +51,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   onToggleSpeaker,
   onToggleScreenShare,
   onUpgradeToVideo,
+  onOpenChat,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -168,9 +171,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   // Minimized floating compact call bar
   if (minimized) {
     return (
-      <div className="fixed bottom-4 right-3 left-3 sm:left-auto max-w-full z-50 bg-[#111B21] border border-[#2A3942] rounded-xl px-4 py-3 shadow-2xl flex items-center justify-between gap-2">
+      <div className="paksap-call-mini fixed right-2 z-50 bg-[#111B21] border border-[#2A3942] rounded-xl shadow-2xl overflow-hidden" aria-label="Ongoing call preview">
         <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-        <div className="flex items-center gap-2 flex-1 min-w-0">
+        {call.mediaType==='video'&&<button type="button" aria-label="Return to full video call" onClick={()=>setMinimized(false)} className="paksap-call-mini-video relative block w-full bg-[#0B141A]"><video ref={remoteVideoRef} autoPlay muted playsInline className="w-full h-full object-contain"/><span className="absolute bottom-1 right-1 bg-black/60 p-1 rounded-lg"><Maximize2 size={16}/></span></button>}
+        <div className="p-2 space-y-2">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="w-9 shrink-0 h-9 rounded-full bg-[#202C33] overflow-hidden flex items-center justify-center text-sm font-semibold text-[#E9EDEF]">
             {call.peerPhoto ? (
               <img
@@ -214,6 +219,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           >
             <PhoneOff className="w-4 h-4" />
           </button>
+        </div>
         </div>
       </div>
     );
@@ -320,7 +326,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          {onOpenChat&&call.status==='connected'&&<button type="button" aria-label="Chat during call" title="Chat during call" onClick={()=>{onOpenChat();setMinimized(true);}} className="inline-flex items-center justify-center gap-1 min-h-9 px-2 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-[#E9EDEF]"><MessageSquare size={17}/><span className="hidden sm:inline text-xs">Chat</span></button>}
           <button
             onClick={() => setShowSasInfo((prev) => !prev)}
             className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-xs font-mono text-[#E9EDEF] hover:bg-[#2A3942] transition-colors whitespace-nowrap"
@@ -341,7 +348,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <button
               onClick={() => void handlePictureInPicture()}
               aria-label="Picture in picture"
-              className="p-2 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-[#E9EDEF] hover:bg-[#2A3942] transition-colors"
+              className="hidden min-[360px]:inline-flex p-2 rounded-lg bg-[#202C33]/90 border border-[#2A3942] text-[#E9EDEF] hover:bg-[#2A3942] transition-colors"
             >
               <PictureInPicture2 className="w-4 h-4" />
             </button>
@@ -447,11 +454,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               <h3 className="text-xl sm:text-2xl font-semibold text-[#E9EDEF] break-words [overflow-wrap:anywhere]">{call.peerName}</h3>
               <p className="text-sm text-[#8696A0]">
                 {call.status === 'calling'
-                  ? 'Ringing securely...'
+                  ? 'Ringing…'
                   : call.status === 'connecting'
-                  ? 'Exchanging ECDH session keys...'
+                  ? 'Connecting…'
                   : isVideo
-                  ? 'Waiting for peer video stream...'
+                  ? 'Waiting for video…'
                   : 'End-to-end encrypted voice channel'}
               </p>
             </div>
@@ -494,6 +501,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           {isVideo ? (
             <button
               onClick={onToggleCamera}
+              disabled={call.isScreenSharing}
+              title={call.isScreenSharing?'Stop screen sharing to change camera':''}
               aria-label={call.isCameraOff ? 'Turn camera on' : 'Turn camera off'}
               className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
                 call.isCameraOff

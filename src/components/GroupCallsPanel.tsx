@@ -2,6 +2,8 @@ import {useEffect,useRef,useState} from 'react';
 import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X} from 'lucide-react';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
 import {deleteLocalMessage} from '../services/localEncryptedHistory';
+import {copyChatText} from '../services/chatExport';
+import {shareText} from '../services/shareText';
 import {isManagedGroup,newGroupRoomId,groupRoom,saveSavedGroup,loadSavedGroups,MAX_GROUP_MEMBERS,type SavedGroup as Group,type ManagedGroup,type GroupMember,type GroupUpdate} from '../services/managedGroups';
 type ConnectedPeer={uid:string;name:string;stream:MediaStream|null;status:string};
 type PeerConnection={pc:RTCPeerConnection;video:RTCRtpSender|null;remote:MediaStream;queued:RTCIceCandidateInit[]};
@@ -34,6 +36,8 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   const [mic,setMic]=useState(true);
   const [camera,setCamera]=useState(false);
   const [copied,setCopied]=useState(false);
+  const [shareNotice,setShareNotice]=useState('');
+  const [shareFallback,setShareFallback]=useState('');
   const [busy,setBusy]=useState(false);
   const [settingsId,setSettingsId]=useState('');
   const [editName,setEditName]=useState('');
@@ -202,8 +206,10 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   };
   const joinInvite=()=>{const id=parseGroupInvite(invite);if(!id){setError('Enter a valid PAKSAP group invite link or code.');return;}const saved=groups.find(g=>g.id===id);if(saved?.removed||saved?.left){setError('You no longer belong to this group. Ask the admin for an invitation.');return;}void join(saved||{id,name:'Joined call link'});};
   const copy=async(group:Group)=>{
-    try{const url=new URL(window.location.href);url.hash='group='+group.id;await navigator.clipboard.writeText(url.toString());setCopied(true);}
-    catch{setError('Clipboard unavailable. Share this group code: '+group.id);}
+    const url=new URL(window.location.href);url.hash='group='+group.id;
+    setShareFallback('');setShareNotice('');
+    try{await copyChatText(url.toString());setCopied(true);setShareNotice('Invite copied. Paste it into any app.');}
+    catch{setShareFallback(url.toString());setShareNotice('Copy the link below manually.');}
   };
   const rename=async(group:Group)=>{
     if(isManagedGroup(group)){openSettings(group);return;}
@@ -214,8 +220,12 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   };
   const share=async(group:Group)=>{
     const url=new URL(location.href);url.hash='group='+group.id;
-    if(navigator.share){try{await navigator.share({title:'Join PAKSAP group call',url:url.toString()});return;}catch(error){if(error instanceof DOMException&&error.name==='AbortError')return;}}
-    await copy(group);
+    setShareFallback('');setShareNotice('');
+    const result=await shareText({title:'Join PAKSAP group call',url:url.toString()});
+    if(result==='copied'){setCopied(true);setShareNotice('Invite copied. Paste it into any app.');}
+    else if(result==='shared')setShareNotice('Invite shared.');
+    else if(result==='opened')setShareNotice('Choose an app to share the invite.');
+    else if(result==='unavailable'){setShareFallback(url.toString());setShareNotice('Copy the link below manually.');}
   };
   const toggleCamera=async()=>{
     if(!localRef.current||!roomRef.current||busy)return;
@@ -240,6 +250,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
         <button type="button" aria-label="Close group calls" onClick={onClose} className="p-2 rounded-lg hover:bg-[#253C43]"><X/></button>
       </header>
       <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
+        {shareNotice&&<div role="status" className="rounded-lg bg-[#253C43] p-3 text-sm break-words">{shareNotice}{shareFallback&&<input aria-label="Group invite link" readOnly value={shareFallback} onFocus={e=>e.target.select()} className="mt-2 w-full min-w-0 rounded-md bg-[#202C33] p-2 text-sm"/>}</div>}
         {error&&<p role="alert" className="rounded-lg border border-red-400/40 bg-[#3A2024] px-3 py-2 text-sm text-red-200">{error}</p>}
         {room?<><div className="flex items-center gap-2 flex-wrap">{isManagedGroup(room)?<span className="text-sm text-[#AEBAC1]">{room.members.length} group members · {room.adminUid===owner?'You are the admin':'Member'}</span>:<><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void copy(room)}><Copy size={16}/>{copied?'Invite copied':'Copy invite link'}</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void share(room)}><Share2 size={16}/> Share</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void rename(room)}><Pencil size={16}/> Rename</button></>}</div>
         {status==='joining'?<p className="text-sm text-[#AEBAC1]">Joining group…</p>:<div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 gap-3"><MediaTile stream={local} name="You" status={mic?'Mic on':'Muted'} local/>{peers.map(p=><MediaTile key={p.uid} stream={p.stream} name={p.name} status={p.status}/>)}</div>}
@@ -254,7 +265,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
           </section>}
           <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="new-group-name">Create a group</label><input id="new-group-name" value={name} maxLength={64} onChange={e=>setName(e.target.value)} placeholder="Group name" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!name.trim()||busy} onClick={()=>void create()} className="w-full flex items-center justify-center gap-2 bg-[#38D8A5] text-[#0A1B19] rounded-lg py-3 font-semibold disabled:opacity-40"><Plus size={19}/> Create group</button></div>
           <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="group-invite">Join a group call</label><input id="group-invite" value={invite} onChange={e=>setInvite(e.target.value)} placeholder="Paste invite link or group code" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!invite.trim()||busy} onClick={joinInvite} className="w-full bg-[#253C43] border border-[#38525B] rounded-lg py-3 font-semibold disabled:opacity-40">Join call</button></div>
-          {groups.some(g=>!g.removed&&!g.left)&&<section><h3 className="text-sm font-medium mb-2">Saved groups</h3>{groups.filter(g=>!g.removed&&!g.left).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 border-b border-[#38525B] py-2"><div className="flex-1 min-w-0"><p className="truncate text-sm">{g.name}</p><p className="text-xs text-[#AEBAC1]">{isManagedGroup(g)?(g.adminUid===owner?'Admin':'Member')+' · '+g.members.length+' members':'Call link'}</p></div>{isManagedGroup(g)?<button aria-label={'Settings for '+g.name} onClick={()=>openSettings(g)} className="px-2 py-2 text-sm">Settings</button>:<><button aria-label={'Copy invite for '+g.name} onClick={()=>void copy(g)} className="p-2"><Copy size={18}/></button><button aria-label={'Rename '+g.name} onClick={()=>void rename(g)} className="p-2"><Pencil size={16}/></button><button aria-label={'Remove '+g.name} className="p-2" onClick={()=>void deleteLocalMessage(groupConversation+':'+g.id).then(()=>setGroups(prev=>prev.filter(x=>x.id!==g.id))).catch(()=>setError('Could not remove call link.'))}><X size={17}/></button></>}<button disabled={busy} onClick={()=>void join(g)} className="rounded-lg bg-[#253C43] px-3 py-2 text-sm">Call</button></div>)}</section>}
+          {groups.some(g=>!g.removed&&!g.left)&&<section><h3 className="text-sm font-medium mb-2">Saved groups</h3>{groups.filter(g=>!g.removed&&!g.left).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 border-b border-[#38525B] py-2"><div className="flex-1 min-w-0"><p className="truncate text-sm">{g.name}</p><p className="text-xs text-[#AEBAC1]">{isManagedGroup(g)?(g.adminUid===owner?'Admin':'Member')+' · '+g.members.length+' members':'Call link'}</p></div>{isManagedGroup(g)?<button aria-label={'Settings for '+g.name} onClick={()=>openSettings(g)} className="px-2 py-2 text-sm">Settings</button>:<><button aria-label={'Copy invite for '+g.name} onClick={()=>void copy(g)} className="p-2"><Copy size={18}/></button><button aria-label={'Share invite for '+g.name} onClick={()=>void share(g)} className="p-2"><Share2 size={18}/></button><button aria-label={'Rename '+g.name} onClick={()=>void rename(g)} className="p-2"><Pencil size={16}/></button><button aria-label={'Remove '+g.name} className="p-2" onClick={()=>void deleteLocalMessage(groupConversation+':'+g.id).then(()=>setGroups(prev=>prev.filter(x=>x.id!==g.id))).catch(()=>setError('Could not remove call link.'))}><X size={17}/></button></>}<button disabled={busy} onClick={()=>void join(g)} className="rounded-lg bg-[#253C43] px-3 py-2 text-sm">Call</button></div>)}</section>}
           {groups.filter(g=>isManagedGroup(g)&&g.adminUid===owner&&g.removed&&g.removedNotices?.length).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-[#253C43] p-3"><p className="flex-1 min-w-0 text-sm break-words">{g.name}: {g.removedNotices?.length} pending removal notices</p><button disabled={busy} onClick={()=>{if(isManagedGroup(g))void publish(g);}} className="p-2 text-sm">Retry notices</button></div>)}
           <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. Managed group data and pending updates are encrypted on member devices. Delivery requires both devices to be connected. Large live calls need conferencing infrastructure.</p>
         </>}

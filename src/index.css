@@ -147,3 +147,36 @@ html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current=
 .paksap-call-network-details{position:absolute;z-index:32;left:8px;right:8px;top:calc(100% - 3px);max-width:440px;background:#102522;border:1px solid #3a625a;color:#d6e9e3;border-radius:12px;box-shadow:0 12px 32px #0009;padding:10px 12px;display:grid;gap:6px;font-size:12px}
 .paksap-call-network-details span{display:flex;justify-content:space-between;gap:8px}
 .paksap-call-network-details p{font-size:10px;color:#a8c1b9;margin:3px 0 0}
+
+
+/* Contact details replace the conversation when its columns would be cramped.
+   Keeping the drawer in normal flow avoids the zero-width chat and overlapping
+   controls seen on phones, and preserves the side-by-side desktop layout. */
+.paksap-contact-drawer {
+  width: 340px;
+  flex: 0 0 340px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.paksap-contact-drawer > * { flex-shrink: 0; }
+@media (max-width: 1279px) {
+  .paksap-chat-workspace[data-contact-open="true"] > .paksap-main-chat {
+    display: none;
+  }
+  .paksap-contact-drawer {
+    flex: 1 1 0%;
+    width: 100%;
+    border-left: 0;
+  }
+}
+
+/* Keep call media visible while the ordinary chat is usable beneath it. */
+.paksap-call-mini {top:max(116px,calc(env(safe-area-inset-top) + 96px));width:144px;max-width:calc(100vw - 16px);}
+.paksap-call-mini-video {height:min(126px,22dvh);}
+@media(min-width:768px){.paksap-call-mini{width:220px;top:80px;right:16px;}.paksap-call-mini-video{height:min(190px,30dvh);}}
+
+@media(max-height:420px){.paksap-call-mini{top:70px;}.paksap-call-mini-video{height:min(76px,18dvh);}}
