@@ -26,7 +26,7 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    sourceSets.main.assets.srcDir layout.buildDirectory.dir("generated/paksapAssets")
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir("generated/paksapAssets").get().asFile
     signingConfigs {
         release {
             if (System.getenv("PAKSAP_ANDROID_KEYSTORE")) {
