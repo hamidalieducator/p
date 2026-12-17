@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -37,4 +37,18 @@ test('incomplete release signing fails instead of generating a substitute certif
     assert.equal(result.status,1);
     assert.match(result.stderr,/Incomplete persistent signing configuration/);
   } finally { rmSync(temp,{recursive:true,force:true}); }
+});
+
+test('certificate parser accepts old and new apksigner formats but rejects ambiguity',()=>{
+  const temp=mkdtempSync(join(tmpdir(),'paksap-cert-test-'));
+  const file=join(temp,'cert.txt'), sha='a'.repeat(64);
+  const check=(log:string)=>{writeFileSync(file,log);return spawnSync('bash',[new URL('../scripts/verify-android-certificate.sh',import.meta.url).pathname,file],{encoding:'utf8'});};
+  try {
+    for(const signer of ['Signer #1','V2 Signer:','V3.1 Signer:']){
+      const result=check('Number of signers: 1\n'+signer+' certificate SHA-256 digest: '+sha+'\n');
+      assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),sha);
+    }
+    assert.notEqual(check('Number of signers: 2\nV2 Signer: certificate SHA-256 digest: '+sha+'\n').status,0);
+    assert.notEqual(check('Number of signers: 1\nV2 Signer: certificate SHA-256 digest: '+sha+'\nV3 Signer: certificate SHA-256 digest: '+'b'.repeat(64)+'\n').status,0);
+  } finally {rmSync(temp,{recursive:true,force:true});}
 });

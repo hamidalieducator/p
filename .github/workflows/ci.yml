@@ -98,10 +98,13 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk release-android/paksap-android.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$APKSIGNER" verify --verbose --print-certs release-android/paksap-android.apk | tee "$RUNNER_TEMP/paksap-cert.txt"
-          CERT="$(sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' "$RUNNER_TEMP/paksap-cert.txt" | tr '[:upper:]' '[:lower:]')"
+          CERT="$(bash scripts/verify-android-certificate.sh "$RUNNER_TEMP/paksap-cert.txt")"
           [[ "$CERT" =~ ^[a-f0-9]{64}$ ]] || { echo "APK certificate verification failed"; exit 1; }
           cp android/app/build/outputs/bundle/release/app-release.aab release-android/paksap-android.aab
-          jarsigner -verify release-android/paksap-android.aab
+          jarsigner -verify release-android/paksap-android.aab | tee "$RUNNER_TEMP/paksap-bundle-verification.txt"
+          grep -Fq 'jar verified.' "$RUNNER_TEMP/paksap-bundle-verification.txt"
+          BUNDLE_CERT="$(keytool -printcert -jarfile release-android/paksap-android.aab | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p' | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)"
+          [[ "$BUNDLE_CERT" == "$CERT" ]] || { echo 'App bundle signature differs from the APK signature'; exit 1; }
           if [[ -n "${PAKSAP_ANDROID_EXPECTED_CERT:-}" ]]; then
             [[ "$CERT" == "$PAKSAP_ANDROID_EXPECTED_CERT" ]] || { echo 'APK signer differs from the pinned certificate. Refusing to publish.'; exit 1; }
             echo 'public_ready=true' >> "$GITHUB_OUTPUT"
