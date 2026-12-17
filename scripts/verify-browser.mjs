@@ -301,7 +301,9 @@ try {
   await waitUntil(()=>evaluate(`!document.querySelector('.paksap-call-overlay')&&!document.querySelector('.paksap-call-mini')`),'Call ended');
   console.log('Connected call: explicit unsupported sharing feedback, synthetic screen track actually sent, camera restored, live floating video and chat composer: PASS');
 
-  await evaluate(`document.querySelector('[aria-label="Back to chats"]').click();document.querySelector('.paksap-mobile-nav [data-nav=contacts]').click()`);
+  await evaluate(`document.querySelector('[aria-label="Back to chats"]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('.paksap-mobile-nav [data-nav=contacts]')`),'Mobile navigation restored');
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=contacts]').click()`);
   await waitUntil(()=>evaluate(`[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Share my ID'))`),'Share ID action available');
   const shareCheck=await evaluate(`(async()=>{const original=Object.getOwnPropertyDescriptor(navigator,'share');Object.defineProperty(navigator,'share',{configurable:true,value:undefined});const old=window.PaksapChatExport;window.fixtureShared='';window.PaksapChatExport={copyChatText(text){window.fixtureShared=text;return true}};[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Share my ID')).click();await new Promise(r=>setTimeout(r,150));window.PaksapChatExport=old;if(original)Object.defineProperty(navigator,'share',original);else delete navigator.share;return window.fixtureShared.includes('My ID: PK-')&&document.body.textContent.includes('Invitation copied');})()`);
   if(!shareCheck)throw new Error('Share ID clipboard fallback failed');
