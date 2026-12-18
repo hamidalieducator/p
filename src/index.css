@@ -180,3 +180,33 @@ html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current=
 @media(min-width:768px){.paksap-call-mini{width:220px;top:80px;right:16px;}.paksap-call-mini-video{height:min(190px,30dvh);}}
 
 @media(max-height:420px){.paksap-call-mini{top:70px;}.paksap-call-mini-video{height:min(76px,18dvh);}}
+
+/* Single scroll owner in the signed-in workspace, including desktop. The
+   settings panel ends directly after its final card, not a second body scroll. */
+html:has(.paksap-workspace), body:has(.paksap-workspace), #root:has(.paksap-workspace) {
+  height: 100%; overflow: hidden; overscroll-behavior: none;
+}
+.paksap-settings-scroll {
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: none;
+  scrollbar-gutter: stable; scroll-padding-block: 16px; min-height: 0;
+}
+.paksap-settings-content { padding-bottom: 0; overflow-wrap: anywhere; }
+.paksap-settings-content > :last-child { margin-bottom: 0; }
+.paksap-brand-mark { display: block; object-fit: contain; flex-shrink: 0; }
+.paksap-workspace [data-nav="chats"] { --nav-tone: #91c9ff; --nav-wash: #203b61; }
+.paksap-workspace [data-nav="settings"] { --nav-tone: #a6d6ff; --nav-wash: #254467; }
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="chats"],
+html[data-paksap-theme="light"] .paksap-workspace [data-nav="settings"] { --nav-tone:#164b98; --nav-wash:#dbeaff; }
+:is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"] {
+  background-color: #85c6ff; color: #0a1b35;
+}
+:is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"]:hover:enabled { background-color: #b3dcff; }
+:is(.paksap-workspace,[data-installed-shell]) :is(button,a,input,select,textarea):focus-visible {
+  outline: 2px solid #75b9ff; outline-offset: 2px;
+}
+html:not([data-paksap-theme="light"]) :is(.paksap-workspace,[data-installed-shell]) [class~="text-[#8696A0]" i] { color:#b5c4d1; }
+html:not([data-paksap-theme="light"]) :is(.paksap-workspace,[data-installed-shell]) [class~="text-[#AEBAC1]" i] { color:#cbd8e3; }
+html[data-paksap-theme="light"] :is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"] { background-color:#2164b5; color:#fff; }
+html[data-paksap-theme="light"] :is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"]:hover:enabled { background-color:#184e96; }
+.paksap-mobile-nav button { min-height: 64px; padding: 6px 2px; }
+.paksap-mobile-nav button > span:last-child { font-size: 11px; line-height: 1.2; overflow-wrap: anywhere; }

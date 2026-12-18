@@ -349,14 +349,23 @@ public class MainActivity extends Activity {
         else web.loadUrl(APP_URL);
     }
     @Override public void onBackPressed(){navigateBack();}
+    /** Return to the Android launcher, remove only this app task, preserve storage. */
+    private void exitToHome(){
+        Intent home = new Intent(Intent.ACTION_MAIN);
+        home.addCategory(Intent.CATEGORY_HOME);
+        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { startActivity(home); }
+        catch (android.content.ActivityNotFoundException | SecurityException ignored) { moveTaskToBack(true); }
+        finishAndRemoveTask();
+    }
     /** Explicit exit only. The native confirmation ensures an accidental
      * bridge invocation cannot close the app or lose unsaved progress. */
     private final class AppNavigation {
         @JavascriptInterface public void exitApp(){runOnUiThread(()->{
             if(!foreground||!trustedPage||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
-            new AlertDialog.Builder(MainActivity.this).setTitle("Close PAKSAP?")
+            new AlertDialog.Builder(MainActivity.this).setTitle("Exit PAKSAP?")
                 .setMessage("Your encrypted data stays on this device. Active calls and transfers may be interrupted.")
-                .setNegativeButton("Cancel",null).setPositiveButton("Close",(dialog,which)->finish()).show();
+                .setNegativeButton("Cancel",null).setPositiveButton("Exit",(dialog,which)->exitToHome()).show();
         });}
     }
     @Override protected void onDestroy(){

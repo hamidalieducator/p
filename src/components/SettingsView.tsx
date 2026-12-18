@@ -174,8 +174,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden bg-[#0B141A] px-3 py-4 sm:p-6 lg:p-10">
-      <div className="w-full min-w-0 max-w-3xl mx-auto space-y-6 sm:space-y-8">
+    <div className="paksap-settings-scroll flex-1 min-h-0 min-w-0 w-full bg-[#0B141A] px-3 pt-4 pb-4 sm:px-6 sm:pt-6 lg:px-10 lg:pt-8">
+      <div className="paksap-settings-content w-full min-w-0 max-w-3xl mx-auto space-y-6 sm:space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2A3942] pb-5">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-[#E9EDEF] break-words">Privacy, Encryption & Account</h1>
@@ -186,7 +186,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button type="button" onClick={openProfile} className="inline-flex min-h-11 items-center justify-center gap-2 px-4 py-2 border border-[#34505b] rounded-lg text-sm font-semibold"><UserCircle size={18}/> My Profile</button>
           <button
             onClick={() => void onSignOut()}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] text-xs font-semibold rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] text-sm font-semibold rounded-lg hover:bg-[#2A3942] transition-colors whitespace-normal"
           >
             <LogOut className="w-3.5 h-3.5" />
             {isLinkedPcSession ? 'Log Out PC' : 'Sign Out'}
@@ -198,18 +198,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="grid grid-cols-3 gap-2" role="group" aria-label="App appearance">
             {(['system','light','dark'] as const).map(theme=><button type="button" key={theme} aria-pressed={appearance===theme} onClick={()=>onAppearanceChange(theme)} className={`min-h-12 px-2 rounded-xl border text-sm font-semibold capitalize ${appearance===theme?'bg-[#183C37] border-[#327B69] text-[#9AF0CF]':'bg-[#202C33] border-[#2A3942] text-[#E9EDEF]'}`}>{theme}</button>)}
           </div>
-          <p className="text-xs text-[#AEBAC1]">Choose the appearance for this device.</p>
+          <p className="text-sm text-[#AEBAC1]">Choose the appearance for this device.</p>
         </section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3"><h2 className="text-base font-semibold">Your device, your data</h2><p className="text-sm text-[#AEBAC1]">Chats, attachments, local contacts, block lists and private settings stay encrypted on your device. Backups are optional and encrypted before going to your own Drive.</p><div className="flex flex-wrap gap-2">{!isLinkedPcSession&&<><button onClick={()=>setBackupMode('backup')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#00A884] text-[#0B141A] font-semibold rounded-lg text-sm"><CloudUpload size={16}/> Back up to Drive</button><button onClick={()=>setBackupMode('restore')} className="px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold">Restore from Drive</button></>}<a href="/downloads.html" className="inline-flex gap-2 items-center px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold text-[#42dbc0]"><Download size={16}/> All apps & downloads</a></div></section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">
           <h2 className="text-base font-semibold">Message privacy</h2>
-          <label className="flex items-center justify-between gap-3"><span className="min-w-0"><span className="block font-medium text-sm">Hide contact pictures by default</span><span className="block text-xs text-[#AEBAC1]">Private display preference on this device. Individual contact settings can override it.</span></span><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.hideContactPictures??false} onChange={e=>void onUpdatePrivateSettings({hideContactPictures:e.target.checked}).catch(()=>setStatusMessage('Could not save picture privacy.'))}/></label>
-          <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">Block messages from unknown contacts</p><p className="text-xs text-[#AEBAC1]">When enabled, only people already in your contacts can send you new messages.</p></div><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.blockUnknownMessages??false} onChange={e=>void onUpdatePrivateSettings({blockUnknownMessages:e.target.checked}).catch(()=>setStatusMessage('Could not save the message privacy preference.'))}/></div>
+          <label className="flex items-center justify-between gap-3"><span className="min-w-0"><span className="block font-medium text-sm">Hide contact pictures by default</span><span className="block text-sm text-[#AEBAC1]">Private display preference on this device. Individual contact settings can override it.</span></span><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.hideContactPictures??false} onChange={e=>void onUpdatePrivateSettings({hideContactPictures:e.target.checked}).catch(()=>setStatusMessage('Could not save picture privacy.'))}/></label>
+          <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">Block messages from unknown contacts</p><p className="text-sm text-[#AEBAC1]">When enabled, only people already in your contacts can send you new messages.</p></div><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.blockUnknownMessages??false} onChange={e=>void onUpdatePrivateSettings({blockUnknownMessages:e.target.checked}).catch(()=>setStatusMessage('Could not save the message privacy preference.'))}/></div>
         </section>
         <DevicePermissionsPanel/>
         {backupMode&&<BackupPanel ownerId={profile.uid} initialMode={backupMode} onClose={()=>setBackupMode(null)}/>}
         {statusMessage && (
-          <div className="px-4 py-2.5 bg-[#00A884]/15 border border-[#00A884]/40 rounded-lg text-xs text-[#00A884] font-medium">
+          <div className="px-4 py-2.5 bg-[#00A884]/15 border border-[#00A884]/40 rounded-lg text-sm text-[#00A884] font-medium">
             {statusMessage}
           </div>
         )}
@@ -241,7 +241,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <div>
                 <h2 className="text-base font-semibold text-[#E9EDEF]">{profile.displayName}</h2>
-                <div className="flex items-center gap-2 text-xs text-[#8696A0]">
+                <div className="flex items-center gap-2 text-sm text-[#8696A0]">
                   <span className="font-mono text-[#00A884]">{profile.paksapCode}</span>
                 </div>
               </div>
@@ -249,7 +249,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <button
               onClick={() => void handleCopyCode()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] text-sm font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-normal"
             >
               {copiedCode ? <Check className="w-3.5 h-3.5 text-[#00A884]" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedCode ? 'Copied Code' : 'Copy Paksap Code'}
@@ -257,11 +257,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {!isLinkedPcSession&&<div className="flex flex-wrap items-center gap-2"><label className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#183C37] border border-[#327B69] text-[#9AF0CF] px-4 text-sm font-semibold cursor-pointer focus-within:ring-2 focus-within:ring-[#42dbc0]"><Camera size={18}/>{profile.photoUrl?'Change profile photo':'Upload profile photo'}<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" className="sr-only" aria-label="Upload profile photo" disabled={photoBusy} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('photoUrl',f);}}/></label>{profile.photoUrl&&<button type="button" onClick={()=>void savePhoto('photoUrl')} disabled={photoBusy} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 border border-[#34505b] text-sm"><Trash2 size={16}/> Remove photo</button>}
-          <button type="button" disabled={photoBusy} onClick={()=>void changeShared(!profileMediaShared)} className="rounded-lg bg-[#183C37] px-3 py-2 text-xs text-[#9AF0CF] font-semibold">{profileMediaShared?'Stop sharing photos':'Share photos with contacts'}</button>{photoBusy&&<span className="text-xs text-[#AEBAC1]">Saving…</span>}
-          <p className="w-full text-xs text-[#AEBAC1]">Photos stay on this device. Sharing sends an encrypted copy to your contacts when both devices connect.</p></div>}
+          <button type="button" disabled={photoBusy} onClick={()=>void changeShared(!profileMediaShared)} className="rounded-lg bg-[#183C37] px-3 py-2 text-sm text-[#9AF0CF] font-semibold">{profileMediaShared?'Stop sharing photos':'Share photos with contacts'}</button>{photoBusy&&<span className="text-sm text-[#AEBAC1]">Saving…</span>}
+          <p className="w-full text-sm text-[#AEBAC1]">Photos stay on this device. Sharing sends an encrypted copy to your contacts when both devices connect.</p></div>}
           <form onSubmit={handleSaveProfile} className="grid sm:grid-cols-2 gap-4 pt-2 border-t border-[#2A3942]">
             <div>
-              <label className="block text-xs text-[#8696A0] mb-1">Display Name</label>
+              <label className="block text-sm text-[#8696A0] mb-1">Display Name</label>
               <input
                 type="text"
                 maxLength={64}
@@ -271,7 +271,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-[#8696A0] mb-1">About</label>
+              <label className="block text-sm text-[#8696A0] mb-1">About</label>
               <input
                 type="text"
                 maxLength={160}
@@ -284,7 +284,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="submit"
                 disabled={savingProfile}
-                className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] transition-colors"
+                className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-sm font-semibold rounded-lg hover:bg-[#06CF9C] transition-colors"
               >
                 {savingProfile ? 'Saving...' : 'Save Profile'}
               </button>
@@ -312,7 +312,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs text-[#8696A0] mb-1.5">Last Seen & Online</label>
+              <label className="block text-sm text-[#8696A0] mb-1.5">Last Seen & Online</label>
               <select
                 value={profile.privacyLastSeen}
                 onChange={(e) =>
@@ -333,7 +333,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs text-[#8696A0] mb-1.5">Profile Photo</label>
+              <label className="block text-sm text-[#8696A0] mb-1.5">Profile Photo</label>
               <select
                 value={profile.privacyPhoto}
                 onChange={(e) =>
@@ -354,7 +354,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs text-[#8696A0] mb-1.5">About Bio</label>
+              <label className="block text-sm text-[#8696A0] mb-1.5">About Bio</label>
               <select
                 value={profile.privacyAbout}
                 onChange={(e) =>
@@ -375,7 +375,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs text-[#8696A0] mb-1.5">Voice & Video Calls</label>
+              <label className="block text-sm text-[#8696A0] mb-1.5">Voice & Video Calls</label>
               <select
                 value={profile.privacyCalls}
                 onChange={(e) =>
@@ -400,7 +400,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <label className="flex flex-wrap items-center justify-between gap-3 gap-4 cursor-pointer">
               <div>
                 <p className="text-sm font-medium text-[#E9EDEF]">Read Receipts</p>
-                <p className="text-xs text-[#8696A0]">
+                <p className="text-sm text-[#8696A0]">
                   If turned off, you will not send or receive blue double-check read receipts.
                 </p>
               </div>
@@ -425,7 +425,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Clock className="w-4 h-4 text-[#8696A0]" />
                 <div>
                   <p className="text-sm font-medium text-[#E9EDEF]">Default Disappearing Messages</p>
-                  <p className="text-xs text-[#8696A0]">
+                  <p className="text-sm text-[#8696A0]">
                     Auto-expire encrypted messages in new chats after the selected timer.
                   </p>
                 </div>
@@ -437,7 +437,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     defaultDisappearingSeconds: Number(e.target.value),
                   })
                 }
-                className="px-3 py-1.5 bg-[#202C33] border border-[#2A3942] rounded-lg text-xs text-[#E9EDEF] focus:outline-none focus:border-[#00A884]"
+                className="px-3 py-1.5 bg-[#202C33] border border-[#2A3942] rounded-lg text-sm text-[#E9EDEF] focus:outline-none focus:border-[#00A884]"
               >
                 {DISAPPEARING_OPTIONS.map((opt) => (
                   <option key={opt.seconds} value={opt.seconds}>
@@ -458,15 +458,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="bg-[#0B141A] border border-[#2A3942] rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
-              <p className="text-xs text-[#8696A0]">Current Device Identity Key Fingerprint</p>
-              <p className="font-mono text-xs text-[#E9EDEF] tracking-wider">
+              <p className="text-sm text-[#8696A0]">Current Device Identity Key Fingerprint</p>
+              <p className="font-mono text-sm text-[#E9EDEF] tracking-wider break-all">
                 {profile.keyFingerprint}
               </p>
             </div>
             <button
               onClick={() => void handleRotateKeys()}
               disabled title="Identity rotation is unavailable until safe migration and recovery are verified"
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#202C33] border border-[#2A3942] text-sm font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-normal"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingKeys ? 'animate-spin' : ''}`} />
               Rotate Identity Keys
@@ -476,7 +476,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <label className="flex flex-wrap items-center justify-between gap-3 gap-4 cursor-pointer">
             <div>
               <p className="text-sm font-medium text-[#E9EDEF]">Show Security Notifications</p>
-              <p className="text-xs text-[#8696A0]">
+              <p className="text-sm text-[#8696A0]">
                 Get notified inside a chat whenever a contact&apos;s security code changes.
               </p>
             </div>
@@ -497,7 +497,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Lock className="w-4 h-4 shrink-0 mt-0.5 text-[#8696A0]" />
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-[#E9EDEF]">App Screen Lock</p>
-                  <p className="text-xs text-[#8696A0]">
+                  <p className="text-sm text-[#8696A0]">
                     {privateSettings.appLockEnabled
                       ? 'Enabled — require PIN to unlock Paksap.'
                       : 'Set a local PIN hashed with PBKDF2-SHA256.'}
@@ -508,13 +508,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     onClick={onLockNow}
-                    className="px-3 py-1.5 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C]"
+                    className="px-3 py-1.5 bg-[#00A884] text-[#0B141A] text-sm font-semibold rounded-lg hover:bg-[#06CF9C]"
                   >
                     Lock Now
                   </button>
                   <button
                     onClick={() => void handleDisableAppLock()}
-                    className="px-3 py-1.5 bg-[#202C33] text-[#EA4335] text-xs font-semibold rounded-lg hover:bg-[#2A3942]"
+                    className="px-3 py-1.5 bg-[#202C33] text-[#EA4335] text-sm font-semibold rounded-lg hover:bg-[#2A3942]"
                   >
                     Disable
                   </button>
@@ -537,7 +537,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="submit"
                   disabled={!/^\d{4,12}$/.test(newLockPin.trim())}
-                  className="px-4 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-semibold text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] disabled:opacity-40 whitespace-nowrap"
+                  className="px-4 py-2 bg-[#202C33] border border-[#2A3942] text-sm font-semibold text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] disabled:opacity-40 whitespace-normal"
                 >
                   Enable Lock
                 </button>
@@ -552,7 +552,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <KeyRound className="w-4 h-4 text-[#8696A0]" />
                 <div>
                   <p className="text-sm font-medium text-[#E9EDEF]">Two-Step Verification</p>
-                  <p className="text-xs text-[#8696A0]">
+                  <p className="text-sm text-[#8696A0]">
                     {privateSettings.twoStepEnabled
                       ? 'Active — 6-digit registration PIN configured.'
                       : 'Add an extra 6-digit registration PIN for account protection.'}
@@ -564,7 +564,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onClick={() =>
                     void onUpdatePrivateSettings({ twoStepEnabled: false, twoStepPinHash: '' })
                   }
-                  className="px-3 py-1.5 bg-[#202C33] text-[#EA4335] text-xs font-semibold rounded-lg hover:bg-[#2A3942]"
+                  className="px-3 py-1.5 bg-[#202C33] text-[#EA4335] text-sm font-semibold rounded-lg hover:bg-[#2A3942]"
                 >
                   Turn Off
                 </button>
@@ -586,7 +586,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="submit"
                   disabled={newTwoStepPin.trim().length < 6}
-                  className="px-4 py-2 bg-[#202C33] border border-[#2A3942] text-xs font-semibold text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] disabled:opacity-40 whitespace-nowrap"
+                  className="px-4 py-2 bg-[#202C33] border border-[#2A3942] text-sm font-semibold text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] disabled:opacity-40 whitespace-normal"
                 >
                   Enable 2FA
                 </button>
@@ -602,13 +602,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Ban className="w-4 h-4 text-[#EA4335]" />
               <h2 className="text-base font-semibold text-[#E9EDEF]">Blocked Contacts</h2>
             </div>
-            <span className="text-xs text-[#8696A0] font-mono tabular-nums">
+            <span className="text-sm text-[#8696A0] font-mono tabular-nums">
               {blockedList.length} blocked
             </span>
           </div>
 
           {blockedList.length === 0 ? (
-            <div className="py-6 text-center text-xs text-[#8696A0] border border-dashed border-[#2A3942] rounded-lg">
+            <div className="py-6 text-center text-sm text-[#8696A0] border border-dashed border-[#2A3942] rounded-lg">
               No blocked contacts. Blocking a user prevents all calls, messages, and status visibility.
             </div>
           ) : (
@@ -616,17 +616,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {blockedList.map((entry) => (
                 <div key={entry.blockedUid} className="py-3 flex flex-wrap items-center justify-between gap-3 gap-4">
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-[#E9EDEF] truncate">
+                    <p className="text-sm font-medium text-[#E9EDEF] break-words">
                       {entry.displayName}
                     </p>
-                    <p className="text-xs text-[#8696A0] truncate">
+                    <p className="text-sm text-[#8696A0] break-words">
                       {entry.reported ? 'Reported & Blocked' : 'Blocked'}
                       {entry.reason ? ` · ${entry.reason}` : ''}
                     </p>
                   </div>
                   <button
                     onClick={() => void onUnblockUser(entry.blockedUid)}
-                    className="px-3 py-1.5 bg-[#202C33] border border-[#2A3942] text-xs font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
+                    className="px-3 py-1.5 bg-[#202C33] border border-[#2A3942] text-sm font-medium text-[#E9EDEF] rounded-lg hover:bg-[#2A3942] transition-colors whitespace-normal"
                   >
                     Unblock
                   </button>
@@ -635,7 +635,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-start gap-2.5 pt-2 text-xs text-[#8696A0]">
+          <div className="flex items-start gap-2.5 pt-2 text-sm text-[#8696A0]">
             <PhoneOff className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
               Blocked contacts cannot ring your device or deliver encrypted envelopes. Unblocking does

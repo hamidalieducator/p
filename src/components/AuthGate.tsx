@@ -371,7 +371,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       {/* Top Bar Contract: 3 zones */}
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 lg:px-10 py-4 border-b border-[#2A3942] bg-[#111B21]">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <img src="/paksap-icon-192.png" alt="PAKSAP logo" className="w-12 h-12 rounded-xl object-contain shrink-0" />
+          <img src="/paksap-icon-192.png" alt="PAKSAP logo" className="w-12 h-12 object-contain shrink-0 paksap-brand-mark" />
           <span className="text-lg font-bold tracking-tight text-[#E9EDEF] font-display">
             Paksap
           </span>

@@ -56,7 +56,7 @@ const ChatExportDialog=lazy(()=>import('./components/ChatExportDialog').then(mod
 const QuickBackupPanel=lazy(()=>import('./components/BackupPanel').then(module=>({default:module.BackupPanel})));
 import {conversationMessages,messageSearchText,copyChatText} from './services/chatExport';
 import {readThemePreference,persistThemePreference,type ThemePreference} from './services/themePreference';
-import {installAppBackNavigation,requestAppBack} from './services/appNavigation';
+import {installAppBackNavigation,requestAppBack,closeBrowserApp} from './services/appNavigation';
 import {useAppBackLayer} from './hooks/useAppBackLayer';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
 import { applyWhatsAppPrivacyMask } from './services/paksapPrivacy';
@@ -272,7 +272,6 @@ function PaksapWorkspace() {
   }, []);
 
   const [exitPrompt,setExitPrompt]=useState(false);
-  const [exitScreen,setExitScreen]=useState(false);
   const openExit=()=>{
     const native=(window as Window&{PaksapNavigation?:{exitApp:()=>void}}).PaksapNavigation;
     if(native){native.exitApp();return;}
@@ -285,7 +284,6 @@ function PaksapWorkspace() {
   // Each Back closes only the foremost app surface. A repeated Back on the
   // home screen is a no-op, not logout, history deletion, or app termination.
   useAppBackLayer(true,0,()=>{
-    if(exitScreen){setExitScreen(false);return true;}
     if(!engine.authReady||engine.isAppLocked||!engine.activeUid)return false;
     if(previewMessage){setPreviewMessage(null);return true;}
     if(forwardTexts){if(!forwardBusy)setForwardTexts(null);return true;}
@@ -315,9 +313,8 @@ function PaksapWorkspace() {
   useAppBackLayer(exitPrompt,200,()=>{setExitPrompt(false);return true;});
   useEffect(()=>installAppBackNavigation(),[]);
   const exitControls=<>
-    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Close PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();setExitScreen(true);window.close();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Close app</button></div></section></div>}
+    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Exit PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div></section></div>}
   </>;
-  if(exitScreen)return <div className="min-h-[100dvh] bg-[#0B141A] text-[#E9EDEF] flex items-center justify-center p-5"><section className="w-full max-w-sm text-center space-y-4"><img src="/paksap-icon-192.png" alt="PAKSAP" className="w-20 h-20 rounded-2xl mx-auto"/><h1 className="text-xl font-semibold">Ready to close</h1><p className="text-sm text-[#AEBAC1]">Your account and data are preserved. Close this browser tab using your browser controls, or return to PAKSAP.</p><button onClick={()=>setExitScreen(false)} className="min-h-11 w-full rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Reopen PAKSAP</button></section></div>;
 
   if (!engine.authReady) {
     return (
@@ -707,12 +704,13 @@ function PaksapWorkspace() {
       {exitControls}
       {!(showInfoDrawer&&activeContact&&navTab!=='settings')&&<div className="paksap-mobile-backbar min-[960px]:hidden flex shrink-0 items-center justify-between px-2 bg-[#202C33] border-b border-[#2A3942]">
         <button type="button" aria-label="Navigate back" onClick={requestAppBack} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm font-semibold text-[#E9EDEF] hover:bg-[#2A3942]"><ArrowLeft size={20}/> Back</button>
+        <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-9 h-9 object-contain paksap-brand-mark shrink-0"/>
         <button type="button" aria-label="Exit PAKSAP" onClick={openExit} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm text-[#E9EDEF] hover:bg-[#2A3942]"><LogOut size={19}/> Exit</button>
       </div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
-          <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-11 h-11 rounded-xl object-contain"/>
+          <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-12 h-12 object-contain paksap-brand-mark"/>
 
           <nav className="flex flex-col items-center gap-2 w-full px-2">
             {navItems.map((item) => {

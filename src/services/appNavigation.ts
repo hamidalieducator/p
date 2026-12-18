@@ -52,3 +52,13 @@ export function installAppBackNavigation(host:BrowserHost=window,back:()=>boolea
     host.removeEventListener('keydown',onEscape);
   };
 }
+
+
+// Only a native host can ask the operating system to return to its launcher.
+// A normal browser may refuse window.close(); in that case leave the running
+// React document entirely rather than showing a fake "closed" app screen.
+type ExitHost=Pick<Window,'close'|'location'|'setTimeout'>;
+export function closeBrowserApp(host:ExitHost=window){
+  try{host.close();}catch{/* A browser may forbid script-initiated closure. */}
+  host.setTimeout(()=>host.location.replace('/exit.html'),150);
+}

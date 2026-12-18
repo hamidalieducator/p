@@ -89,7 +89,7 @@ test('native permission handling is explicit, scoped to the trusted app and leas
   assert.match(ci,/NSMicrophoneUsageDescription/);
 });
 
-test('Android Back and predictive gesture navigate inside PAKSAP; only confirmed exit finishes',()=>{
+test('Android Back and predictive gesture navigate inside PAKSAP; only confirmed exit returns to the launcher',()=>{
   const main=read('android/app/src/main/java/com/paksap/app/MainActivity.java');
   const manifest=read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest,/android:enableOnBackInvokedCallback="true"/);
@@ -99,5 +99,8 @@ test('Android Back and predictive gesture navigate inside PAKSAP; only confirmed
   assert.match(main,/dispatchEvent\(new Event\('paksap:navigate-back'\)\)/);
   assert.doesNotMatch(main,/super\.onBackPressed/);
   assert.match(main,/new AppNavigation\(\),"PaksapNavigation"/);
-  assert.match(main,/setNegativeButton\("Cancel",null\)\.setPositiveButton\("Close",\(dialog,which\)->finish\(\)\)/);
+  assert.match(main,/home.addCategory\(Intent.CATEGORY_HOME\)/);
+  assert.match(main,/startActivity\(home\)/);
+  assert.match(main,/finishAndRemoveTask\(\)/);
+  assert.match(main,/setNegativeButton\("Cancel",null\)\.setPositiveButton\("Exit",\(dialog,which\)->exitToHome\(\)\)/);
 });

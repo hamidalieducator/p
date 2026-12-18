@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBackStack,installAppBackNavigation,APP_BACK_EVENT} from '../src/services/appNavigation';
+import {createBackStack,installAppBackNavigation,APP_BACK_EVENT,closeBrowserApp} from '../src/services/appNavigation';
 
 test('back walks foremost layers in order and never invokes an exit at root',()=>{
   const stack=createBackStack(),closed:string[]=[];
@@ -41,4 +41,18 @@ test('history guard remains bounded and native back dispatches without closing o
   assert.equal((history.state as {invite:string}).invite,'preserved');
   bus.dispatchEvent(new Event(APP_BACK_EVENT));assert.equal(backs,5);
   cleanup();bus.dispatchEvent(new Event(APP_BACK_EVENT));assert.equal(backs,5);
+});
+
+test('browser exit attempts native window closure then leaves the running app',()=>{
+  const calls:string[]=[];
+  let callback:(()=>void)|undefined;
+  const host={
+    close(){calls.push('close');throw new Error('Browser disallowed closure');},
+    setTimeout(fn:()=>void){callback=fn;return 1;},
+    location:{replace(url:string){calls.push(url);}},
+  } as unknown as Window;
+  closeBrowserApp(host);
+  assert.deepEqual(calls,['close']);
+  callback!();
+  assert.deepEqual(calls,['close','/exit.html']);
 });
