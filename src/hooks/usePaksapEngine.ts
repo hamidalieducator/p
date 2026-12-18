@@ -1,3 +1,4 @@
+import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
 import {MESSAGE_CONTROL_PREFIX,parseMessageControl,matchesTextTarget,mayAcceptEdit,MESSAGE_REACTIONS,type MessageControl} from '../services/messageActions';
 import {
   generateEphemeralCallKey,
@@ -207,7 +208,7 @@ export function usePaksapEngine() {
   useEffect(() => { profileRef.current = profile; }, [profile]);
   useEffect(() => { contactsRef.current = contacts; }, [contacts]);
   useEffect(() => { activePeerUidRef.current = activePeerUid; }, [activePeerUid]);
-  useEffect(() => { blockedUidSetRef.current = new Set(blockedList.map((item) => item.blockedUid)); }, [blockedList]);
+  useEffect(() => { blockedUidSetRef.current = new Set([...blockedList.map((item) => item.blockedUid),...(ownedWorkspaceRef.current?.ignoredContacts||[])]); }, [blockedList]);
 
   // WebRTC & Call State
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
@@ -442,7 +443,7 @@ export function usePaksapEngine() {
     deletedPeerRef.current=new Set(workspace.removedContacts||[]);
     contactsRef.current=workspace.contacts;
     settingsRef.current=workspace.settings;
-    blockedUidSetRef.current=new Set(workspace.blocked.map(b=>b.blockedUid));
+    blockedUidSetRef.current=new Set([...workspace.blocked.map(b=>b.blockedUid),...(workspace.ignoredContacts||[])]);
     setContacts(workspace.contacts);
     setBlockedList(workspace.blocked);
     setCallHistory(workspace.calls);
@@ -876,7 +877,7 @@ export function usePaksapEngine() {
   // are disabled; never infer that old messages were unseen.
   markViewedRef.current=(peer)=>{
     const owner=activeUidRef.current;
-    if(!owner||peer===ECHO_BOT_UID)return;
+    if(!owner||peer===ECHO_BOT_UID||isPendingContact(contactsRef.current.find(c=>c.contactUid===peer)))return;
     p2pInboundQueueRef.current=p2pInboundQueueRef.current.then(async()=>{
       if(activeUidRef.current!==owner)return;
       const rows=await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner);
@@ -900,6 +901,7 @@ export function usePaksapEngine() {
     if (!ownerUid || !identity || !peerUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) return;
     if (!payload || typeof payload !== 'object') return;
     const packet = payload as Record<string, unknown>;
+    if(isPendingContact(contactsRef.current.find(c=>c.contactUid===peerUid))&&packet.kind!=='paksap:message:v1')return;
     const transport = p2pTransportRef.current;
     const receipt=(messageId:string,status:'delivered'|'read')=>{
       if(!viaRelay&&transport?.isConnected(peerUid)) {
@@ -1043,22 +1045,23 @@ export function usePaksapEngine() {
     }
 
     if (packet.kind !== 'paksap:message:v1' || !isP2PEnvelope(packet.envelope)) return;
-    const unknown= !contactsRef.current.some(contact=>contact.contactUid===peerUid);
+    const knownContact=contactsRef.current.find(contact=>contact.contactUid===peerUid);
+    let unknown=!knownContact||isPendingContact(knownContact);
     if(unknown&&settingsRef.current?.blockUnknownMessages)return;
     const envelope = packet.envelope;
-    if(['profile_media','message_control'].includes(envelope.msgType)&&unknown)return;
+    if(unknown&&!acceptsUntrustedPacket(envelope.msgType))return;
     if (envelope.senderUid !== peerUid || envelope.recipientUid !== ownerUid) return;
     if (envelope.expiresAtMs > 0 && envelope.expiresAtMs <= Date.now()) return;
     let senderKey = peerProfilesRef.current[peerUid]?.identityKeyPub ||
       contactsRef.current.find((contact) => contact.contactUid === peerUid)?.identityKeyPub;
     let incomingProfile:UserPublicProfile|null=null;
     const ownedUser=ownedUserRef.current;
-    if((!senderKey||unknown)&&ownedUser&&ownedUser.uid===ownerUid&&peerUid.startsWith('pk_')){
+    if((!senderKey||!knownContact)&&ownedUser&&ownedUser.uid===ownerUid&&peerUid.startsWith('pk_')){
       try{incomingProfile=await lookupOwnedPeer(ownedUser,'uid',peerUid);senderKey=incomingProfile.identityKeyPub;}catch{return;}
     }
     // Legacy authenticated accounts also accept the first message from a
     // real directory identity. The signed envelope is verified before adding it.
-    if((!senderKey||unknown)&&firebaseUser&&!isOwnedUser(firebaseUser)&&firebaseUser.uid===ownerUid){
+    if((!senderKey||!knownContact)&&firebaseUser&&!isOwnedUser(firebaseUser)&&firebaseUser.uid===ownerUid){
       try{const snap=await getDoc(doc(db,'users',peerUid));if(snap.exists()){incomingProfile=snap.data() as UserPublicProfile;if(incomingProfile.uid!==peerUid)return;senderKey=incomingProfile.identityKeyPub;}}catch{return;}
     }
     if (!senderKey) return;
@@ -1071,6 +1074,7 @@ export function usePaksapEngine() {
         myIdentity: identity, senderIdentitySignPub: senderKey,
       });
       if (!decrypted.verifiedSignature) return;
+      if(envelope.msgType==='text'&&evaluateMessageSafety(decrypted.plaintext,unknown)!=='allow')return;
       if(envelope.msgType==='file'){
         try{
           const prefix='PAKSAP_FILE_V1:';
@@ -1086,12 +1090,19 @@ export function usePaksapEngine() {
       if(incomingProfile&&workspaceUser&&!contactsRef.current.some(c=>c.contactUid===peerUid)){
         const peer=incomingProfile;
         const contact:ContactEntry={id:peer.uid,ownerId:ownerUid,contactUid:peer.uid,alias:peer.displayName,paksapCode:peer.paksapCode,
-          verifiedFingerprint:peer.keyFingerprint,isVerified:false,isMuted:false,photoUrl:peer.photoUrl,about:peer.about,
+          verifiedFingerprint:peer.keyFingerprint,isVerified:false,isMuted:false,photoUrl:'',about:'',inbox:'request',
           ecdhKeyPub:peer.ecdhKeyPub,identityKeyPub:peer.identityKeyPub,liveKeyFingerprint:peer.keyFingerprint,
           privacyLastSeen:peer.privacyLastSeen,privacyPhoto:peer.privacyPhoto,privacyAbout:peer.privacyAbout,privacyCalls:peer.privacyCalls,readReceipts:peer.readReceipts};
-        await updateOwnedWorkspace(workspaceUser,w=>w.contacts.some(c=>c.contactUid===peerUid)||(w.removedContacts||[]).includes(peerUid)||w.settings.blockUnknownMessages?w:{...w,contacts:[...w.contacts,contact]});
+        await updateOwnedWorkspace(workspaceUser,w=>w.contacts.some(c=>c.contactUid===peerUid)||(w.removedContacts||[]).includes(peerUid)||(w.ignoredContacts||[]).includes(peerUid)||w.settings.blockUnknownMessages||w.contacts.filter(c=>isPendingContact(c)).length>=200?w:{...w,contacts:[...w.contacts,contact]});
       }
       if(deletedPeerRef.current.has(peerUid)||blockedUidSetRef.current.has(peerUid)||(unknown&&ownedWorkspaceRef.current?.settings.blockUnknownMessages))return;
+      const latestContact=contactsRef.current.find(c=>c.contactUid===peerUid);
+      if(!latestContact)return;
+      unknown=unknown||isPendingContact(latestContact);
+      if(unknown&&(settingsRef.current?.blockUnknownMessages||!acceptsUntrustedPacket(envelope.msgType)||evaluateMessageSafety(decrypted.plaintext,true)!=='allow'))return;
+      if(!unknown&&knownContact?.outboundUnconfirmed&&envelope.msgType==='text'&&workspaceUser){
+        await updateOwnedWorkspace(workspaceUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===peerUid?{...c,outboundUnconfirmed:false}:c)}));
+      }
       if(envelope.msgType==='profile_media'){
         const media=parseProfileMedia(decrypted.plaintext);
         const workspaceUser=ownedUserRef.current||(firebaseUser&&firebaseUser.uid===ownerUid?firebaseUser:null);
@@ -1112,6 +1123,7 @@ export function usePaksapEngine() {
           receipt(envelope.id,'delivered');return;
         }
         if(action.action==='edit'){
+          if(evaluateMessageSafety(action.text,unknown)!=='allow')return;
           let accepted=false;
           const result=await mutateLocalMessage<PaksapLocalMessage>(localId,ownerUid,p=>{
             accepted=false;
@@ -1143,7 +1155,7 @@ export function usePaksapEngine() {
         return;
       }
       const isActiveConversation = activePeerUidRef.current === peerUid;
-      const isViewed=isActiveConversation&&viewedPeerRef.current===peerUid&&document.visibilityState==='visible';
+      const isViewed=!unknown&&isActiveConversation&&viewedPeerRef.current===peerUid&&document.visibilityState==='visible';
       const nextStatus: EncryptedMessageEnvelope['status'] = isViewed && profileRef.current?.readReceipts
         ? 'read' : 'delivered';
       const storedEnvelope = { ...envelope, status: nextStatus };
@@ -1160,6 +1172,7 @@ export function usePaksapEngine() {
         return;
       }
       if (activeUidRef.current !== ownerUid) return;
+      if(unknown&&(await readLocalMessages<PaksapLocalMessage>(conversationId,ownerUid)).filter(r=>r.payload.envelope.senderUid===peerUid).length>=20)return;
       if(envelope.msgType==='file'&&navigator.storage?.estimate){
         const manifest=JSON.parse(decrypted.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
         const space=await navigator.storage.estimate().catch(()=>undefined);
@@ -1182,7 +1195,7 @@ export function usePaksapEngine() {
       }
       if(activeUidRef.current===ownerUid&&!isViewed){
         setUnreadByPeer(prev=>({...prev,[peerUid]:Math.min(999,(prev[peerUid]||0)+1)}));
-        if(!contactsRef.current.find(c=>c.contactUid===peerUid)?.isMuted){
+        if(!unknown&&!contactsRef.current.find(c=>c.contactUid===peerUid)?.isMuted){
           setLastAlert({peerUid,id:envelope.id});
           void notifyDevice('message');
         }
@@ -1205,7 +1218,7 @@ export function usePaksapEngine() {
       ws.send(JSON.stringify({type:'auth:register',uid:user.uid,idToken,deviceId,deviceProof,
         paksapCode:profile.paksapCode,displayName:profile.displayName,keyFingerprint:identity.keyFingerprint,
         identityKeyPub:identity.identitySignPub,ecdhKeyPub:identity.ecdhPub,
-        contacts:contactsRef.current.map(c=>c.contactUid),blocked:[...blockedUidSetRef.current]}));
+        contacts:contactsRef.current.filter(c=>!isPendingContact(c)).map(c=>c.contactUid),blocked:[...blockedUidSetRef.current]}));
     }catch(error){setAuthError(error instanceof Error?error.message:'Device authentication failed.');}
   };
 
@@ -1260,7 +1273,7 @@ export function usePaksapEngine() {
                   privacyCalls: liveProfile.privacyCalls,
                   readReceipts: liveProfile.readReceipts,
                 },
-                contacts: contactsRef.current.map((c) => c.contactUid),
+                contacts: contactsRef.current.filter(c=>!isPendingContact(c)).map((c) => c.contactUid),
                 blocked: [...blockedUidSetRef.current],
               })
             );
@@ -1417,7 +1430,7 @@ export function usePaksapEngine() {
         if (type === 'call:incoming') {
           const callCrypto = await import('../crypto/paksapCallCrypto');
           const fromUid = String(msg.fromUid || '');
-          if(blockedUidSetRef.current.has(fromUid)||deletedPeerRef.current.has(fromUid))return;
+          if(blockedUidSetRef.current.has(fromUid)||deletedPeerRef.current.has(fromUid)||isPendingContact(contactsRef.current.find(c=>c.contactUid===fromUid)))return;
           if(profileRef.current?.privacyCalls!=='everyone'&&!contactsRef.current.some(c=>c.contactUid===fromUid))return;
           if (activeCallRef.current && activeCallRef.current.status !== 'idle') {
             ws.send(JSON.stringify({ type: 'call:busy', targetUid: fromUid, callId: msg.callId }));
@@ -1739,8 +1752,8 @@ export function usePaksapEngine() {
               privacyCalls: profile.privacyCalls,
               readReceipts: profile.readReceipts,
             },
-            contacts: contacts.map((c) => c.contactUid),
-            blocked: blockedList.map((b) => b.blockedUid),
+            contacts: contacts.filter(c=>!isPendingContact(c)).map((c) => c.contactUid),
+            blocked: [...blockedUidSetRef.current],
           })
         );
       } catch (error) {
@@ -1944,12 +1957,12 @@ export function usePaksapEngine() {
         const user=firebaseUser;
         const peer=await lookupOwnedPeer(user,'code',cleanCode);
         if(peer.uid===user.uid)throw new Error('Cannot add your own account.');
-        const contact:ContactEntry={id:peer.uid,ownerId:user.uid,contactUid:peer.uid,alias:(alias||peer.displayName).slice(0,64),
+        const contact:ContactEntry={id:peer.uid,ownerId:user.uid,contactUid:peer.uid,alias:(alias||peer.displayName).slice(0,64),outboundUnconfirmed:true,
           paksapCode:peer.paksapCode,verifiedFingerprint:peer.keyFingerprint,isVerified:false,isMuted:false,
           photoUrl:peer.photoUrl,about:peer.about,ecdhKeyPub:peer.ecdhKeyPub,identityKeyPub:peer.identityKeyPub,
           liveKeyFingerprint:peer.keyFingerprint,privacyLastSeen:peer.privacyLastSeen,privacyPhoto:peer.privacyPhoto,
           privacyAbout:peer.privacyAbout,privacyCalls:peer.privacyCalls,readReceipts:peer.readReceipts};
-        await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==peer.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==peer.uid)}));
+        await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==peer.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==peer.uid),ignoredContacts:(w.ignoredContacts||[]).filter(uid=>uid!==peer.uid)}));
         deletedPeerRef.current.delete(peer.uid);setActivePeerUid(peer.uid);
         const media=ownedWorkspaceRef.current?.profileMedia;
         if(media?.shared&&profileRef.current?.privacyPhoto!=='nobody')void sendMessage(PROFILE_MEDIA_PREFIX+JSON.stringify(media),'profile_media',peer.uid);
@@ -1964,8 +1977,8 @@ export function usePaksapEngine() {
       const peerData = peerSnap.exists() ? (peerSnap.data() as UserPublicProfile) : null;
 
       const user=firebaseUser;
-      const contact:ContactEntry={id:dir.uid,ownerId:user.uid,contactUid:dir.uid,alias:(alias||peerData?.displayName||dir.displayName).slice(0,64),paksapCode:cleanCode,verifiedFingerprint:dir.keyFingerprint,isVerified:false,isMuted:false};
-      await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==dir.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==dir.uid)}));
+      const contact:ContactEntry={id:dir.uid,ownerId:user.uid,contactUid:dir.uid,alias:(alias||peerData?.displayName||dir.displayName).slice(0,64),outboundUnconfirmed:true,paksapCode:cleanCode,verifiedFingerprint:dir.keyFingerprint,isVerified:false,isMuted:false};
+      await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==dir.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==dir.uid),ignoredContacts:(w.ignoredContacts||[]).filter(uid=>uid!==dir.uid)}));
       deletedPeerRef.current.delete(dir.uid);
       setActivePeerUid(dir.uid);
       return { ok: true };
@@ -1993,15 +2006,16 @@ export function usePaksapEngine() {
     if (!trimmed || !activeUid || !activeIdentity || !contact) {
       return { ok: false, error: 'Select a contact and try again.' };
     }
-    if (blockedUidSet.has(contact.contactUid)) {
-      return { ok: false, error: 'This contact is blocked.' };
+    if (blockedUidSetRef.current.has(contact.contactUid)||isPendingContact(contact)) {
+      return { ok: false, error: 'Accept this contact before sending messages, or unblock them.' };
     }
+    if(msgType==='text'){const decision=evaluateMessageSafety(trimmed,!!contact.outboundUnconfirmed);if(decision!=='allow')return {ok:false,error:safetyNotice(decision)};}
     if (msgType === 'text' && trimmed.length > 2000) {
       return { ok: false, error: 'Messages cannot exceed 2,000 characters.' };
     }
     if(msgType==='group_update'&&(trimmed.length>60000||!trimmed.startsWith(GROUP_UPDATE_PREFIX)||contact.contactUid===ECHO_BOT_UID))return {ok:false,error:'Invalid group update.'};
     if(msgType==='profile_media'&&(!parseProfileMedia(trimmed)||contact.contactUid===ECHO_BOT_UID))return {ok:false,error:'Invalid profile media update.'};
-    if(msgType==='message_control'&&(!parseMessageControl(trimmed)||contact.contactUid===ECHO_BOT_UID))return {ok:false,error:'Invalid message action.'};
+    if(msgType==='message_control'){const action=parseMessageControl(trimmed);if(!action||contact.contactUid===ECHO_BOT_UID)return {ok:false,error:'Invalid message action.'};if(action.action==='edit'){const decision=evaluateMessageSafety(action.text,!!contact.outboundUnconfirmed);if(decision!=='allow')return {ok:false,error:safetyNotice(decision)};}}
     if (msgType === 'voice_note' && trimmed.length > 500000) {
       return { ok: false, error: 'This voice note is too large. Please record a shorter note.' };
     }
@@ -2131,7 +2145,7 @@ export function usePaksapEngine() {
   sendControlRef.current=(control,peer)=>sendMessage(MESSAGE_CONTROL_PREFIX+JSON.stringify(control),'message_control',peer);
   const messageActionRow=async(id:string)=>{
     const owner=activeUidRef.current,peer=activePeerUidRef.current;
-    if(!owner||!peer||peer===ECHO_BOT_UID||blockedUidSetRef.current.has(peer))throw Error('Choose a real, unblocked contact.');
+    if(!owner||!peer||peer===ECHO_BOT_UID||blockedUidSetRef.current.has(peer)||isPendingContact(contactsRef.current.find(c=>c.contactUid===peer)))throw Error('Choose a real, unblocked contact.');
     const row=(await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner)).find(r=>r.payload.envelope.id===id);
     if(!row||row.payload.envelope.msgType!=='text'||!row.payload.verifiedSignature)throw Error('Text message not found.');
     if(row.payload.envelope.expiresAtMs&&row.payload.envelope.expiresAtMs<=Date.now())throw Error('This message has expired.');
@@ -2152,6 +2166,7 @@ export function usePaksapEngine() {
   const editTextMessage=async(id:string,text:string)=>{
     try{
       text=text.trim();if(!text||text.length>2000)throw Error('Enter 1–2,000 characters.');
+      const decision=evaluateMessageSafety(text,!!contactsRef.current.find(c=>c.contactUid===activePeerUidRef.current)?.outboundUnconfirmed);if(decision!=='allow')throw Error(safetyNotice(decision));
       const {owner,peer,row}=await messageActionRow(id),p=row.payload;
       if(p.envelope.senderUid!==owner||p.envelope.recipientUid!==peer||p.envelope.status==='read'||p.editRequest)throw Error('This message cannot be edited.');
       if(p.plaintext===text)return {ok:true};
@@ -2280,7 +2295,7 @@ export function usePaksapEngine() {
       return { ok: false, error: 'Select a real contact and sign in before sending a file.' };
     }
     if (selectedContact.contactUid === ECHO_BOT_UID) return { ok: false, error: 'Files can be sent to real Paksap contacts, not Echo Vault.' };
-    if (blockedUidSet.has(selectedContact.contactUid)) return { ok: false, error: 'This contact is blocked.' };
+    if (blockedUidSetRef.current.has(selectedContact.contactUid)||isPendingContact(selectedContact)) return { ok: false, error: 'This contact is blocked.' };
     if (!selectedContact.ecdhKeyPub) return { ok: false, error: 'The contact encryption key is missing. Refresh the contact profile and try again.' };
     if (!isOwnedUser(firebaseUser) && !firebaseUser.emailVerified) return { ok: false, error: 'Verify your account email before sending files.' };
 
@@ -2366,7 +2381,7 @@ export function usePaksapEngine() {
       for (const contact of contactsRef.current) {
         const peer = contact.contactUid;
         const key = owner + ':' + peer;
-        if (!peer || peer === ECHO_BOT_UID || blockedUidSetRef.current.has(peer) ||
+        if (!peer || peer === ECHO_BOT_UID || blockedUidSetRef.current.has(peer) || isPendingContact(contactsRef.current.find(c=>c.contactUid===peer)) ||
             deletedPeerRef.current.has(peer) || outboxBusyRef.current.has(key)) continue;
         outboxBusyRef.current.add(key);
         void (async () => {
@@ -2374,7 +2389,7 @@ export function usePaksapEngine() {
           const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, owner);
           const pending = rows.filter(row => isPendingDelivery(row, owner, peer)).sort((a,b)=>Number(a.payload.envelope.msgType==='file')-Number(b.payload.envelope.msgType==='file'));
           const valid = () => !stopped && activeUidRef.current === owner && p2pTransportRef.current === transport &&
-            !blockedUidSetRef.current.has(peer) && !deletedPeerRef.current.has(peer) &&
+            !blockedUidSetRef.current.has(peer) && !deletedPeerRef.current.has(peer) && !isPendingContact(contactsRef.current.find(c=>c.contactUid===peer)) &&
             contactsRef.current.some(c => c.contactUid === peer);
           if(!valid())return;
           for(const row of rows){
@@ -2407,6 +2422,8 @@ export function usePaksapEngine() {
             const current = (await readLocalMessages<PaksapLocalMessage>(conversationId, owner)).find(r => r.id === row.id);
             if (!current || !isPendingDelivery(current, owner, peer) || !valid()) continue;
             const { envelope, plaintext } = current.payload;
+            if(envelope.msgType==='text'&&evaluateMessageSafety(plaintext,!!contactsRef.current.find(c=>c.contactUid===peer)?.outboundUnconfirmed)!=='allow')continue;
+            if(envelope.msgType==='message_control'){const action=parseMessageControl(plaintext);if(action?.action==='edit'&&evaluateMessageSafety(action.text,!!contactsRef.current.find(c=>c.contactUid===peer)?.outboundUnconfirmed)!=='allow')continue;}
             const messageKey = key + ':' + envelope.id;
             const direct=transport.isConnected(peer);
             if(Date.now()-(outboxAttemptRef.current.get(messageKey)||0)<(direct?3000:5000))continue;
@@ -2550,7 +2567,7 @@ export function usePaksapEngine() {
   const sendTyping = (isTyping: boolean) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN || registeredWsRef.current !== wsRef.current) return;
     if (!selectedContact || selectedContact.contactUid === ECHO_BOT_UID) return;
-    if (blockedUidSet.has(selectedContact.contactUid)) return;
+    if (blockedUidSetRef.current.has(selectedContact.contactUid)||isPendingContact(selectedContact)) return;
     wsRef.current?.send(
       JSON.stringify({
         type: 'typing:send',
@@ -2607,7 +2624,7 @@ export function usePaksapEngine() {
     const target=peerUid?mergedContacts.find(c=>c.contactUid===peerUid):selectedContact;
     if(peerUid&&!target){setAuthError('Reconnect this contact before calling again.');return;}
     if (!activeUid || !activeIdentity || !target) return;
-    if (blockedUidSet.has(target.contactUid)) return;
+    if (blockedUidSetRef.current.has(target.contactUid)||isPendingContact(target)) return;
     if(target.contactUid!==ECHO_BOT_UID){try{await currentPeerKey(target);}catch(error){setAuthError(error instanceof Error?error.message:'Could not verify the contact.');return;}}
     if(target.contactUid!==ECHO_BOT_UID&&registeredWsRef.current!==wsRef.current){setAuthError('Connecting to PAKSAP. Please try again shortly.');return;}
 
@@ -3084,6 +3101,21 @@ export function usePaksapEngine() {
     p2pTransportRef.current?.closePeer(params.targetUid);
     await updateOwnedWorkspace(user,w=>({...w,blocked:[...w.blocked.filter(b=>b.blockedUid!==params.targetUid),{ownerId:user.uid,blockedUid:params.targetUid,displayName:params.displayName,reason:params.reason,reported:params.report,createdAt:Date.now()}]}));
   };
+  const manageInboxContact=async(contact:ContactEntry,action:'accept'|'spam'|'ignore'):Promise<{ok:boolean;error?:string}>=>{
+    if(!firebaseUser||contact.ownerId!==firebaseUser.uid||contact.isEchoBot)return {ok:false,error:'Manage message requests on your primary device.'};
+    try{
+      const user=firebaseUser,uid=contact.contactUid;
+      if(action==='ignore'){
+        p2pTransportRef.current?.closePeer(uid);
+        await updateOwnedWorkspace(user,w=>({...w,...changeContactInbox(w.contacts,w.ignoredContacts||[],uid,action)}));
+        if(activePeerUidRef.current===uid)setActivePeerUid(ECHO_BOT_UID);
+      }else{
+        if(action==='spam')p2pTransportRef.current?.closePeer(uid);
+        await updateOwnedWorkspace(user,w=>({...w,...changeContactInbox(w.contacts,w.ignoredContacts||[],uid,action)}));
+      }
+      return {ok:true};
+    }catch(error){return {ok:false,error:error instanceof Error?error.message:'Could not update message requests.'};}
+  };
   const unblockUser = async (blockedUid:string) => {
     if(firebaseUser)await updateOwnedWorkspace(firebaseUser,w=>({...w,blocked:w.blocked.filter(b=>b.blockedUid!==blockedUid)}));
   };
@@ -3102,7 +3134,7 @@ export function usePaksapEngine() {
       const packet=next.shared?next:{...next,photoUrl:'',coverUrl:''};
       let failed=0;
       if(next.shared||previous.shared)for(const c of contactsRef.current){
-        if(blockedUidSetRef.current.has(c.contactUid)||deletedPeerRef.current.has(c.contactUid))continue;
+        if(blockedUidSetRef.current.has(c.contactUid)||deletedPeerRef.current.has(c.contactUid)||isPendingContact(c))continue;
         const result=await sendMessage(PROFILE_MEDIA_PREFIX+JSON.stringify(packet),'profile_media',c.contactUid);if(!result.ok)failed++;
       }
       return {ok:true,...(failed?{error:'Photos saved locally. '+failed+' contacts could not be queued; reconnect and share again.'}:{})};
@@ -3548,7 +3580,7 @@ export function usePaksapEngine() {
     toggleSpeaker,
     toggleScreenShare,
     upgradeToVideo,
-    blockUser,
+    blockUser,manageInboxContact,
     unblockUser,
     updateProfileInfo,
     updateProfileMedia,

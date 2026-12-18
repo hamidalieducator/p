@@ -35,6 +35,8 @@ interface ContactInfoDrawerProps {
   onUnblock: () => void;
   onClearChat: () => void;
   onDeleteContact?: () => void;
+  onMarkSpam?:()=>void;
+  onDeclineMessages?:()=>void;
 }
 
 export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
@@ -53,7 +55,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   onOpenBlockModal,
   onUnblock,
   onClearChat,
-  onDeleteContact,
+  onDeleteContact,onMarkSpam,onDeclineMessages,
 }) => {
   if (!isOpen) return null;
 
@@ -94,7 +96,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
         <div className="grid grid-cols-2 gap-2 w-full pt-1">
           <button
             onClick={onStartVoiceCall}
-            disabled={isBlockedByMe}
+            disabled={isBlockedByMe||Boolean(contact.inbox)}
             className="min-w-0 min-h-11 flex items-center justify-center gap-1.5 py-2 px-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-xs font-semibold text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-40 transition-colors"
           >
             <PhoneCall className="w-4 h-4 shrink-0 text-[#00A884]" />
@@ -102,7 +104,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           </button>
           <button
             onClick={onStartVideoCall}
-            disabled={isBlockedByMe}
+            disabled={isBlockedByMe||Boolean(contact.inbox)}
             className="min-w-0 min-h-11 flex items-center justify-center gap-1.5 py-2 px-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-xs font-semibold text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-40 transition-colors"
           >
             <Video className="w-4 h-4 shrink-0 text-[#00A884]" />
@@ -215,6 +217,8 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           <span className="min-w-0">Report {contact.alias}</span>
         </button>
 
+        {onMarkSpam&&<button type="button" onClick={onMarkSpam} className="w-full px-5 py-3 flex items-center gap-3 text-left text-sm hover:bg-[#202C33]"><Flag className="w-4 h-4"/>Move to spam</button>}
+        {onDeclineMessages&&<button type="button" onClick={onDeclineMessages} className="w-full px-5 py-3 flex items-center gap-3 text-left text-sm hover:bg-[#202C33]"><BellOff className="w-4 h-4"/>Don't receive messages again</button>}
         {onDeleteContact && (
           <button onClick={onDeleteContact} className="w-full px-4 py-3 flex items-center gap-3.5 text-left text-sm font-medium [overflow-wrap:anywhere] text-[#EA4335] rounded-lg hover:bg-[#182229]">
             <Trash2 className="w-4 h-4 shrink-0" /> Remove contact

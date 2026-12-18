@@ -44,6 +44,9 @@ export interface ContactEntry {
   isMuted: boolean;
   isPinned?:boolean;
   isArchived?:boolean;
+  /** Incoming contacts remain untrusted until explicitly accepted. */
+  inbox?:'request'|'spam';
+  outboundUnconfirmed?:boolean;
   manuallyUnread?:boolean;
   isEchoBot?: boolean;
   photoUrl?: string;

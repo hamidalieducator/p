@@ -99,3 +99,11 @@ Profile images and cover images are resized on the device, stored in the encrypt
 Text edits are allowed before the receiver views the text. Unattempted outbox messages may be changed atomically on the sender device; otherwise a verified response from the recipient is required. Read receipts must be enabled for a remote edit; older clients/legacy messages without known view state do not imply permission to edit. Reactions apply only to text received from another contact, are local-first, and travel as signed encrypted controls.
 
 The floating video preview can be repositioned using the drag handle or keyboard arrows. Background error banners in the signed-in workspace can be dismissed and automatically disappear after five seconds; account recovery information stays visible until addressed.
+
+
+### Message requests and safety controls
+
+Unsolicited normal text is placed in a separate Requests inbox. Mark a request or an existing contact as Spam to move their conversation into the quiet Spam inbox. Accepting a request enables ordinary chat, calls and attachments. Declining future messages records a device-local preference separately from the visible block list; explicitly adding the contact by ID again reverses the decline. Unknown requests are limited to text and a bounded number of messages until accepted. Existing encrypted data is preserved.
+
+The sending and receiving clients perform local, rule-based safety checks on text and text edits. High-confidence extremist recruitment and calls for violence are stopped for all contacts; targeted harassment and threats are stopped for unaccepted contacts. Neutral discussion is allowed. This is a limited English-first heuristic, not a comprehensive classifier; it cannot guarantee detection of all languages, coded speech or edited clients, and it does not inspect voice, files or live calls. The server has no plaintext message content and does not receive flagged texts. A recipient rejection does not send a read or delivery receipt.
+

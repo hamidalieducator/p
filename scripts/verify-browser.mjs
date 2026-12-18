@@ -147,6 +147,23 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))"),'signed-in workspace');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Requests (2)').click()`);
+  await waitUntil(()=>evaluate(`document.body.textContent.includes('Decline request fixture')&&document.body.textContent.includes('Accept request fixture')`),'Separate request inbox');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Decline request fixture')).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Message request actions"]')&&!document.querySelector('[aria-label="Type a message"]')`),'Request cannot send before acceptance');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Message request actions"] button')).find(b=>b.textContent==='Mark as spam').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Message request actions"]')?.textContent.includes('Spam conversation')`),'Request moved to spam');
+  await evaluate(`window.confirm=()=>true;Array.from(document.querySelectorAll('[aria-label="Message request actions"] button')).find(b=>b.textContent.includes("Don't receive again")).click()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Message request actions"]')`),'Declined request removed');
+  const declined=await evaluate(`(async()=>{const {loadOwnedWorkspace,restoreOwnedUser}=await import('/src/services/ownedAccountClient.ts');const user=await restoreOwnedUser(),w=await loadOwnedWorkspace(user);return w.ignoredContacts.includes('pk_request_fixture_0')&&!w.blocked.some(b=>b.blockedUid==='pk_request_fixture_0')&&!w.contacts.some(c=>c.contactUid==='pk_request_fixture_0')})()`);
+  if(!declined)throw Error('Decline created a visible blocked entry or did not persist');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Requests (1)').click()`);
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Accept request fixture')).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Message request actions"]')`),'Second request opens');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Message request actions"] button')).find(b=>b.textContent==='Accept').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Type a message"]')&&!document.querySelector('[aria-label="Message request actions"]')`),'Acceptance unlocks composer');
+  await evaluate(`document.querySelector('[aria-label="Back to chats"]').click()`);
+  console.log('Request inbox, spam move, decline without blocked-list entry and acceptance: PASS');
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Paksap Echo Vault')).click()");
   for(const [width,height] of [[280,620],[320,640],[360,740],[375,667],[390,844],[430,932],[768,1024],[960,720],[1440,900]]){
     await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});

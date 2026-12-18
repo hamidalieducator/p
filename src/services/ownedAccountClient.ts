@@ -108,6 +108,7 @@ export interface OwnedWorkspace {
   settings:UserPrivateSettings;
   disappearing:Record<string,number>;
   removedContacts?:string[];
+  ignoredContacts?:string[];
 }
 export type WorkspaceOwner = {uid:string; username?:string; email?:string|null};
 function emptyWorkspace(user:WorkspaceOwner):OwnedWorkspace{
