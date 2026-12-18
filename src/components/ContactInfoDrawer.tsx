@@ -1,7 +1,7 @@
 import type {ContactPictureMode} from '../services/contactPictures';
-import React from 'react';
+import React,{useRef,useState} from 'react';
 import {
-  X,
+  ArrowLeft, LogOut,
   PhoneCall,
   Video,
   Lock,
@@ -18,6 +18,7 @@ import { ContactEntry, DISAPPEARING_OPTIONS } from '../types/paksap';
 interface ContactInfoDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  onExit?:()=>void;
   contact: ContactEntry;
   maskedPhotoUrl: string;
   maskedCoverUrl?:string;
@@ -29,7 +30,7 @@ interface ContactInfoDrawerProps {
   onTogglePin?:()=>void;
   onToggleArchive?:()=>void;
   onMarkUnread?:()=>void;
-  onContactPicture?:(mode:ContactPictureMode,file?:File)=>void;
+  onContactPicture?:(mode:ContactPictureMode,file?:File)=>Promise<{ok:boolean;message:string}>;
   onOpenSafetyCode: () => void;
   onStartVoiceCall: () => void;
   onStartVideoCall: () => void;
@@ -43,7 +44,7 @@ interface ContactInfoDrawerProps {
 
 export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   isOpen,
-  onClose,
+  onClose,onExit,
   contact,
   maskedPhotoUrl,maskedCoverUrl,
   maskedAbout,
@@ -59,20 +60,33 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   onClearChat,
   onDeleteContact,onMarkSpam,onDeclineMessages,
 }) => {
+  const pictureInput=useRef<HTMLInputElement>(null);
+  const [pictureBusy,setPictureBusy]=useState(false);
+  const [pictureStatus,setPictureStatus]=useState<{ok:boolean;message:string}|null>(null);
+  const changePicture=async(mode:ContactPictureMode,file?:File)=>{
+    if(!onContactPicture||pictureBusy)return;
+    setPictureBusy(true);setPictureStatus(null);
+    try{setPictureStatus(await onContactPicture(mode,file));}
+    catch{setPictureStatus({ok:false,message:'Could not update the contact picture.'});}
+    finally{setPictureBusy(false);}
+  };
   if (!isOpen) return null;
 
   return (
     <aside id="paksap-contact-info" aria-labelledby="paksap-contact-info-title" className="paksap-contact-drawer bg-[#111B21] border-l border-[#2A3942] flex flex-col h-full">
-      <div className="paksap-contact-header sticky top-0 z-10 flex items-center gap-2 px-3 py-2 bg-[#202C33] border-b border-[#2A3942]">
+      <div className="paksap-contact-header shrink-0 z-10 flex items-center gap-2 px-3 py-2 bg-[#202C33] border-b border-[#2A3942]">
         <button
           onClick={onClose}
           aria-label="Close contact info"
-          className="w-11 h-11 flex items-center justify-center shrink-0 text-[#8696A0] hover:text-[#E9EDEF] rounded-lg hover:bg-[#2A3942]"
+          title="Back to chat"
+          className="min-h-11 px-2 flex items-center gap-1.5 justify-center shrink-0 text-[#E9EDEF] rounded-lg hover:bg-[#2A3942]"
         >
-          <X className="w-4 h-4 shrink-0" />
+          <ArrowLeft className="w-5 h-5 shrink-0" /><span className="text-sm font-semibold">Back</span>
         </button>
-        <h2 id="paksap-contact-info-title" className="text-sm font-semibold text-[#E9EDEF]">Contact info</h2>
+        <h2 id="paksap-contact-info-title" className="flex-1 min-w-0 truncate text-sm font-semibold text-[#E9EDEF]">Contact info</h2>
+        {onExit&&<button type="button" title="Exit PAKSAP" aria-label="Exit PAKSAP" onClick={onExit} className="min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-[#2A3942] text-[#E9EDEF]"><LogOut size={19}/></button>}
       </div>
+      <div className="paksap-contact-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
 
       {/* Avatar & Quick Call Actions */}
       <div className="p-4 sm:p-6 flex flex-col items-center text-center border-b border-[#2A3942] space-y-4">
@@ -114,6 +128,18 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           </button>
         </div>
       </div>
+
+      {onContactPicture&&<section className="px-3 sm:px-5 py-3 border-b border-[#2A3942] space-y-2" aria-label="Contact picture settings"><h3 className="text-sm font-semibold">Contact picture</h3><p className="text-xs text-[#AEBAC1]">Only changes how this person appears on your device.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={pictureBusy} onClick={()=>void changePicture('hidden')} className="min-h-11 px-3 rounded-lg border border-[#34505b] text-sm disabled:opacity-50">Hide picture</button>
+          <button type="button" disabled={pictureBusy} onClick={()=>void changePicture('original')} className="min-h-11 px-3 rounded-lg border border-[#34505b] text-sm disabled:opacity-50">Restore original</button>
+          <button type="button" disabled={pictureBusy} onClick={()=>pictureInput.current?.click()} className="min-h-11 px-3 rounded-lg border border-[#34505b] text-sm disabled:opacity-50">Custom picture</button>
+          <input ref={pictureInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" aria-label="Custom contact picture file" hidden onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void changePicture('custom',file);}}/>
+          <button type="button" disabled={pictureBusy} onClick={()=>void changePicture('default')} className="min-h-11 px-3 rounded-lg border border-[#34505b] text-sm disabled:opacity-50">Use global preference</button>
+        </div>
+        {pictureBusy&&<p role="status" className="text-xs text-[#AEBAC1]">Updating picture…</p>}
+        {pictureStatus&&<p role={pictureStatus.ok?'status':'alert'} className={'text-xs '+(pictureStatus.ok?'text-[#00A884]':'text-[#EA4335]')}>{pictureStatus.message}</p>}
+      </section>}
 
       {/* About Section */}
       <div className="px-3 sm:px-5 py-4 border-b border-[#2A3942] space-y-1">
@@ -191,13 +217,6 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
         {onToggleArchive&&<button type="button" onClick={onToggleArchive} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><Archive size={17}/>{contact.isArchived?'Unarchive chat':'Archive chat'}</button>}
         {onMarkUnread&&<button type="button" onClick={onMarkUnread} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><MessageSquareDot size={17}/>Mark as unread</button>}
       </div>}
-      {onContactPicture&&<section className="p-3 border-t border-[#2A3942] space-y-2"><h3 className="text-sm font-semibold">Contact picture</h3><p className="text-xs text-[#AEBAC1]">Only changes how this person appears on your device.</p>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={()=>onContactPicture('hidden')} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm">Hide picture</button>
-          <button type="button" onClick={()=>onContactPicture('original')} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm">Restore original</button>
-          <label className="min-h-10 inline-flex items-center px-3 rounded-lg border border-[#34505b] text-sm cursor-pointer focus-within:ring-2">Custom picture<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" aria-label="Choose custom contact picture" className="sr-only" onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)onContactPicture('custom',file);}}/></label>
-          <button type="button" onClick={()=>onContactPicture('default')} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm">Use global preference</button>
-        </div></section>}
       {/* WhatsApp Blocking & Moderation Actions */}
       <div className="p-3 space-y-1">
         {isBlockedByMe ? (
@@ -240,6 +259,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           <Trash2 className="w-4 h-4 shrink-0" />
           Clear encrypted chat
         </button>
+      </div>
       </div>
     </aside>
   );

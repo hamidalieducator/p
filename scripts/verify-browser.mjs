@@ -169,7 +169,27 @@ try {
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Message request actions"]')`),'Second request opens');
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="Message request actions"] button')).find(b=>b.textContent==='Accept').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Type a message"]')&&!document.querySelector('[aria-label="Message request actions"]')`),'Acceptance unlocks composer');
-  await evaluate(`document.querySelector('[aria-label="Back to chats"]').click()`);
+  await evaluate(`document.querySelector('[aria-label="Open contact info"]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Contact picture settings"]')`),'Accepted contact picture settings');
+  await evaluate(`(async()=>{const input=document.querySelector('[aria-label="Custom contact picture file"]'),canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;const ctx=canvas.getContext('2d');ctx.fillStyle='#39a679';ctx.fillRect(0,0,32,32);const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'contact-fixture.png',{type:'image/png'}));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Contact picture settings"]')?.textContent.includes('Custom contact picture saved.')`),'Custom picture saved');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Contact picture settings"] button')).find(b=>b.textContent==='Restore original').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Contact picture settings"]')?.textContent.includes('Original profile picture restored.')`),'Restore original picture');
+  await evaluate(`document.querySelector('.paksap-contact-body').scrollTop=10000;Array.from(document.querySelectorAll('.paksap-contact-body button')).find(b=>b.textContent.includes('Encryption')).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Close modal"]')`),'Nested safety dialog open');
+  await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Close modal"]')&&!!document.querySelector('#paksap-contact-info')`),'Native Back closes only nested dialog');
+  await evaluate(`history.back()`);
+  await waitUntil(()=>evaluate(`!document.querySelector('#paksap-contact-info')&&document.querySelector('.paksap-composer')?.getBoundingClientRect().width>0`),'Browser Back restores conversation');
+  await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Open My Profile"]')?.getClientRects().length>0&&document.querySelector('.paksap-composer')?.getBoundingClientRect().width===0`),'Second Back returns to chats');
+  for(let i=0;i<4;i++)await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Open My Profile"]')?.getClientRects().length>0`),'Repeated system Back remains on home');
+  await evaluate(`Array.from(document.querySelectorAll('button[aria-label="Exit PAKSAP"]')).find(b=>b.getClientRects().length).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[role="dialog"][aria-label="Exit PAKSAP"]')`),'Explicit exit requires confirmation');
+  await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
+  await waitUntil(()=>evaluate(`!document.querySelector('[role="dialog"][aria-label="Exit PAKSAP"]')`),'Back cancels explicit exit');
+  console.log('Contact photo custom/restore, nested dialog Back, browser/system Back, home protection and exit confirmation: PASS');
   console.log('Request inbox, spam move, decline without blocked-list entry and acceptance: PASS');
   await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Paksap Echo Vault')).click()");
   for(const [width,height] of [[280,620],[320,640],[360,740],[375,667],[390,844],[430,932],[768,1024],[960,720],[1440,900]]){
@@ -208,15 +228,15 @@ try {
       await waitUntil(()=>evaluate("!!document.querySelector('#paksap-contact-info')"),'Contact details open');
       const drawer=await evaluate(`(async()=>{
         const panel=document.querySelector('.paksap-contact-drawer'), chat=document.querySelector('.paksap-main-chat'), composer=document.querySelector('.paksap-composer');
-        const rect=panel.getBoundingClientRect(), cr=chat.getBoundingClientRect(), header=panel.querySelector('.paksap-contact-header'), close=header.querySelector('button');
+        const rect=panel.getBoundingClientRect(), cr=chat.getBoundingClientRect(), header=panel.querySelector('.paksap-contact-header'), close=header.querySelector('button'), body=panel.querySelector('.paksap-contact-body');
         const menu=panel.querySelector('select'), call=[...panel.querySelectorAll('button')].find(b=>b.textContent.trim()==='Video Call');
         const bounds=e=>{const b=e.getBoundingClientRect();return b.left>=rect.left-1&&b.right<=rect.right+1&&b.width>0};
-        panel.scrollTop=panel.scrollHeight;
+        body.scrollTop=body.scrollHeight;
         await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         const buttonRect=close.getBoundingClientRect(), last=[...panel.querySelectorAll('button')].at(-1), lastRect=last.getBoundingClientRect();
         const hit=document.elementFromPoint(buttonRect.x+buttonRect.width/2,buttonRect.y+buttonRect.height/2);
         return {fits:rect.left>=0&&rect.right<=innerWidth+1&&rect.bottom<=innerHeight+1&&document.documentElement.scrollWidth<=innerWidth+1,
-          noHorizontalScroll:panel.scrollWidth<=panel.clientWidth+1,controlsFit:bounds(menu)&&bounds(call),sticky:Math.abs(header.getBoundingClientRect().top-rect.top)<=1&&close.contains(hit),bottomReachable:lastRect.bottom<=rect.bottom+1,
+          noHorizontalScroll:body.scrollWidth<=body.clientWidth+1,controlsFit:bounds(menu)&&bounds(call),sticky:Math.abs(header.getBoundingClientRect().top-rect.top)<=1&&close.contains(hit),bottomReachable:lastRect.bottom<=rect.bottom+1,
           chatHidden:getComputedStyle(chat).display==='none'&&composer.getBoundingClientRect().width===0,desktopSplit:cr.width>=300&&cr.right<=rect.left+1,chatWidth:cr.width,panelWidth:rect.width};
       })()`);
       if(!drawer.fits||!drawer.noHorizontalScroll||!drawer.controlsFit||!drawer.sticky||!drawer.bottomReachable||(width<1280?!drawer.chatHidden:!drawer.desktopSplit))throw new Error('Contact drawer '+theme+' '+width+'px: '+JSON.stringify(drawer));

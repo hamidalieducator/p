@@ -32,6 +32,8 @@ import java.io.ByteArrayInputStream;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -58,6 +60,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private PermissionRequest mediaRequest;
     private ValueCallback<Uri[]> fileRequest;
+    private OnBackInvokedCallback appBackCallback;
 
     private boolean trusted(Uri url) {
         return url != null && "https".equals(url.getScheme()) && HOST.equalsIgnoreCase(url.getHost()) &&
@@ -87,6 +90,11 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new ChatExport(),"PaksapChatExport");
         web.addJavascriptInterface(new LocalAlerts(),"PaksapAlerts");
         web.addJavascriptInterface(new DevicePermissions(),"PaksapPermissions");
+        web.addJavascriptInterface(new AppNavigation(),"PaksapNavigation");
+        if(Build.VERSION.SDK_INT>=33){
+            appBackCallback=this::navigateBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,appBackCallback);
+        }
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager manager=getSystemService(NotificationManager.class);
             NotificationChannel messages=new NotificationChannel(MESSAGE_CHANNEL,"Encrypted messages",NotificationManager.IMPORTANCE_DEFAULT);
@@ -329,12 +337,34 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onSaveInstanceState(Bundle state){if(web!=null)web.saveState(state);super.onSaveInstanceState(state);}
-    @Override public void onBackPressed(){if(web!=null&&web.canGoBack())web.goBack();else super.onBackPressed();}
+    /** Back is internal navigation, never a request to finish the Activity. */
+    private void navigateBack(){
+        if(web==null)return;
+        Uri current=Uri.parse(web.getUrl()==null?"":web.getUrl());
+        if(!trusted(current))return;
+        String path=current.getPath();
+        if(path==null||path.isEmpty()||"/".equals(path)||"/index.html".equals(path)){
+            web.evaluateJavascript("window.dispatchEvent(new Event('paksap:navigate-back'))",null);
+        }else if(web.canGoBack())web.goBack();
+        else web.loadUrl(APP_URL);
+    }
+    @Override public void onBackPressed(){navigateBack();}
+    /** Explicit exit only. The native confirmation ensures an accidental
+     * bridge invocation cannot close the app or lose unsaved progress. */
+    private final class AppNavigation {
+        @JavascriptInterface public void exitApp(){runOnUiThread(()->{
+            if(!foreground||!trustedPage||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
+            new AlertDialog.Builder(MainActivity.this).setTitle("Close PAKSAP?")
+                .setMessage("Your encrypted data stays on this device. Active calls and transfers may be interrupted.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Close",(dialog,which)->finish()).show();
+        });}
+    }
     @Override protected void onDestroy(){
+        if(Build.VERSION.SDK_INT>=33&&appBackCallback!=null){getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(appBackCallback);appBackCallback=null;}
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
         pendingBackup=null;pendingChatExport=null;
-        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.destroy();web=null;}
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.destroy();web=null;}
         super.onDestroy();
     }
 }

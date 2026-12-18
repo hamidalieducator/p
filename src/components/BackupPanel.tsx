@@ -1,9 +1,11 @@
+import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import React,{useEffect,useState} from 'react';
 import {CloudDownload,CloudUpload,X,Download,FolderOpen} from 'lucide-react';
 import {createDeviceBackup,restoreDeviceBackup,MAX_BACKUP_BYTES} from '../services/deviceBackup';
 import {prepareDrive,authorizeDrive,listDriveBackups,readDriveBackup,uploadDriveBackup,type DriveBackupFile} from '../services/driveBackup';
 export function BackupPanel({ownerId,initialMode='restore',onClose}:{ownerId?:string;initialMode?:'backup'|'restore';onClose:()=>void}){
   const [mode,setMode]=useState(initialMode),[passphrase,setPassphrase]=useState(''),[confirm,setConfirm]=useState(''),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState(''),[file,setFile]=useState<File|null>(null),[driveReady,setDriveReady]=useState(false),[token,setToken]=useState(''),[files,setFiles]=useState<DriveBackupFile[]>([]),[selection,setSelection]=useState(''),[restored,setRestored]=useState(false),[encrypted,setEncrypted]=useState<Blob|null>(null);
+  useAppBackLayer(true,110,()=>{if(!busy)onClose();return true;});
   const native=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const filename=`PAKSAP-backup-${new Date().toISOString().replace(/[:.]/g,'-')}.paksap`;
   useEffect(()=>{let active=true;if(!native)void prepareDrive().then(()=>{if(active)setDriveReady(true);}).catch(()=>{});return()=>{active=false;};},[native]);

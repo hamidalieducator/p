@@ -1,3 +1,4 @@
+import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import React,{useEffect,useState,useRef} from 'react';
 import {X,Download} from 'lucide-react';
 import {loadAttachmentPreview,type PreviewKind} from '../services/attachmentPreview';
@@ -6,11 +7,10 @@ export function AttachmentViewer({descriptor,sender,recipient,name,onClose,onDow
   const [result,setResult]=useState<{kind:PreviewKind;url:string;text:string}|null>(null);
   const [error,setError]=useState('');
   const closeRef=useRef<HTMLButtonElement>(null);
+  useAppBackLayer(true,105,()=>{onClose();return true;});
   useEffect(()=>{
     const prior=document.activeElement as HTMLElement|null;closeRef.current?.focus();
-    const handle=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();onClose();}};
-    window.addEventListener('keydown',handle);
-    return()=>{window.removeEventListener('keydown',handle);prior?.focus({preventScroll:true});};
+    return()=>{prior?.focus({preventScroll:true});};
   },[]);
   useEffect(()=>{
     let cancelled=false,url='';
