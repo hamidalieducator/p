@@ -26,8 +26,11 @@ export async function configureVideoQuality(pc: RTCPeerConnection, preferResolut
       const parameters=sender.getParameters();
       if (!parameters.encodings?.length) return;
       for (const encoding of parameters.encodings) {
-        encoding.maxBitrate=screenSharing?3_000_000:4_000_000;
-        encoding.maxFramerate=30;
+        // On congested links cap video, reserve capacity for audio, and
+        // reduce encoder work. A healthy link restores the original ceiling.
+        encoding.maxBitrate=preferResolution?(screenSharing?3_000_000:4_000_000):(screenSharing?650_000:450_000);
+        encoding.maxFramerate=preferResolution?30:15;
+        encoding.scaleResolutionDownBy=preferResolution||screenSharing?1:2;
       }
       parameters.degradationPreference=preferResolution?'maintain-resolution':'balanced';
       await sender.setParameters(parameters);

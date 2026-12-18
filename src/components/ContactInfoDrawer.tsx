@@ -1,3 +1,4 @@
+import type {ContactPictureMode} from '../services/contactPictures';
 import React from 'react';
 import {
   X,
@@ -28,6 +29,7 @@ interface ContactInfoDrawerProps {
   onTogglePin?:()=>void;
   onToggleArchive?:()=>void;
   onMarkUnread?:()=>void;
+  onContactPicture?:(mode:ContactPictureMode,file?:File)=>void;
   onOpenSafetyCode: () => void;
   onStartVoiceCall: () => void;
   onStartVideoCall: () => void;
@@ -48,7 +50,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   isBlockedByMe,
   disappearingSeconds,
   onChangeDisappearing,
-  onToggleMute,onTogglePin,onToggleArchive,onMarkUnread,
+  onToggleMute,onTogglePin,onToggleArchive,onMarkUnread,onContactPicture,
   onOpenSafetyCode,
   onStartVoiceCall,
   onStartVideoCall,
@@ -189,6 +191,13 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
         {onToggleArchive&&<button type="button" onClick={onToggleArchive} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><Archive size={17}/>{contact.isArchived?'Unarchive chat':'Archive chat'}</button>}
         {onMarkUnread&&<button type="button" onClick={onMarkUnread} className="w-full flex gap-3 items-center rounded-lg p-3 hover:bg-[#182229] text-sm"><MessageSquareDot size={17}/>Mark as unread</button>}
       </div>}
+      {onContactPicture&&<section className="p-3 border-t border-[#2A3942] space-y-2"><h3 className="text-sm font-semibold">Contact picture</h3><p className="text-xs text-[#AEBAC1]">Only changes how this person appears on your device.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={()=>onContactPicture('hidden')} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm">Hide picture</button>
+          <button type="button" onClick={()=>onContactPicture('original')} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm">Restore original</button>
+          <label className="min-h-10 inline-flex items-center px-3 rounded-lg border border-[#34505b] text-sm cursor-pointer focus-within:ring-2">Custom picture<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" aria-label="Choose custom contact picture" className="sr-only" onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)onContactPicture('custom',file);}}/></label>
+          <button type="button" onClick={()=>onContactPicture('default')} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm">Use global preference</button>
+        </div></section>}
       {/* WhatsApp Blocking & Moderation Actions */}
       <div className="p-3 space-y-1">
         {isBlockedByMe ? (

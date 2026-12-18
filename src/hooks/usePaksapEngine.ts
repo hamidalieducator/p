@@ -1,3 +1,4 @@
+import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
 import {MESSAGE_CONTROL_PREFIX,parseMessageControl,matchesTextTarget,mayAcceptEdit,MESSAGE_REACTIONS,type MessageControl} from '../services/messageActions';
 import {
@@ -3210,6 +3211,16 @@ export function usePaksapEngine() {
   const toggleContactMuted = async (contact:ContactEntry) => {
     if(firebaseUser&&contact.contactUid!==ECHO_BOT_UID)await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,isMuted:!c.isMuted}:c)}));
   };
+  const updateContactPictures=async(uids:string[],mode:ContactPictureMode,photo=''):Promise<{ok:boolean;error?:string}>=>{
+    const user=firebaseUser;
+    if(!user||!uids.length||uids.includes(ECHO_BOT_UID))return {ok:false,error:'Choose contacts on your primary device.'};
+    try{
+      const patch=contactPicturePatch(mode,photo);
+      const selected=new Set(uids);
+      await updateOwnedWorkspace(user,w=>({...w,contacts:w.contacts.map(c=>selected.has(c.contactUid)&&c.ownerId===user.uid?{...c,...patch}:c)}));
+      return {ok:true};
+    }catch(error){return {ok:false,error:error instanceof Error?error.message:'Contact picture could not be updated.'};}
+  };
   const updateChatOrganization=async(contact:ContactEntry,patch:Pick<Partial<ContactEntry>,'isPinned'|'isArchived'|'manuallyUnread'>):Promise<{ok:boolean;error?:string}>=>{
     if(!firebaseUser||contact.ownerId!==firebaseUser.uid||contact.isEchoBot)return {ok:false,error:'Update chat organization on your primary device.'};
     try{await updateOwnedWorkspace(firebaseUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===contact.contactUid?{...c,...patch}:c)}));return {ok:true};}
@@ -3590,7 +3601,7 @@ export function usePaksapEngine() {
     rotateMyIdentityKeys,
     deleteContact,
     toggleContactVerified,
-    toggleContactMuted,updateChatOrganization,
+    toggleContactMuted,updateChatOrganization,updateContactPictures,
     updateConversationDisappearing,
     clearCurrentChat,
     inspectQrPairing,
