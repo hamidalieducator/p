@@ -1,7 +1,7 @@
 import {MonogramAvatar} from './components/MonogramAvatar';
 import {contactPicture,type ContactPictureMode} from './services/contactPictures';
 import {prepareProfilePicture} from './services/profileMedia';
-import {isPendingContact} from './services/messageSafety';
+import {isPendingContact,evaluateMessageSafety,safetyNotice} from './services/messageSafety';
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
@@ -134,6 +134,8 @@ function PaksapWorkspace() {
   const [forwardTexts,setForwardTexts]=useState<string[]|null>(null);
   const [forwardTargets,setForwardTargets]=useState<string[]>([]);
   const [forwardBusy,setForwardBusy]=useState(false);
+  const [forwardError,setForwardError]=useState('');
+  useEffect(()=>setForwardError(''),[forwardTexts]);
   const longPress=useRef<{timer:number;x:number;y:number}|null>(null);
   const cancelLongPress=()=>{if(longPress.current)window.clearTimeout(longPress.current.timer);longPress.current=null;};
   const toggleMessage=(id:string)=>setSelectedMessageIds(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]);
@@ -182,15 +184,27 @@ function PaksapWorkspace() {
   useEffect(()=>{if(!actionStatus)return;const timer=window.setTimeout(()=>setActionStatus(''),3500);return()=>clearTimeout(timer);},[actionStatus]);
   const draftKey=JSON.stringify([engine.activeUid,engine.activePeerUid]);
   const [drafts,setDrafts]=useState<Record<string,string>>({});
+  const draftsRef=useRef<Record<string,string>>({});
   const composerText=drafts[draftKey]||'';
-  const setComposerText=(text:string)=>setDrafts(previous=>({...previous,[draftKey]:text}));
-  useEffect(()=>{setDrafts({});},[engine.activeUid,engine.isAppLocked]);
+  const setComposerText=(text:string)=>{
+    draftsRef.current={...draftsRef.current,[draftKey]:text};
+    setDrafts(draftsRef.current);
+  };
+  type UnsentText={id:string;text:string;error:string};
+  const [unsentTexts,setUnsentTexts]=useState<Record<string,UnsentText[]>>({});
+  const [preparingTexts,setPreparingTexts]=useState<Record<string,number>>({});
+  const draftSessionRef=useRef({owner:engine.activeUid,locked:engine.isAppLocked});
+  if(draftSessionRef.current.owner!==engine.activeUid||draftSessionRef.current.locked!==engine.isAppLocked)
+    draftSessionRef.current={owner:engine.activeUid,locked:engine.isAppLocked};
+  useEffect(()=>{draftsRef.current={};setDrafts({});setUnsentTexts({});setPreparingTexts({});},[engine.activeUid,engine.isAppLocked]);
+  const unsent=unsentTexts[draftKey]||[];
+  const removeUnsent=(id:string)=>setUnsentTexts(prev=>({...prev,[draftKey]:(prev[draftKey]||[]).filter(item=>item.id!==id)}));
   const [editingMessage,setEditingMessage]=useState<{id:string;text:string}|null>(null);
   const [reactionMessage,setReactionMessage]=useState('');
   const [messageActionBusy,setMessageActionBusy]=useState(false);
   useEffect(()=>{setEditingMessage(null);setReactionMessage('');setMessageActionBusy(false);},[draftKey,engine.isAppLocked]);
   const [composerError, setComposerError] = useState('');
-  useEffect(()=>{if(!composerError)return;const timer=window.setTimeout(()=>setComposerError(''),5000);return()=>clearTimeout(timer);},[composerError]);
+  useEffect(()=>setComposerError(''),[draftKey,engine.isAppLocked]);
   const [isSending, setIsSending] = useState(false);
   const [fileProgress, setFileProgress] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -509,32 +523,33 @@ function PaksapWorkspace() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!composerText.trim() || isBlockedByMe || isSending) return;
+    // Read the synchronous draft, not a render snapshot. A second submit of
+    // the same draft sees the already-empty value, even within one React batch.
+    const text=draftsRef.current[draftKey]||'';
+    if (!text.trim() || isBlockedByMe || isRecordingVoice || engine.isAppLocked) return;
     if(e.nativeEvent instanceof KeyboardEvent && e.nativeEvent.isComposing)return;
-    // Keep the input focused during the synchronous tap, not after network I/O.
+    const decision=evaluateMessageSafety(text);
+    if(decision!=='allow'){setEmojiOpen(false);setComposerError(safetyNotice(decision));composerInputRef.current?.focus({preventScroll:true});return;}
+    if(text.trim().length>2000){setComposerError('Messages cannot exceed 2,000 characters.');return;}
+    const session=draftSessionRef.current,peer=engine.activePeerUid,key=draftKey,id=crypto.randomUUID();
+    // Clear accepted text immediately. The engine independently serializes
+    // encryption/persistence; a later result may never touch this draft.
+    setComposerText('');
+    setPreparingTexts(prev=>({...prev,[key]:(prev[key]||0)+1}));
     composerInputRef.current?.focus({preventScroll:true});
-    setEmojiOpen(false);
-    const text = composerText;
-    setIsSending(true);
-    setComposerError('');
+    setEmojiOpen(false);setComposerError('');
+    if(typingTimeoutRef.current)window.clearTimeout(typingTimeoutRef.current);
     engine.sendTyping(false);
+    const failed=(error:string)=>{
+      if(draftSessionRef.current!==session)return;
+      setUnsentTexts(previous=>({...previous,[key]:[...(previous[key]||[]),{id,text,error}]}));
+    };
     try {
-      const result = await engine.sendMessage(text);
-      if (result.ok) {
-        // Never erase a new draft typed while encryption/delivery was pending.
-        setDrafts(previous=>{
-          const current=previous[draftKey]||'';
-          if(current!==text)return previous;
-          return {...previous,[draftKey]:''};
-        });
-      } else {
-        setComposerError(result.error || 'Message could not be sent. Please retry.');
-      }
-    } catch (error) {
-      setComposerError(error instanceof Error ? error.message : 'Message could not be sent.');
-    } finally {
-      setIsSending(false);
-    }
+      const result = await engine.sendMessage(text,'text',peer);
+      if(!result.ok)failed(result.error||'Message could not be sent. Edit or retry it below.');
+    } catch(error) {
+      failed(error instanceof Error?error.message:'Message could not be sent.');
+    }finally{if(draftSessionRef.current===session)setPreparingTexts(prev=>({...prev,[key]:Math.max(0,(prev[key]||0)-1)}));}
   };
 
   const handleFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1388,6 +1403,7 @@ function PaksapWorkspace() {
                             </p>
                           )}
                           {m.msgType==='text'&&m.reaction&&<span className="inline-flex px-2 py-1 rounded-full bg-[#202C33] text-base mt-1" aria-label={'Reaction '+m.reaction}>{m.reaction}</span>}
+                          {m.msgType==='text'&&isMine&&m.status==='queued'&&evaluateMessageSafety(m.plaintext)!=='allow'&&<p role="status" className="text-xs mt-1 font-medium text-[var(--ps-danger)]">Not sent: safety check. Edit this message to retry.</p>}
                           {m.msgType==='text'&&m.edited&&<span className="text-[11px] block text-[#AEBAC1] mt-1">Edited</span>}
                           {m.msgType==='text'&&isMine&&m.editState==='requested'&&<p className="text-xs text-[#AEBAC1] mt-1">Edit requested · awaiting recipient</p>}
                           {m.msgType==='text'&&isMine&&m.editState==='not-confirmed'&&<p className="text-xs text-[#AEBAC1] mt-1">Edit not confirmed · original message kept</p>}
@@ -1463,7 +1479,7 @@ function PaksapWorkspace() {
                     </button>
                   </div>
                 ) : (
-                  <form
+                  <>{(preparingTexts[draftKey]||0)>0&&<p role="status" className="shrink-0 text-xs bg-[var(--ps-surface)] text-[var(--ps-muted)] px-3 py-1">Encrypting {preparingTexts[draftKey]} {preparingTexts[draftKey]===1?'message':'messages'}…</p>}<form
                     onSubmit={handleSend}
                     className="paksap-composer relative w-full min-w-0 shrink-0 px-2 sm:px-4 py-3 bg-[#202C33] border-t border-[#2A3942] flex items-center gap-1.5 sm:gap-3"
                   >
@@ -1543,13 +1559,21 @@ function PaksapWorkspace() {
                     <button
                       type="submit"
                       onPointerDown={e=>{if(document.activeElement===composerInputRef.current)e.preventDefault();}}
-                      disabled={!composerText.trim() || isSending || isRecordingVoice}
+                      disabled={!composerText.trim() || isRecordingVoice}
                       aria-label="Send encrypted message"
                       className="paksap-composer-tool w-11 h-11 shrink-0 bg-[#00A884] text-[#0B141A] rounded-lg font-semibold flex items-center justify-center hover:bg-[#06CF9C] disabled:opacity-40 transition-colors"
                     >
-                      {isSending ? <span className="text-xs">...</span> : <Send className="w-5 h-5" strokeWidth={2.25}/>}
+                      <Send className="w-5 h-5" strokeWidth={2.25}/>
                     </button>
                   </form>
+                  {unsent.length>0&&<section aria-label="Unsent messages" role="status" className="shrink-0 max-h-40 overflow-y-auto border-t border-[var(--ps-line)] bg-[var(--ps-surface)] px-3 py-2 space-y-2">
+                    {unsent.map(item=><div key={item.id} className="rounded-lg border border-red-500/40 px-3 py-2 text-xs space-y-1">
+                      <p className="font-semibold text-[var(--ps-text)]">Not sent · {item.error}</p>
+                      <p className="break-words text-[var(--ps-muted)] max-h-12 overflow-y-auto">{item.text}</p>
+                      <div className="flex flex-wrap gap-2"><button type="button" disabled={!!composerText} onClick={()=>{if(draftsRef.current[draftKey])return;setComposerText(item.text);setComposerError('');removeUnsent(item.id);composerInputRef.current?.focus({preventScroll:true});}} className="rounded-lg px-2 py-2 bg-[var(--ps-primary)] text-[var(--ps-on-primary)] disabled:opacity-40">Edit and resend</button><button type="button" onClick={()=>removeUnsent(item.id)} className="px-2 py-2 text-[var(--ps-muted)]">Discard</button></div>
+                    </div>)}
+                    {!!composerText&&<p className="text-xs text-[var(--ps-muted)]">Finish your current draft before editing an unsent message.</p>}
+                  </section>}</>
                 )}
               </>
             ) : (
@@ -1636,7 +1660,8 @@ function PaksapWorkspace() {
         <header className="flex justify-between gap-2 items-center"><h2 className="font-semibold">Forward {forwardTexts.length} text messages</h2><button type="button" disabled={forwardBusy} aria-label="Close forward messages" onClick={()=>setForwardTexts(null)} className="p-2"><X/></button></header>
         <p className="text-xs text-[#AEBAC1] my-2">New encrypted messages will be sent to the selected contacts.</p>
         {engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=><label key={c.contactUid} className="flex items-center gap-3 p-3 border-b border-[#34505b]"><input type="checkbox" checked={forwardTargets.includes(c.contactUid)} disabled={forwardBusy} onChange={()=>setForwardTargets(v=>v.includes(c.contactUid)?v.filter(x=>x!==c.contactUid):[...v,c.contactUid])} className="w-5 h-5 accent-[#00A884]"/><span className="min-w-0 break-words">{c.alias}</span></label>)}
-        <button type="button" disabled={forwardBusy||!forwardTargets.length||!forwardTexts.length} onClick={async()=>{setForwardBusy(true);let success=0;const total=forwardTexts.length*forwardTargets.length;try{for(const target of forwardTargets)for(const text of forwardTexts){const r=await engine.sendMessage(text.length<=1989?'Forwarded:\n'+text:text,'text',target);if(r.ok)success++;}setActionStatus(success+' of '+total+' messages queued.');setForwardTexts(null);setSelectingMessages(false);setSelectedMessageIds([]);}finally{setForwardBusy(false);}}} className="mt-3 min-h-11 w-full rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40">{forwardBusy?'Queuing…':'Forward to '+forwardTargets.length+' contacts'}</button>
+        {forwardError&&<p role="alert" className="rounded-lg bg-[var(--ps-danger-surface)] text-[var(--ps-danger)] p-3 text-sm">{forwardError}</p>}
+        <button type="button" disabled={forwardBusy||!forwardTargets.length||!forwardTexts.length} onClick={async()=>{const rejected=forwardTexts.map(text=>evaluateMessageSafety(text)).find(decision=>decision!=='allow');if(rejected){setForwardError(safetyNotice(rejected));return;}setForwardBusy(true);let success=0;let lastError='';const total=forwardTexts.length*forwardTargets.length;try{for(const target of forwardTargets)for(const text of forwardTexts){const r=await engine.sendMessage(text.length<=1989?'Forwarded:\n'+text:text,'text',target);if(r.ok)success++;else lastError=r.error||'A message could not be sent.';}setActionStatus(success+' of '+total+' messages queued.'+(lastError?' '+lastError:''));setForwardTexts(null);setSelectingMessages(false);setSelectedMessageIds([]);}finally{setForwardBusy(false);}}} className="mt-3 min-h-11 w-full rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40">{forwardBusy?'Queuing…':'Forward to '+forwardTargets.length+' contacts'}</button>
       </section></div>}
       {forwardContacts&&<div className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"><section role="dialog" aria-label="Forward contacts" className="w-full max-w-md max-h-[85dvh] overflow-auto bg-[#111B21] border border-[#34505b] rounded-xl p-4"><header className="flex items-center justify-between mb-2"><h2 className="font-semibold">Forward {picked.length} contacts</h2><button type="button" aria-label="Close forward contacts" onClick={()=>setForwardContacts(false)} className="p-2"><X/></button></header>{engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=><button type="button" disabled={bulkBusy} key={c.contactUid} onClick={()=>void forwardSelected(c.contactUid)} className="w-full p-3 text-left border-b border-[#34505b] rounded-lg hover:bg-[#202C33]">{c.alias}</button>)}</section></div>}
       {quickBackup&&!engine.isLinkedPcSession&&!engine.isAppLocked&&<Suspense fallback={null}><QuickBackupPanel ownerId={engine.profile.uid} initialMode={quickBackup} onClose={()=>setQuickBackup(null)}/></Suspense>}

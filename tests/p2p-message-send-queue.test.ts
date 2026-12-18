@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {MessageSendQueue} from '../src/services/messageSendQueue';
+import {readFileSync} from 'node:fs';
+test('rapid queued sends run once each in submission order even after one fails',async()=>{
+ const queue=new MessageSendQueue();
+ const started:string[]=[],saved:string[]=[];
+ let release!:()=>void;
+ const wait=new Promise<void>(resolve=>{release=resolve});
+ const first=queue.run(async()=>{started.push('first');await wait;saved.push('first');return true});
+ const second=queue.run(async()=>{started.push('second');saved.push('second');return true});
+ const failed=queue.run(async()=>{started.push('failed');throw new Error('storage unavailable')});
+ const fourth=queue.run(async()=>{started.push('fourth');saved.push('fourth');return true});
+ const expectedFailure=assert.rejects(failed,/storage unavailable/);
+ await Promise.resolve();
+ assert.deepEqual(started,['first']);
+ release();
+ await Promise.all([first,second,expectedFailure,fourth]);
+ assert.deepEqual(started,['first','second','failed','fourth']);
+ assert.deepEqual(saved,['first','second','fourth']);
+});
+test('intentional duplicate text is not deduplicated by the send queue',async()=>{
+ const queue=new MessageSendQueue(),history:string[]=[];
+ await Promise.all(Array.from({length:30},()=>queue.run(async()=>{history.push('same message')})));
+ assert.equal(history.length,30);
+});
+test('composer clears only the accepted snapshot before awaiting and preserves failed text separately',()=>{
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ const handle=app.slice(app.indexOf('const handleSend = async'),app.indexOf('const handleFileSelected'));
+ assert.match(handle,/draftsRef\.current\[draftKey\]/);
+ assert.ok(handle.indexOf('evaluateMessageSafety(text)')<handle.indexOf("setComposerText('')"));
+ assert.ok(handle.indexOf("setComposerText('')")<handle.indexOf('await engine.sendMessage'));
+ assert.match(handle,/setUnsentTexts/);
+ assert.doesNotMatch(handle,/if\s*\(result\.ok\)[\s\S]*setDrafts/);
+ const engine=readFileSync(new URL('../src/hooks/usePaksapEngine.ts',import.meta.url),'utf8');
+ const submit=engine.slice(engine.indexOf('const sendMessage = async'),engine.indexOf('sendControlRef.current=(control'));
+ assert.ok(submit.indexOf('evaluateMessageSafety(trimmed)')<submit.indexOf('sendQueueRef.current.run'));
+ assert.match(submit,/echoMessagesRef\.current/);
+ assert.match(submit,/crypto\.randomUUID\(\)/);
+ assert.match(submit,/sessionCurrent\(\)/);
+ assert.doesNotMatch(submit,/blockUser\(/);
+});

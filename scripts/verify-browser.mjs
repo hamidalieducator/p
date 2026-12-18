@@ -326,6 +326,14 @@ try {
   await waitUntil(()=>evaluate(`document.activeElement===document.querySelector('[aria-label="Type a message"]')&&document.activeElement.value==='😀'`),'Emoji inserts into focused composer');
   await evaluate(`document.querySelector('[aria-label="Close emoji picker"]').click();const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));`);
   console.log('Message send retains input focus; emoji picker inserts into composer: PASS');
+  // Submit again while earlier crypto/storage work is still pending.
+  await evaluate(`(()=>{const input=document.querySelector('[aria-label="Type a message"]');const set=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;const put=text=>{set.call(input,text);input.dispatchEvent(new Event('input',{bubbles:true}));};for(const text of ['Rapid fixture one','Rapid fixture two','Rapid fixture two','Rapid fixture three']){put(text);input.form.requestSubmit();}put('Rapid fixture unsent draft');})()`);
+  await waitUntil(()=>evaluate(`(()=>{const bubbles=[...document.querySelectorAll('.paksap-message-bubble')];const exact=t=>bubbles.filter(b=>[...b.querySelectorAll('p')].some(p=>p.textContent===t)).length;return exact('Rapid fixture one')===1&&exact('Rapid fixture two')===2&&exact('Rapid fixture three')===1&&document.querySelector('[aria-label="Type a message"]').value==='Rapid fixture unsent draft';})()`),'Rapid messages saved once each, identical intentional messages preserved, later draft unchanged');
+  await evaluate(`(()=>{const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'I will hurt you');input.dispatchEvent(new Event('input',{bubbles:true}));input.form.requestSubmit();})()`);
+  await waitUntil(()=>evaluate(`document.querySelector('.paksap-composer [role="alert"]')?.textContent.includes('Message not sent')&&document.querySelector('.paksap-composer [role="alert"]')?.textContent.includes('No contact has been blocked')&&document.querySelector('[aria-label="Type a message"]').value==='I will hurt you'&&![...document.querySelectorAll('.paksap-message-bubble')].some(b=>[...b.querySelectorAll('p')].some(p=>p.textContent==='I will hurt you'))`),'Threat withheld, sender warned, draft remains editable');
+  await evaluate(`(()=>{const input=document.querySelector('[aria-label="Type a message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  console.log('Rapid encrypted sends and local safety preflight: PASS');
+
   // Contact details must never squeeze the conversation to zero width on
   // narrow screens or leave its controls visible through the drawer.
   for(const theme of ['light','dark']){

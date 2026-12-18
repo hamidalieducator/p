@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {evaluateMessageSafety,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../src/services/messageSafety';
+import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../src/services/messageSafety';
 
 test('strong extremist recruitment and violence advocacy are rejected independent of contact status',()=>{
   for(const unknown of [true,false]){
@@ -15,10 +15,17 @@ test('ordinary and educational messages including safety discussion are not bloc
     assert.equal(evaluateMessageSafety(msg,false),'allow');
   }
 });
-test('direct threats and explicit unwanted abuse are suppressed for unaccepted contacts',()=>{
-  assert.equal(evaluateMessageSafety('I will hurt you',true),'unknown-harassment');
-  assert.equal(evaluateMessageSafety('Send me your nudes',true),'unknown-harassment');
-  assert.equal(evaluateMessageSafety('I will hurt you',false),'allow');
+test('direct threats and explicit abuse are withheld for ALL contacts, without blocking a person',()=>{
+  for(const unknown of [true,false]){
+    for(const msg of ['I will hurt you',"I'll harm your family",'Main tumhein maar dunga'])assert.equal(evaluateMessageSafety(msg,unknown),'threat');
+    for(const msg of ['Send me your nudes','You are a worthless person','You idiot','Shut the fuck up'])assert.equal(evaluateMessageSafety(msg,unknown),'abuse');
+    for(const msg of ['Forwarded:\nPlease join our terrorist organization.','I support terrorist violence.'])assert.equal(evaluateMessageSafety(msg,unknown),'violent-extremism');
+  }
+  for(const decision of ['threat','abuse','violent-extremism'] as const){
+    assert.match(safetyNotice(decision),/Message not sent/);
+    assert.match(safetyNotice(decision),/No contact has been blocked/);
+  }
+  for(const msg of ['You can report a threat to the authorities.','I will help you.','I killed time reading a book.','Please do not support terrorism.','We should stop violent extremism.','A documentary about terrorism'])assert.equal(evaluateMessageSafety(msg),'allow');
 });
 test('unaccepted contacts receive only text; explicit ignore is separate from blocks',()=>{
   assert(acceptsUntrustedPacket('text'));

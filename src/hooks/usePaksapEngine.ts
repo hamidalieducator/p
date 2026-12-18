@@ -1,5 +1,6 @@
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
+import {MessageSendQueue} from '../services/messageSendQueue';
 import {validRetentionSeconds,retentionMetadata,retentionBinding,validRetention,shouldBurn,burnMatches,burnedMessage} from '../services/messageRetention';
 import {MESSAGE_CONTROL_PREFIX,parseMessageControl,matchesTextTarget,mayAcceptEdit,MESSAGE_REACTIONS,type MessageControl} from '../services/messageActions';
 import {
@@ -149,13 +150,24 @@ export function usePaksapEngine() {
   },[]);
   const dismissAlert=useCallback(()=>setLastAlert(null),[]);
 
-  const [echoMessages, setEchoMessages] = useState<DecryptedMessage[]>([]);
-  const [ratchetCounter, setRatchetCounter] = useState<number>(1);
+  const [echoMessages, setEchoMessagesState] = useState<DecryptedMessage[]>([]);
+  const echoMessagesRef=useRef<DecryptedMessage[]>([]);
+  const setEchoMessages=(next:DecryptedMessage[])=>{echoMessagesRef.current=next;setEchoMessagesState(next);};
+  const echoLoadRef=useRef<{owner:string;ready:Promise<void>}|null>(null);
+  const sendQueueRef=useRef(new MessageSendQueue());
+  const ratchetCounterRef=useRef(1);
+  const messageTimeRef=useRef(0);
+  const nextMessageTime=()=>{messageTimeRef.current=Math.max(Date.now(),messageTimeRef.current+1);return messageTimeRef.current;};
+  const reserveRatchet=(count=1)=>{const next=ratchetCounterRef.current+1;ratchetCounterRef.current+=count;return next;};
+  const sendSessionRef=useRef<{owner:string|null;identity:StoredIdentityBundle|null;locked:boolean;generation:number}>({owner:null,identity:null,locked:false,generation:0});
   const [safetyNumber, setSafetyNumber] = useState<string>('');
 
   const activeUid = firebaseUser?.uid || linkedPcSession?.uid || null;
   const activeIdentity: StoredIdentityBundle | null = identityBundle || pcDeviceIdentity;
   const isLinkedPcSession = Boolean(!firebaseUser && linkedPcSession);
+  if(sendSessionRef.current.owner!==activeUid||sendSessionRef.current.identity!==activeIdentity||sendSessionRef.current.locked!==isAppLocked){
+    sendSessionRef.current={owner:activeUid,identity:activeIdentity,locked:isAppLocked,generation:sendSessionRef.current.generation+1};
+  }
 
   useEffect(() => { activeUidRef.current = activeUid; setRecoveryOwnerId(undefined);setRecoveryFingerprint(undefined); deletedPeerRef.current.clear(); outboxAttemptRef.current.clear();setUnreadByPeer({});setLastAlert(null); }, [activeUid]);
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
@@ -665,15 +677,18 @@ export function usePaksapEngine() {
   // Echo test messages use the same encrypted account-local vault. Import old plaintext once.
   useEffect(()=>{
     let cancelled=false;
-    if(!activeUid){setEchoMessages([]);return;}
+    if(!activeUid){echoLoadRef.current=null;setEchoMessages([]);return;}
     const uid=activeUid,id='owned-vault:echo:'+uid;
     const welcome:DecryptedMessage={id:'welcome_e2ee',senderUid:ECHO_BOT_UID,recipientUid:uid,plaintext:'Test encrypted messaging and voice or video calls with Echo Vault.',msgType:'key_notice',status:'read',verifiedSignature:true,ratchetCounter:0,expiresAtMs:0,createdAtMs:Date.now()};
-    if(isLinkedPcSession){setEchoMessages([welcome]);return;}
-    void(async()=>{try{
+    if(isLinkedPcSession){setEchoMessages([welcome]);echoLoadRef.current={owner:uid,ready:Promise.resolve()};return;}
+    setEchoMessages([]);
+    const ready=(async()=>{try{
       let existing=(await readLocalMessages<DecryptedMessage[]>(id,uid))[0]?.payload;
       if(!existing){const raw=localStorage.getItem('paksap_echo_msgs_'+uid);if(raw){existing=JSON.parse(raw);if(!Array.isArray(existing))throw new Error('Invalid Echo history.');await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:existing});localStorage.removeItem('paksap_echo_msgs_'+uid);}}
       if(!cancelled)setEchoMessages((existing||[welcome]).filter(m=>!m.expiresAtMs||m.expiresAtMs>Date.now()));
-    }catch{if(!cancelled)setAuthError('Local Echo history could not be opened. No original history was deleted.');}})();
+    }catch{if(!cancelled)setAuthError('Local Echo history could not be opened. No original history was deleted.');throw new Error('Local Echo history could not be opened.');}})();
+    // Prevent an unhandled rejection when nobody sends during failed hydration.
+    void ready.catch(()=>{});echoLoadRef.current={owner:uid,ready};
     return()=>{cancelled=true;};
   },[activeUid,isLinkedPcSession]);
 
@@ -1918,14 +1933,20 @@ export function usePaksapEngine() {
     msgType: 'text' | 'voice_note' | 'group_update' | 'profile_media' | 'message_control' = 'text', targetUid?:string
   ): Promise<{ ok: boolean; error?: string }> => {
     const trimmed = plaintext.trim();
-    const contact=targetUid?contactsRef.current.find(c=>c.contactUid===targetUid):selectedContact;
-    if (!trimmed || !activeUid || !activeIdentity || !contact) {
+    const peerAtSubmit=targetUid||selectedContact?.contactUid;
+    const session=sendSessionRef.current;
+    const sessionCurrent=()=>sendSessionRef.current===session&&!session.locked;
+    // Validate outgoing text at submission, before queueing or encrypting it.
+    if(msgType==='text'){const decision=evaluateMessageSafety(trimmed);if(decision!=='allow')return {ok:false,error:safetyNotice(decision)};}
+    return sendQueueRef.current.run(async()=>{
+    if(!sessionCurrent()||activeUidRef.current!==activeUid||!peerAtSubmit)return {ok:false,error:'Your account or lock state changed before sending.'};
+    const contact=peerAtSubmit===ECHO_BOT_UID?mergedContacts[0]:contactsRef.current.find(c=>c.contactUid===peerAtSubmit);
+    if (!trimmed || !activeUid || !activeIdentity || !contact||deletedPeerRef.current.has(contact.contactUid)) {
       return { ok: false, error: 'Select a contact and try again.' };
     }
     if (blockedUidSetRef.current.has(contact.contactUid)||isPendingContact(contact)) {
       return { ok: false, error: 'Accept this contact before sending messages, or unblock them.' };
     }
-    if(msgType==='text'){const decision=evaluateMessageSafety(trimmed,!!contact.outboundUnconfirmed);if(decision!=='allow')return {ok:false,error:safetyNotice(decision)};}
     if (msgType === 'text' && trimmed.length > 2000) {
       return { ok: false, error: 'Messages cannot exceed 2,000 characters.' };
     }
@@ -1936,7 +1957,7 @@ export function usePaksapEngine() {
       return { ok: false, error: 'This voice note is too large. Please record a shorter note.' };
     }
 
-    const nextCounter = ratchetCounter + 1;
+    const nextCounter = reserveRatchet(contact.contactUid===ECHO_BOT_UID?2:1);
 
     let policy=ownedWorkspaceRef.current?.disappearing[getDeterministicConvId(activeUid,contact.contactUid)] ?? (targetUid?privateSettings?.defaultDisappearingSeconds??0:disappearingSeconds);
     const expiresAtMs = policy > 0 ? Date.now() + policy * 1000 : 0;
@@ -1949,6 +1970,10 @@ export function usePaksapEngine() {
     // Real E2EE Echo Vault Flow
     if (contact.contactUid === ECHO_BOT_UID) {
       if (!echoBundle) return { ok: false, error: 'Echo Vault is not ready.' };
+      const load=echoLoadRef.current;
+      if(!load||load.owner!==activeUid)return {ok:false,error:'Echo history is still opening. Try again.'};
+      await load.ready;
+      if(!sessionCurrent())return {ok:false,error:'Your account or lock state changed before sending.'};
       const env = await encryptMessageForPeer({
         senderUid: activeUid,
         recipientUid: ECHO_BOT_UID,
@@ -1968,7 +1993,7 @@ export function usePaksapEngine() {
       });
 
       const userMsg: DecryptedMessage = {
-        id: `msg_${Date.now()}_u`,
+        id: `msg_${Date.now()}_${crypto.randomUUID()}_u`,
         senderUid: activeUid,
         recipientUid: ECHO_BOT_UID,
         plaintext: trimmed,
@@ -1977,7 +2002,7 @@ export function usePaksapEngine() {
         verifiedSignature: echoDec.verifiedSignature,
         ratchetCounter: nextCounter,
         expiresAtMs,
-        createdAtMs: Date.now(),
+        createdAtMs: nextMessageTime(),
       };
 
       // Echo Vault re-encrypts response back to user
@@ -1999,7 +2024,7 @@ export function usePaksapEngine() {
       });
 
       const botMsg: DecryptedMessage = {
-        id: `msg_${Date.now() + 1}_b`,
+        id: `msg_${Date.now()}_${crypto.randomUUID()}_b`,
         senderUid: ECHO_BOT_UID,
         recipientUid: activeUid,
         plaintext: userDec.plaintext,
@@ -2008,13 +2033,13 @@ export function usePaksapEngine() {
         verifiedSignature: userDec.verifiedSignature,
         ratchetCounter: nextCounter + 1,
         expiresAtMs,
-        createdAtMs: Date.now() + 25,
+        createdAtMs: nextMessageTime(),
       };
 
-      setRatchetCounter(nextCounter);
-      const next=[...echoMessages,userMsg,botMsg];
+      if(!sessionCurrent())return {ok:false,error:'Your account or lock state changed before sending.'};
+      const next=[...echoMessagesRef.current.filter(m=>!m.expiresAtMs||m.expiresAtMs>Date.now()),userMsg,botMsg];
       if(!isLinkedPcSession){const id='owned-vault:echo:'+activeUid;try{await saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:next});}catch{return {ok:false,error:'Echo message could not be saved on this device.'};}}
-      if(activeUidRef.current===activeUid)setEchoMessages(next);
+      if(activeUidRef.current===activeUid&&sendSessionRef.current.identity===activeIdentity)setEchoMessages(next);
       return { ok: true };
     }
 
@@ -2022,13 +2047,11 @@ export function usePaksapEngine() {
     const peerUid = contact.contactUid;
 
     try {
-      const peerPub=await currentPeerKey(contact);
+      const [peerPub,shared]=await Promise.all([currentPeerKey(contact),
+        isOwnedUser(firebaseUser)&&peerUid.startsWith('pk_')&&navigator.onLine?getConversationRetention(firebaseUser,peerUid).catch(()=>null):Promise.resolve(null)]);
       if(!peerPub)throw new Error('The contact encryption key is missing. Reconnect the contact first.');
-      if(isOwnedUser(firebaseUser)&&peerUid.startsWith('pk_')&&navigator.onLine){
-        const shared=await getConversationRetention(firebaseUser,peerUid).catch(()=>null);
-        if(shared!==null&&validRetentionSeconds(shared))policy=shared;
-      }
-      const createdAtMs=Date.now();
+      if(shared!==null&&validRetentionSeconds(shared))policy=shared;
+      const createdAtMs=nextMessageTime();
       const metadata=retentionMetadata(policy,`msg_${createdAtMs}_${crypto.randomUUID()}`,msgType,createdAtMs);
       const env = await encryptMessageForPeer({
         senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed, retentionBinding:retentionBinding(metadata),
@@ -2039,12 +2062,12 @@ export function usePaksapEngine() {
       };
       const conversationId = getDeterministicConvId(activeUid, peerUid);
       const localId = `${activeUid}:${envelope.id}`;
+      if(!sessionCurrent()||blockedUidSetRef.current.has(peerUid)||deletedPeerRef.current.has(peerUid))return {ok:false,error:'The conversation or account changed before sending.'};
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: activeUid,
         payload: { envelope, plaintext: trimmed, verifiedSignature: true, pendingDelivery: true, deliveryAttempted:false } satisfies PaksapLocalMessage,
       });
       if (activeUidRef.current !== activeUid) return { ok: true };
-      setRatchetCounter(nextCounter);
       if (!['group_update','profile_media','message_control'].includes(msgType)&&activePeerUidRef.current === peerUid) setMessages((previous) => [...previous, {
         id: envelope.id, senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
         msgType, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
@@ -2058,6 +2081,7 @@ export function usePaksapEngine() {
       console.warn('PAKSAP direct message send failed:', detail);
       return { ok: false, error: detail || 'Message could not be sent directly.' };
     }
+    });
   };
 
   sendControlRef.current=(control,peer)=>sendMessage(MESSAGE_CONTROL_PREFIX+JSON.stringify(control),'message_control',peer);
@@ -2234,9 +2258,9 @@ export function usePaksapEngine() {
       if(!peerPub)throw new Error('The contact encryption key is missing.');
       const manifest = await createEncryptedFileManifest({ file, conversationId, senderUid: firebaseUser.uid, recipientUid: peerUid, onProgress:percent=>onProgress?.(Math.floor(percent*0.2)) });
       preparedManifest=manifest;
-      const nextCounter = ratchetCounter + 1;
+      const nextCounter = reserveRatchet();
       const descriptor = `PAKSAP_FILE_V1:${JSON.stringify(manifest)}`;
-      const createdAtMs=Date.now();
+      const createdAtMs=nextMessageTime();
       let policy=disappearingSeconds;
       if(isOwnedUser(firebaseUser)&&peerUid.startsWith('pk_')&&navigator.onLine){
         const shared=await getConversationRetention(firebaseUser,peerUid).catch(()=>null);
@@ -2269,7 +2293,6 @@ export function usePaksapEngine() {
       });
       persisted=true;
       if (activeUidRef.current !== activeUid) return { ok: true };
-      setRatchetCounter(nextCounter);
       if (activePeerUidRef.current === peerUid) setMessages(previous => [...previous, {
         id: envelope.id, senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor,
         msgType: 'file' as const, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
@@ -3205,10 +3228,15 @@ export function usePaksapEngine() {
     if (!activeUid) return;
     incomingFileManifestsRef.current.clear();fileReceiveGenerationRef.current++;
     if (activePeerUid === ECHO_BOT_UID) {
-      setEchoMessages([]);
-      if (!isLinkedPcSession) {
-        const id="owned-vault:echo:"+activeUid;void saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:[]}).then(()=>localStorage.removeItem(`paksap_echo_msgs_${activeUid}`)).catch(()=>setAuthError("Could not clear local Echo history."));
-      }
+      const session=sendSessionRef.current;
+      void sendQueueRef.current.run(async()=>{
+        if(sendSessionRef.current!==session)return;
+        if(!isLinkedPcSession){const load=echoLoadRef.current;if(load?.owner===activeUid)await load.ready;
+          const id="owned-vault:echo:"+activeUid;await saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:[]});
+          localStorage.removeItem(`paksap_echo_msgs_${activeUid}`);
+        }
+        if(sendSessionRef.current===session)setEchoMessages([]);
+      }).catch(()=>setAuthError("Could not clear local Echo history."));
     } else {
       p2pTransportRef.current?.closePeer(activePeerUid);
       setMessages([]);
