@@ -117,7 +117,10 @@ try {
   // media or storage. Chromium's fake devices exercise real track lifetimes.
   const permissionProbe=await send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
     const states={camera:'prompt',microphone:'prompt'};let stored=false;
-    const checks=window.startupPermissionProbe={media:[],storage:0};
+    const checks=window.startupPermissionProbe={media:[],storage:0,notifications:0};
+    let notificationState='default';
+    Object.defineProperty(Notification,'permission',{configurable:true,get:()=>notificationState});
+    Notification.requestPermission=async()=>{checks.notifications++;notificationState='granted';return notificationState;};
     const query=navigator.permissions.query.bind(navigator.permissions);
     navigator.permissions.query=({name})=>name in states?Promise.resolve({state:states[name]}):query({name});
     const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -131,18 +134,18 @@ try {
   })()`});
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("!!document.querySelector('.paksap-startup-permissions[open]')"),'Startup permission dialog before sign-in');
-  const startupLayout=await evaluate(`(()=>{const dialog=document.querySelector('.paksap-startup-permissions'),r=dialog.getBoundingClientRect(),probe=window.startupPermissionProbe;return {fits:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&dialog.scrollWidth<=dialog.clientWidth+1,requested:probe.media.length+probe.storage,actions:dialog.querySelectorAll('button[aria-label^="Allow "]').length}})()`);
-  if(!startupLayout.fits||startupLayout.requested!==0||startupLayout.actions!==3)throw Error('Startup permission setup regression: '+JSON.stringify(startupLayout));
-  for(const kind of ['camera','microphone','storage']){
+  const startupLayout=await evaluate(`(()=>{const dialog=document.querySelector('.paksap-startup-permissions'),r=dialog.getBoundingClientRect(),probe=window.startupPermissionProbe;return {fits:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&dialog.scrollWidth<=dialog.clientWidth+1,requested:probe.media.length+probe.storage+probe.notifications,actions:dialog.querySelectorAll('button[aria-label^="Allow "]').length}})()`);
+  if(!startupLayout.fits||startupLayout.requested!==0||startupLayout.actions!==4)throw Error('Startup permission setup regression: '+JSON.stringify(startupLayout));
+  for(const kind of ['camera','microphone','notifications','storage']){
     await evaluate(`document.querySelector('[aria-label="Allow ${kind} at startup"]').click()`);
     await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Allow ${kind} at startup"]')`),'Granted startup '+kind);
   }
-  const startupRequests=await evaluate(`(()=>{const {media,storage}=window.startupPermissionProbe;return media.length===2&&media[0].constraints.video===true&&media[0].constraints.audio===false&&media[1].constraints.audio===true&&media[1].constraints.video===false&&media.every(m=>m.tracks.every(t=>t.readyState==='ended'))&&storage===1})()`);
+  const startupRequests=await evaluate(`(()=>{const {media,storage,notifications}=window.startupPermissionProbe;return media.length===2&&media[0].constraints.video===true&&media[0].constraints.audio===false&&media[1].constraints.audio===true&&media[1].constraints.video===false&&media.every(m=>m.tracks.every(t=>t.readyState==='ended'))&&storage===1&&notifications===1})()`);
   if(!startupRequests)throw Error('Startup permission requests were not explicit and scoped');
   await evaluate("document.querySelector('.paksap-permission-continue').click()");
   await waitUntil(()=>evaluate("!document.querySelector('.paksap-startup-permissions')"),'Startup setup completed');
   await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:permissionProbe.identifier});
-  console.log('Startup permissions at 320px: no automatic capture, scoped prompts, stopped tracks, and storage request: PASS');
+  console.log('Startup permissions at 320px: no automatic capture, scoped prompts, stopped tracks, and explicit notification and storage requests: PASS');
   await waitUntil(()=>evaluate("!!document.getElementById('paksap-account-form')"),'sign-up form');
   await evaluate("Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Create account').click()");
   await waitUntil(()=>evaluate("!!document.getElementById('account-confirmPassword')"),'registration fields');
