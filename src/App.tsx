@@ -43,6 +43,7 @@ import {previewKind} from './services/attachmentPreview';
 import type {DecryptedMessage} from './types/paksap';
 import {MESSAGE_REACTIONS} from './services/messageActions';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthOpeningScreen } from './components/AuthOpeningScreen';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
 const AppLockScreen = lazy(() => import('./components/AppLockScreen').then(module => ({ default: module.AppLockScreen })));
 const CallOverlay = lazy(() => import('./components/CallOverlay').then(module => ({ default: module.CallOverlay })));
@@ -336,13 +337,9 @@ function PaksapWorkspace() {
     {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" data-paksap-action="exit" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Exit PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div></section></div>}
   </>;
 
-  if (!engine.authReady || engine.signingIn || (engine.firebaseUser && !engine.profile && !engine.authError)) {
-    return (
-      <div className="min-h-screen bg-[#0B141A] flex items-center justify-center">
-        <div role="status" aria-label="Opening PAKSAP" className="flex flex-col items-center gap-4"><div className="w-14 h-14 rounded-full border-[3px] border-[var(--ps-line)] border-t-[var(--ps-accent)] animate-spin"/><span className="text-sm text-[#AEBAC1]">Opening PAKSAP…</span></div>
-      </div>
-    );
-  }
+  const openingPhase = engine.signingIn ? 'sign-in' : !engine.authReady ? 'startup' :
+    engine.firebaseUser && (!engine.profile || !engine.privateSettings) && !engine.authError ? 'workspace' : null;
+  if (openingPhase) return <AuthOpeningScreen key={openingPhase} phase={openingPhase} onRetry={()=>window.location.reload()}/>;
 
   // Unauthenticated state (still supports Direct Room CallOverlay if guest joined)
   if (

@@ -27,3 +27,14 @@ test('direct Drive consent only uses an explicit owner-configured client at its 
   for(const args of [[undefined,origin,origin],[client,undefined,origin],[client,origin,'https://another.example'],[client,origin+'/',origin+'/'],[client,'http://example.com','http://example.com'],['invalid',origin,origin]])assert.equal(driveOAuthClient(...args as [unknown,unknown,unknown]),null);
   assert.match(explainGoogleAuthError({message:'Error 400: origin_mismatch'}),/authorize this exact HTTPS origin/);
 });
+
+import {openingCopy,OPENING_HINT_MS,OPENING_STOP_MS} from '../src/components/AuthOpeningScreen';
+test('pending sign-in, startup, and workspace loaders become recoverable without resetting data',()=>{
+  for(const phase of ['startup','sign-in','workspace'] as const){
+    assert.equal(openingCopy(phase,0).busy,true);
+    assert.ok(openingCopy(phase,OPENING_HINT_MS).detail.trim());
+    assert.equal(openingCopy(phase,OPENING_STOP_MS).busy,false);
+    assert.match(openingCopy(phase,OPENING_STOP_MS).detail,/try again|Retry/);
+  }
+  assert.match(openingCopy('sign-in',OPENING_HINT_MS).detail,/Google/);
+});

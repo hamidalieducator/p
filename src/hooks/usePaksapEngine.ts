@@ -423,6 +423,13 @@ export function usePaksapEngine() {
   useEffect(() => {
     let stopped=false;
     let unsub: (()=>void)|undefined;
+    // Auth SDK initialization can be delayed indefinitely by privacy settings
+    // or a suspended network. Reveal a recoverable login screen instead.
+    const finish=()=>{clearTimeout(deadline);setAuthReady(true);};
+    const deadline=window.setTimeout(()=>{
+      if(stopped)return;stopped=true;unsub?.();
+      setOwnedEnabled(true);setAuthError('Could not connect to your saved account. Sign in again or reload PAKSAP. Your local data is unchanged.');finish();
+    },35_000);
     void (async()=>{
       const capability=await ownedAccountCapability();
       if(stopped)return;
@@ -433,17 +440,27 @@ export function usePaksapEngine() {
         if(user){
           ownedUserRef.current=user;
           setFirebaseUser(user);
-          setAuthReady(true);
+          finish();
           return;
         }
       }
-      if(!capability.legacyGoogle){setAuthReady(true);return;}
+      if(!capability.legacyGoogle){finish();return;}
       unsub=onAuthStateChanged(auth,user=>{
-        if(!stopped&&!ownedUserRef.current&&!googleExchangeRef.current){setFirebaseUser(user);setAuthReady(true);}
+        if(!stopped&&!ownedUserRef.current&&!googleExchangeRef.current){setFirebaseUser(user);finish();}
+      },()=>{
+        if(!stopped){setAuthError('Google could not initialize. Try again, or use your PAKSAP account.');finish();}
       });
-    })();
-    return ()=>{stopped=true;unsub?.();};
+    })().catch(()=>{
+      if(!stopped){setOwnedEnabled(true);setAuthError('Unable to open the sign-in service. Try again.');finish();}
+    });
+    return ()=>{stopped=true;clearTimeout(deadline);unsub?.();};
   }, []);
+
+  useEffect(()=>{
+    if(!authReady||!firebaseUser||(profile&&privateSettings)||authError||signingIn)return;
+    const timer=window.setTimeout(()=>setAuthError(previous=>previous||'The account is signed in but its encrypted workspace is taking too long to open. Reload PAKSAP or restore a verified backup. Your messages and keys have not been deleted.'),30_000);
+    return()=>clearTimeout(timer);
+  },[authReady,firebaseUser,profile,privateSettings,authError,signingIn]);
 
   const applyOwnedWorkspace = (workspace: OwnedWorkspace) => {
     ownedWorkspaceRef.current=workspace;
