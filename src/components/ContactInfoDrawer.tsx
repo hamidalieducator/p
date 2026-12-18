@@ -180,7 +180,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
             <Clock className="w-4 h-4 text-[#8696A0] shrink-0" />
             <div>
               <p className="text-sm font-medium text-[#E9EDEF]">Disappearing messages</p>
-              <p className="text-xs text-[#8696A0]">Auto-purge after delivery</p>
+              <p className="text-xs text-[#8696A0]">New messages disappear after the selected interval, or after reading and replying or leaving the chat.</p>
             </div>
           </div>
           <select

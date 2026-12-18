@@ -122,7 +122,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 export async function saveLocalMessage<T>(
   record: LocalHistoryRecord<T>, onlyIfAbsent = false
-): Promise<void> {
+): Promise<boolean> {
   if (!record.id || !record.conversationId) throw new Error('Message and conversation IDs are required.');
   if (!globalThis.crypto?.subtle) throw new Error('WebCrypto is unavailable in this browser context.');
   const db = await openDb();
@@ -140,7 +140,7 @@ export async function saveLocalMessage<T>(
     const tx = db.transaction(MESSAGE_STORE, 'readwrite');
     const done = transactionDone(tx);
     const store=tx.objectStore(MESSAGE_STORE);
-    if(onlyIfAbsent && await requestResult(store.getKey(record.id))!==undefined){await done;return;}
+    if(onlyIfAbsent && await requestResult(store.getKey(record.id))!==undefined){await done;return false;}
     await requestResult(store.put({
       id: record.id,
       conversationId: record.conversationId,
@@ -151,6 +151,7 @@ export async function saveLocalMessage<T>(
       keyId
     } satisfies CipherRecord));
     await done;
+    return true;
   } finally {
     db.close();
   }

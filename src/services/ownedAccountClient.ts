@@ -165,3 +165,16 @@ export async function mutateOwnedWorkspace(user:WorkspaceOwner,update:(workspace
     return workspace;
   });
 }
+
+export async function getConversationRetention(user:OwnedUser,peer:string):Promise<number|null>{
+  return (await authorized<{seconds:number|null}>(user,'/retention/'+encodeURIComponent(peer))).seconds;
+}
+export async function setConversationRetention(user:OwnedUser,peer:string,seconds:number):Promise<void>{
+  await authorized(user,'/retention/'+encodeURIComponent(peer)+'/policy',{method:'POST',body:JSON.stringify({seconds})});
+}
+export async function publishBurnNotice(user:OwnedUser,peer:string,messageId:string,signature:string):Promise<void>{
+  await authorized(user,'/retention/'+encodeURIComponent(peer)+'/burn',{method:'POST',body:JSON.stringify({messageId,signature})});
+}
+export async function getBurnNotices(user:OwnedUser,peer:string,ids:string[]):Promise<{messageId:string;signature:string;senderUid:string;recipientUid:string}[]>{
+  return (await authorized<{notices:{messageId:string;signature:string;senderUid:string;recipientUid:string}[]}>(user,'/retention/'+encodeURIComponent(peer)+'/check',{method:'POST',body:JSON.stringify({ids})})).notices;
+}

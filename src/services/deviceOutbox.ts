@@ -15,6 +15,9 @@ export type PaksapLocalMessage = {
   deliveryAttempted?: boolean;
   voiceUnseen?: boolean;
   textUnseen?: boolean;
+  seenSession?: string;
+  burned?: boolean;
+  burnNoticePending?: boolean;
   edited?: boolean;
   reaction?: string;
   reactionRevision?: number;
@@ -30,14 +33,14 @@ export function isPendingDelivery(row: LocalHistoryRecord<PaksapLocalMessage>, o
   const message = row.payload;
   const envelope = message?.envelope;
   return Boolean(row.ownerId === owner && envelope && envelope.senderUid === owner &&
-    envelope.recipientUid === peer && message.pendingDelivery === true &&
+    envelope.recipientUid === peer && message.pendingDelivery === true && !message.burned &&
     (!envelope.expiresAtMs || envelope.expiresAtMs > now));
 }
 
 export function applyDeliveryReceipt(message: PaksapLocalMessage, owner: string, peer: string,
     status: 'delivered' | 'read'): PaksapLocalMessage | null {
   const envelope = message.envelope;
-  if (envelope.senderUid !== owner || envelope.recipientUid !== peer) return null;
+  if (message.burned || envelope.senderUid !== owner || envelope.recipientUid !== peer) return null;
   // A file descriptor is not evidence of complete file delivery.
   if (envelope.msgType === 'file' && message.fileTransferComplete !== true) return null;
   return { ...message, pendingDelivery: false, envelope: { ...envelope,
@@ -45,6 +48,7 @@ export function applyDeliveryReceipt(message: PaksapLocalMessage, owner: string,
 }
 
 export function completeQueuedFile(message: PaksapLocalMessage): PaksapLocalMessage {
+  if (message.burned) return message;
   return { ...message, pendingDelivery: false, fileTransferComplete: true,
     envelope: { ...message.envelope, status: message.envelope.status === 'read' ? 'read' : 'delivered' } };
 }

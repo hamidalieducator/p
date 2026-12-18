@@ -1,5 +1,6 @@
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
+import {validRetentionSeconds,retentionMetadata,retentionBinding,validRetention,shouldBurn,burnMatches,burnedMessage} from '../services/messageRetention';
 import {MESSAGE_CONTROL_PREFIX,parseMessageControl,matchesTextTarget,mayAcceptEdit,MESSAGE_REACTIONS,type MessageControl} from '../services/messageActions';
 import {
   generateEphemeralCallKey,
@@ -91,6 +92,7 @@ const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg'
 
 import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
   updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
+import {getConversationRetention,setConversationRetention,publishBurnNotice,getBurnNotices} from '../services/ownedAccountClient';
 import {GROUP_UPDATE_PREFIX,groupTicketPayload,receiveGroupUpdate,type ManagedGroup,type GroupUpdate} from '../services/managedGroups';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
 
@@ -112,6 +114,7 @@ function isP2PEnvelope(value: unknown): value is EncryptedMessageEnvelope {
     typeof v.iv === 'string' && typeof v.ephemeralPub === 'string' &&
     typeof v.signature === 'string' && Number.isSafeInteger(v.ratchetCounter) &&
     Number.isFinite(v.createdAtMs) && Number.isFinite(v.expiresAtMs) &&
+    validRetention(v as unknown as EncryptedMessageEnvelope) &&
     ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control'].includes(String(v.msgType)) &&
     ['sent', 'delivered', 'read'].includes(String(v.status));
 }
@@ -184,12 +187,16 @@ export function usePaksapEngine() {
   const [unreadByPeer,setUnreadByPeer]=useState<Record<string,number>>({});
   const [lastAlert,setLastAlert]=useState<{peerUid:string;id:string}|null>(null);
   const viewedPeerRef=useRef('');
+  const viewSessionRef=useRef(crypto.randomUUID());
+  const burnViewedRef=useRef<(peer:string, staleOnly?:boolean)=>void>(()=>{});
   const sendControlRef=useRef<(control:MessageControl,peer:string)=>Promise<{ok:boolean;error?:string}>>(async()=>({ok:false,error:'Chat not ready.'}));
   const markViewedRef=useRef<(peer:string)=>void>(()=>{});
   const settingsRef=useRef<UserPrivateSettings|null>(null);
   settingsRef.current=privateSettings;
   const setViewedPeer=useCallback((peer:string)=>{
+    const previous=viewedPeerRef.current;
     viewedPeerRef.current=peer;
+    if(previous&&previous!==peer)burnViewedRef.current(previous);
     if(peer)markViewedRef.current(peer);
     if(peer)setUnreadByPeer(previous=>{if(!previous[peer])return previous;const next={...previous};delete next[peer];return next;});
   },[]);
@@ -474,7 +481,7 @@ export function usePaksapEngine() {
         }
         if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
           if(!stopped&&ownedUserRef.current===user){setRecoveryOwnerId(user.uid);setRecoveryFingerprint(remote.keyFingerprint);}
-          throw new Error('Your account is signed in. Restore your original backup or link your existing device to keep your previous security identity. If neither is available, you can verify your account and activate this browser with a new security identity.');
+          throw new Error('You are signed in. Restore your chats from a backup, or link this device to continue. Your other devices remain signed in.');
         }
         if(!bundle){
           bundle=await generateIdentityBundle();
@@ -874,6 +881,70 @@ export function usePaksapEngine() {
     return()=>{cancelled=true;window.clearInterval(timer);};
   }, [activeCall?.callId,activeCall?.status,activeCall?.mediaType,activeCall?.isCameraOff,activeCall?.isScreenSharing]);
 
+  const purgeBurnedAttachment=async (message:PaksapLocalMessage)=>{
+    if(message.envelope.msgType!=='file'||!message.plaintext.startsWith('PAKSAP_FILE_V1:'))return;
+    let manifest:PaksapFileManifest;
+    try{manifest=JSON.parse(message.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;}catch{return;}
+    if(isValidFileManifest(manifest)){
+      incomingFileManifestsRef.current.clear();
+      fileReceiveGenerationRef.current++;
+      await deleteEncryptedFile(manifest);
+    }
+  };
+  const syncRetention=async(owner:string,peer:string)=>{
+    const user=ownedUserRef.current;
+    if(!user||user.uid!==owner||!peer.startsWith('pk_')||!navigator.onLine)return;
+    const conv=getDeterministicConvId(owner,peer);
+    const seconds=await getConversationRetention(user,peer);
+    if(activeUidRef.current!==owner)return;
+    if(seconds!==null&&validRetentionSeconds(seconds)){
+      if(ownedWorkspaceRef.current?.disappearing[conv]!==seconds)
+        await updateOwnedWorkspace(user,w=>({...w,disappearing:{...w.disappearing,[conv]:seconds}}));
+      if(activePeerUidRef.current===peer)setDisappearingSeconds(seconds);
+    }
+    const rows=(await readLocalMessages<PaksapLocalMessage>(conv,owner)).filter(row=>row.payload?.envelope?.retention==='seen'&&!row.payload.burned);
+    for(let i=0;i<rows.length;i+=100){
+      const batch=rows.slice(i,i+100);
+      const notices=await getBurnNotices(user,peer,batch.map(row=>row.payload.envelope.id));
+      if(activeUidRef.current!==owner)return;
+      for(const row of batch){
+        const e=row.payload.envelope;
+        if(!row.payload.verifiedSignature||!notices.some(n=>n.messageId===e.id&&n.signature===e.signature&&n.senderUid===e.senderUid&&n.recipientUid===e.recipientUid))continue;
+        await purgeBurnedAttachment(row.payload);
+        const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,p=>!p.burned&&p.envelope.signature===e.signature&&p.envelope.retention==='seen'?burnedMessage(p,false):undefined);
+        if(result.changed&&activeUidRef.current===owner)setMessages(prev=>prev.filter(m=>m.id!==e.id));
+      }
+    }
+  };
+  const burnRows=async(owner:string,peer:string,staleOnly=false)=>{
+    if(activeUidRef.current!==owner||!peer||peer===ECHO_BOT_UID)return;
+    const rows=await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner);
+    for(const row of rows){
+      if(!shouldBurn(row.payload,owner,peer,staleOnly?viewSessionRef.current:undefined))continue;
+      // Delete attachments before redacting their manifest, so failed cleanup
+      // can be retried without losing its storage location.
+      await purgeBurnedAttachment(row.payload);
+      const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,current=>
+        shouldBurn(current,owner,peer,staleOnly?viewSessionRef.current:undefined)?burnedMessage(current,true):undefined);
+      if(result.changed&&activeUidRef.current===owner){
+        setMessages(prev=>prev.filter(m=>m.id!==row.payload.envelope.id));
+        const user=ownedUserRef.current;
+        if(user?.uid===owner&&peer.startsWith('pk_')&&navigator.onLine){
+          try{
+            await publishBurnNotice(user,peer,row.payload.envelope.id,row.payload.envelope.signature);
+            await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,p=>p.burned?{...p,burnNoticePending:false}:undefined);
+          }catch{/* Retry via persistent local outbox. */}
+        }
+      }
+    }
+    flushOutboxRef.current();
+  };
+  burnViewedRef.current=(peer,staleOnly=false)=>{
+    const owner=activeUidRef.current;
+    if(!owner||!peer||peer===ECHO_BOT_UID)return;
+    p2pInboundQueueRef.current=p2pInboundQueueRef.current.then(()=>burnRows(owner,peer,staleOnly)).catch(error=>console.warn('Could not purge viewed messages',error));
+  };
+
   // Persist that the recipient opened the conversation even when read receipts
   // are disabled; never infer that old messages were unseen.
   markViewedRef.current=(peer)=>{
@@ -881,12 +952,14 @@ export function usePaksapEngine() {
     if(!owner||peer===ECHO_BOT_UID||isPendingContact(contactsRef.current.find(c=>c.contactUid===peer)))return;
     p2pInboundQueueRef.current=p2pInboundQueueRef.current.then(async()=>{
       if(activeUidRef.current!==owner)return;
+      // A view from a previous app session has already ended.
+      await burnRows(owner,peer,true);
       const rows=await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner);
       for(const row of rows){
-        if(row.payload.envelope.senderUid!==peer||!((row.payload.envelope.msgType==='voice_note'&&row.payload.voiceUnseen===true)||(row.payload.envelope.msgType==='text'&&row.payload.textUnseen===true)))continue;
+        if(row.payload.burned||row.payload.envelope.senderUid!==peer||row.payload.envelope.recipientUid!==owner||!((row.payload.envelope.retention==='seen'&&!row.payload.seenSession)||(row.payload.envelope.msgType==='voice_note'&&row.payload.voiceUnseen===true)||(row.payload.envelope.msgType==='text'&&row.payload.textUnseen===true)))continue;
         const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,p=>{
-          if((!p.voiceUnseen&&!p.textUnseen)||p.voiceRecallState==='withdrawn')return;
-          return {...p,voiceUnseen:false,textUnseen:false,envelope:{...p.envelope,status:profileRef.current?.readReceipts?'read':p.envelope.status}};
+          if(p.burned||(!p.voiceUnseen&&!p.textUnseen&&(p.envelope.retention!=='seen'||p.seenSession))||p.voiceRecallState==='withdrawn')return;
+          return {...p,...(p.envelope.retention==='seen'?{seenSession:viewSessionRef.current}:{}),voiceUnseen:false,textUnseen:false,envelope:{...p.envelope,status:profileRef.current?.readReceipts?'read':p.envelope.status}};
         });
         if(result.changed&&result.payload?.envelope.status==='read'&&profileRef.current?.readReceipts&&
           wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current){
@@ -1072,9 +1145,20 @@ export function usePaksapEngine() {
         senderUid: envelope.senderUid, recipientUid: envelope.recipientUid,
         ciphertext: envelope.ciphertext, iv: envelope.iv, ephemeralPub: envelope.ephemeralPub,
         signature: envelope.signature, ratchetCounter: envelope.ratchetCounter,
-        myIdentity: identity, senderIdentitySignPub: senderKey,
+        myIdentity: identity, senderIdentitySignPub: senderKey, retentionBinding:retentionBinding(envelope),
       });
       if (!decrypted.verifiedSignature) return;
+      if(envelope.retention==='seen'&&ownedUser?.uid===ownerUid&&peerUid.startsWith('pk_')){
+        try{
+          const notices=await getBurnNotices(ownedUser,peerUid,[envelope.id]);
+          if(notices.some(n=>n.messageId===envelope.id&&n.signature===envelope.signature&&n.senderUid===peerUid&&n.recipientUid===ownerUid)){
+            const id=ownerUid+':'+envelope.id;
+            await saveLocalMessage({id,conversationId:getDeterministicConvId(ownerUid,peerUid),createdAt:envelope.createdAtMs,ownerId:ownerUid,payload:burnedMessage({envelope,plaintext:'',verifiedSignature:true},false)},true);
+            receipt(envelope.id,'delivered');
+            return;
+          }
+        }catch{/* Offline: the local irreversible marker still prevents replay. */}
+      }
       if(envelope.msgType==='text'&&evaluateMessageSafety(decrypted.plaintext,unknown)!=='allow')return;
       if(envelope.msgType==='file'){
         try{
@@ -1115,6 +1199,16 @@ export function usePaksapEngine() {
         const action=parseMessageControl(decrypted.plaintext);
         if(!action||unknown)return;
         const localId=ownerUid+':'+action.targetId;
+        if(action.action==='burn'){
+          const rows=await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(ownerUid,peerUid),ownerUid);
+          const row=rows.find(r=>r.id===localId&&burnMatches(r.payload,ownerUid,peerUid,action.signature));
+          if(row&&!row.payload.burned){
+            await purgeBurnedAttachment(row.payload);
+            const result=await mutateLocalMessage<PaksapLocalMessage>(localId,ownerUid,p=>!p.burned&&burnMatches(p,ownerUid,peerUid,action.signature)?burnedMessage(p,false):undefined);
+            if(result.changed&&activeUidRef.current===ownerUid)setMessages(prev=>prev.filter(m=>m.id!==action.targetId));
+          }
+          receipt(envelope.id,'delivered');return;
+        }
         if(action.action==='react'){
           const result=await mutateLocalMessage<PaksapLocalMessage>(localId,ownerUid,p=>{
             if(!matchesTextTarget(p,action,ownerUid,peerUid)||action.revision<=(p.reactionRevision||0))return;
@@ -1166,6 +1260,7 @@ export function usePaksapEngine() {
       const existing = (await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid))
         .find(row => row.payload.envelope.id === envelope.id);
       if (existing) {
+        if(existing.payload.burned){if(existing.payload.envelope.signature===envelope.signature)receipt(envelope.id,'delivered');return;}
         const prior = existing.payload.envelope;
         if (prior.senderUid !== peerUid || prior.recipientUid !== ownerUid ||
             prior.signature !== envelope.signature || prior.ciphertext !== envelope.ciphertext) return;
@@ -1182,16 +1277,17 @@ export function usePaksapEngine() {
           return;
         }
       }
-      await saveLocalMessage({
+      const inserted=await saveLocalMessage({
         id: `${ownerUid}:${envelope.id}`, conversationId, createdAt: envelope.createdAtMs, ownerId: ownerUid,
-        payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true, ...(envelope.msgType==='voice_note'?{voiceUnseen:!isViewed}: envelope.msgType==='text'?{textUnseen:!isViewed}:{}) } satisfies PaksapLocalMessage,
-      });
-      if (isActiveConversation) {
+        payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true, ...(envelope.retention==='seen'&&isViewed?{seenSession:viewSessionRef.current}:{}), ...(envelope.msgType==='voice_note'?{voiceUnseen:!isViewed}: envelope.msgType==='text'?{textUnseen:!isViewed}:{}) } satisfies PaksapLocalMessage,
+      },true);
+      if(!inserted||activeUidRef.current!==ownerUid)return;
+      if (isActiveConversation&&activePeerUidRef.current===peerUid) {
         setMessages((previous) => previous.some((item) => item.id === envelope.id) ? previous : [...previous, {
           id: envelope.id, senderUid: envelope.senderUid, recipientUid: envelope.recipientUid,
           plaintext: decrypted.plaintext, msgType: envelope.msgType, status: nextStatus,
           verifiedSignature: true, ratchetCounter: envelope.ratchetCounter,
-          expiresAtMs: envelope.expiresAtMs, createdAtMs: envelope.createdAtMs,
+          expiresAtMs: envelope.expiresAtMs, retention:envelope.retention, createdAtMs: envelope.createdAtMs,
         }].sort((a, b) => a.createdAtMs - b.createdAtMs));
       }
       if(activeUidRef.current===ownerUid&&!isViewed){
@@ -1791,35 +1887,33 @@ export function usePaksapEngine() {
     setMessages([]);
     const conversationId = getDeterministicConvId(activeUid, activePeerUid);
     setDisappearingSeconds(ownedWorkspaceRef.current?.disappearing[conversationId] ?? privateSettings?.defaultDisappearingSeconds ?? 0);
-    void readLocalMessages<PaksapLocalMessage>(conversationId, activeUid).then(async (rows) => {
+    void (async()=>{await burnRows(activeUid,activePeerUid,true);await syncRetention(activeUid,activePeerUid).catch(()=>{});return readLocalMessages<PaksapLocalMessage>(conversationId, activeUid);})().then(async (rows) => {
       if (cancelled) return;
       const now = Date.now();
       // Remove locally cached ciphertext for expired attachment messages when
       // the conversation is next opened; no cloud cleanup is involved.
       for (const row of rows) {
-        if (row.payload?.envelope?.msgType !== 'file' || !row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > now ||
-            !row.payload.plaintext.startsWith('PAKSAP_FILE_V1:')) continue;
-        try {
-          const manifest = JSON.parse(row.payload.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
-          if (isValidFileManifest(manifest)) await deleteEncryptedFile(manifest);
-        } catch { /* malformed expired descriptor; ignore */ }
+        if (!row.payload?.envelope?.expiresAtMs || row.payload.envelope.expiresAtMs > now) continue;
+        await purgeBurnedAttachment(row.payload);
+        await deleteLocalMessage(row.id);
       }
       const restored: DecryptedMessage[] = rows
-        .filter((row) => row.payload && typeof row.payload.plaintext === 'string' && ((row.payload.voiceRecallState==='withdrawn'&&isP2PEnvelope({...row.payload.envelope,ciphertext:'withdrawn'}))||isP2PEnvelope(row.payload.envelope)))
+        .filter((row) => row.payload && !row.payload.burned && typeof row.payload.plaintext === 'string' && ((row.payload.voiceRecallState==='withdrawn'&&isP2PEnvelope({...row.payload.envelope,ciphertext:'withdrawn'}))||isP2PEnvelope(row.payload.envelope)))
         .filter((row) => !['group_update','profile_media','message_control'].includes(row.payload.envelope.msgType)&&(!row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > now))
         .map((row) => ({
           id: row.payload.envelope.id, senderUid: row.payload.envelope.senderUid,
           recipientUid: row.payload.envelope.recipientUid, plaintext: row.payload.plaintext,
           msgType: row.payload.envelope.msgType, status: row.payload.envelope.status,
           verifiedSignature: row.payload.verifiedSignature, ratchetCounter: row.payload.envelope.ratchetCounter,
-          expiresAtMs: row.payload.envelope.expiresAtMs, createdAtMs: row.payload.envelope.createdAtMs,
+          expiresAtMs: row.payload.envelope.expiresAtMs, retention:row.payload.envelope.retention, createdAtMs: row.payload.envelope.createdAtMs,
           fileTransferComplete: row.payload.fileTransferComplete,
           voiceRecallState: row.payload.voiceRecallState,
           reaction: row.payload.reaction, edited:row.payload.edited,editState:row.payload.editState,
           ...(row.payload.pendingDelivery ? { status: 'queued' as const } : {}),
         }));
+      if(cancelled)return;
       setMessages((previous) => {
-        const known = new Set(restored.map((message) => message.id));
+        const known = new Set(rows.map((row) => row.payload.envelope.id));
         return [...restored, ...previous.filter((message) => !known.has(message.id) &&
           ((message.senderUid === activeUid && message.recipientUid === activePeerUid) ||
            (message.senderUid === activePeerUid && message.recipientUid === activeUid)))]
@@ -1831,6 +1925,21 @@ export function usePaksapEngine() {
     });
     return () => { cancelled = true; };
   }, [authReady, activeUid, activeIdentity, activePeerUid, echoMessages, privateSettings?.defaultDisappearingSeconds]);
+
+  // Reconcile account-wide deletion markers and settings when a chat is open.
+  useEffect(()=>{
+    if(!activeUid||!activeIdentity||!activePeerUid||activePeerUid===ECHO_BOT_UID)return;
+    let busy=false,stopped=false;
+    const refresh=async()=>{
+      if(busy||stopped||activeUidRef.current!==activeUid)return;
+      busy=true;
+      try{await syncRetention(activeUid,activePeerUid);}catch{/* Reconcile on reconnect. */}
+      finally{busy=false;}
+    };
+    const timer=window.setInterval(()=>void refresh(),5000);
+    window.addEventListener('online',refresh);
+    return()=>{stopped=true;clearInterval(timer);window.removeEventListener('online',refresh);};
+  },[activeUid,activePeerUid,activeIdentity]);
 
   // Expire disappearing messages while the conversation remains open. The
   // history loader also performs this cleanup on the next open, covering time
@@ -1928,6 +2037,7 @@ export function usePaksapEngine() {
   };
 
   const signOut = async () => {
+    if(activeUidRef.current&&viewedPeerRef.current)await burnRows(activeUidRef.current,viewedPeerRef.current).catch(()=>{});
     await disableBackgroundCalls();
     if (isLinkedPcSession) {
       await logoutLinkedPc();
@@ -2023,8 +2133,8 @@ export function usePaksapEngine() {
 
     const nextCounter = ratchetCounter + 1;
 
-    const expiresAtMs =
-      !['group_update','profile_media','message_control'].includes(msgType)&&disappearingSeconds > 0 ? Date.now() + disappearingSeconds * 1000 : 0;
+    let policy=ownedWorkspaceRef.current?.disappearing[getDeterministicConvId(activeUid,contact.contactUid)] ?? (targetUid?privateSettings?.defaultDisappearingSeconds??0:disappearingSeconds);
+    const expiresAtMs = policy > 0 ? Date.now() + policy * 1000 : 0;
 
     // Echo Vault is a text-only local crypto self-test; it is not a remote recipient.
     if (contact.contactUid === ECHO_BOT_UID && msgType === 'voice_note') {
@@ -2112,14 +2222,18 @@ export function usePaksapEngine() {
     try {
       const peerPub=await currentPeerKey(contact);
       if(!peerPub)throw new Error('The contact encryption key is missing. Reconnect the contact first.');
+      if(isOwnedUser(firebaseUser)&&peerUid.startsWith('pk_')&&navigator.onLine){
+        const shared=await getConversationRetention(firebaseUser,peerUid).catch(()=>null);
+        if(shared!==null&&validRetentionSeconds(shared))policy=shared;
+      }
+      const createdAtMs=Date.now();
+      const metadata=retentionMetadata(policy,`msg_${createdAtMs}_${crypto.randomUUID()}`,msgType,createdAtMs);
       const env = await encryptMessageForPeer({
-        senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
+        senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed, retentionBinding:retentionBinding(metadata),
         ratchetCounter: nextCounter, senderIdentity: activeIdentity, recipientEcdhPub: peerPub,
       });
-      const createdAtMs = Date.now();
       const envelope: EncryptedMessageEnvelope = {
-        id: `msg_${createdAtMs}_${crypto.randomUUID()}`, senderUid: activeUid, recipientUid: peerUid,
-        ...env, msgType, status: 'sent', expiresAtMs, createdAtMs,
+        ...metadata, senderUid: activeUid, recipientUid: peerUid, ...env, status:'sent',
       };
       const conversationId = getDeterministicConvId(activeUid, peerUid);
       const localId = `${activeUid}:${envelope.id}`;
@@ -2132,8 +2246,9 @@ export function usePaksapEngine() {
       if (!['group_update','profile_media','message_control'].includes(msgType)&&activePeerUidRef.current === peerUid) setMessages((previous) => [...previous, {
         id: envelope.id, senderUid: activeUid, recipientUid: peerUid, plaintext: trimmed,
         msgType, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
-        expiresAtMs, createdAtMs,
+        expiresAtMs:envelope.expiresAtMs, retention:envelope.retention, createdAtMs,
       }].sort((a, b) => a.createdAtMs - b.createdAtMs));
+      if(msgType==='text'||msgType==='voice_note')burnViewedRef.current(peerUid);
       flushOutboxRef.current();
       return { ok: true };
     } catch (err) {
@@ -2148,7 +2263,7 @@ export function usePaksapEngine() {
     const owner=activeUidRef.current,peer=activePeerUidRef.current;
     if(!owner||!peer||peer===ECHO_BOT_UID||blockedUidSetRef.current.has(peer)||isPendingContact(contactsRef.current.find(c=>c.contactUid===peer)))throw Error('Choose a real, unblocked contact.');
     const row=(await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner)).find(r=>r.payload.envelope.id===id);
-    if(!row||row.payload.envelope.msgType!=='text'||!row.payload.verifiedSignature)throw Error('Text message not found.');
+    if(!row||row.payload.burned||row.payload.envelope.retention||row.payload.envelope.msgType!=='text'||!row.payload.verifiedSignature)throw Error('Text message not found.');
     if(row.payload.envelope.expiresAtMs&&row.payload.envelope.expiresAtMs<=Date.now())throw Error('This message has expired.');
     return {owner,peer,row};
   };
@@ -2284,7 +2399,7 @@ export function usePaksapEngine() {
   const markFileTransferComplete = async (conversationId: string, ownerUid: string, messageId: string) => {
     const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
     const row = rows.find(item => item.payload.envelope.id === messageId);
-    if (row) await saveLocalMessage({ ...row, payload: completeQueuedFile(row.payload) });
+    if (row) await mutateLocalMessage<PaksapLocalMessage>(row.id,ownerUid,current=>current.burned?undefined:completeQueuedFile(current));
     if (activeUidRef.current === ownerUid) setMessages(previous => previous.map(message => message.id === messageId ? { ...message, fileTransferComplete: true, status: 'delivered' } : message));
   };
 
@@ -2320,15 +2435,19 @@ export function usePaksapEngine() {
       preparedManifest=manifest;
       const nextCounter = ratchetCounter + 1;
       const descriptor = `PAKSAP_FILE_V1:${JSON.stringify(manifest)}`;
+      const createdAtMs=Date.now();
+      let policy=disappearingSeconds;
+      if(isOwnedUser(firebaseUser)&&peerUid.startsWith('pk_')&&navigator.onLine){
+        const shared=await getConversationRetention(firebaseUser,peerUid).catch(()=>null);
+        if(shared!==null&&validRetentionSeconds(shared))policy=shared;
+      }
+      const metadata=retentionMetadata(policy,`msg_${createdAtMs}_${crypto.randomUUID()}`,'file',createdAtMs);
       const env = await encryptMessageForPeer({
-        senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor,
+        senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor, retentionBinding:retentionBinding(metadata),
         ratchetCounter: nextCounter, senderIdentity: activeIdentity, recipientEcdhPub: peerPub,
       });
-      const createdAtMs = Date.now();
-      const expiresAtMs = disappearingSeconds > 0 ? createdAtMs + disappearingSeconds * 1000 : 0;
       const envelope: EncryptedMessageEnvelope = {
-        id: `msg_${createdAtMs}_${crypto.randomUUID()}`, senderUid: firebaseUser.uid, recipientUid: peerUid,
-        ...env, msgType: 'file', status: 'sent', expiresAtMs, createdAtMs,
+        ...metadata, senderUid: firebaseUser.uid, recipientUid: peerUid, ...env,status:'sent',
       };
       // Prepare every encrypted chunk locally before announcing the transfer.
       // Once the descriptor reaches the peer, the sender already has a complete
@@ -2353,10 +2472,11 @@ export function usePaksapEngine() {
       if (activePeerUidRef.current === peerUid) setMessages(previous => [...previous, {
         id: envelope.id, senderUid: firebaseUser.uid, recipientUid: peerUid, plaintext: descriptor,
         msgType: 'file' as const, status: 'queued' as const, verifiedSignature: true, ratchetCounter: nextCounter,
-        expiresAtMs, createdAtMs, fileTransferComplete: false,
+        expiresAtMs:envelope.expiresAtMs, retention:envelope.retention, createdAtMs, fileTransferComplete: false,
       }].sort((a, b) => a.createdAtMs - b.createdAtMs));
 
       onProgress?.(100);
+      burnViewedRef.current(peerUid);
       flushOutboxRef.current();
       return { ok: true };
     } catch (error) {
@@ -2401,6 +2521,18 @@ export function usePaksapEngine() {
             if(socket.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES){
               outboxAttemptRef.current.set(recallKey,Date.now());
               socket.send(JSON.stringify({type:'chat:voice-recall',targetUid:peer,packet:request}));
+            }
+          }
+          for(const row of rows){
+            const p=row.payload;
+            if(!p.burned||!p.burnNoticePending||p.envelope.recipientUid!==owner||p.envelope.senderUid!==peer||!valid())continue;
+            const user=ownedUserRef.current;
+            if(user?.uid===owner&&peer.startsWith('pk_')){
+              try{await publishBurnNotice(user,peer,p.envelope.id,p.envelope.signature);}catch{continue;}
+              await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,q=>q.burned?{...q,burnNoticePending:false}:undefined);
+            }else{
+              const sent=await sendControlRef.current({action:'burn',targetId:p.envelope.id,signature:p.envelope.signature},peer);
+              if(sent.ok)await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,q=>q.burned?{...q,burnNoticePending:false}:undefined);
             }
           }
           if(!pending.length)return;
@@ -2476,7 +2608,7 @@ export function usePaksapEngine() {
     try{
       const rowId=owner+':'+messageId;
       const row=(await readLocalMessages<PaksapLocalMessage>(getDeterministicConvId(owner,peer),owner)).find(r=>r.id===rowId);
-      if(!row||row.payload.envelope.msgType!=='voice_note'||row.payload.envelope.senderUid!==owner||row.payload.envelope.recipientUid!==peer)return {ok:false,error:'Recording is not available.'};
+      if(!row||row.payload.burned||row.payload.envelope.retention||row.payload.envelope.msgType!=='voice_note'||row.payload.envelope.senderUid!==owner||row.payload.envelope.recipientUid!==peer)return {ok:false,error:'Recording is not available.'};
       const eligible=(p:PaksapLocalMessage)=>p.envelope.senderUid===owner&&p.envelope.recipientUid===peer&&p.envelope.msgType==='voice_note'&&p.envelope.status!=='read'&&!p.voiceRecallState;
       const removed=await mutateLocalMessage<PaksapLocalMessage>(rowId,owner,p=>eligible(p)&&p.pendingDelivery===true&&p.deliveryAttempted===false?null:undefined);
       if(removed.changed){if(activeUidRef.current===owner)setMessages(prev=>prev.filter(m=>m.id!==messageId));return {ok:true};}
@@ -3227,10 +3359,15 @@ export function usePaksapEngine() {
     catch{return {ok:false,error:'Could not update the chat on this device.'};}
   };
   const updateConversationDisappearing = async (seconds:number) => {
-    setDisappearingSeconds(seconds);
-    if(!firebaseUser||!selectedContact||selectedContact.contactUid===ECHO_BOT_UID)return;
-    const convId=getDeterministicConvId(firebaseUser.uid,selectedContact.contactUid);
-    await updateOwnedWorkspace(firebaseUser,w=>({...w,disappearing:{...w.disappearing,[convId]:seconds}}));
+    if(!validRetentionSeconds(seconds))return;
+    if(!firebaseUser||!selectedContact||selectedContact.contactUid===ECHO_BOT_UID){setDisappearingSeconds(seconds);return;}
+    const peer=selectedContact.contactUid,owner=firebaseUser.uid;
+    try{
+      if(isOwnedUser(firebaseUser)&&peer.startsWith('pk_'))await setConversationRetention(firebaseUser,peer,seconds);
+      const convId=getDeterministicConvId(owner,peer);
+      await updateOwnedWorkspace(firebaseUser,w=>({...w,disappearing:{...w.disappearing,[convId]:seconds}}));
+      if(activeUidRef.current===owner&&activePeerUidRef.current===peer)setDisappearingSeconds(seconds);
+    }catch{setAuthError('Could not synchronize the disappearing-message setting. Reconnect and try again.');}
   };
 
   const clearCurrentChat = () => {

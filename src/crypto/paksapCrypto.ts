@@ -160,6 +160,7 @@ export async function encryptMessageForPeer(params: {
   ratchetCounter: number;
   senderIdentity: StoredIdentityBundle;
   recipientEcdhPub: string;
+  retentionBinding?: string;
 }): Promise<EncryptedEnvelopePayload> {
   const { senderUid, recipientUid, plaintext, ratchetCounter, senderIdentity, recipientEcdhPub } = params;
 
@@ -173,7 +174,7 @@ export async function encryptMessageForPeer(params: {
   const ephemeralPub = bytesToBase64Url(ephPubRaw);
 
   const peerPubKey = await importEcdhPublic(recipientEcdhPub);
-  const aadString = `${senderUid}|${recipientUid}|${ratchetCounter}`;
+  const aadString = `${senderUid}|${recipientUid}|${ratchetCounter}` + (params.retentionBinding ? `|retention-v1|${params.retentionBinding}` : '');
   const aesKey = await deriveRatchetAesKey(ephPair.privateKey, peerPubKey, aadString);
 
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -217,6 +218,7 @@ export async function decryptMessageEnvelope(params: {
   ratchetCounter: number;
   myIdentity: StoredIdentityBundle;
   senderIdentitySignPub?: string;
+  retentionBinding?: string;
 }): Promise<{ plaintext: string; verifiedSignature: boolean }> {
   const {
     senderUid,
@@ -230,7 +232,7 @@ export async function decryptMessageEnvelope(params: {
     senderIdentitySignPub,
   } = params;
 
-  const aadString = `${senderUid}|${recipientUid}|${ratchetCounter}`;
+  const aadString = `${senderUid}|${recipientUid}|${ratchetCounter}` + (params.retentionBinding ? `|retention-v1|${params.retentionBinding}` : '');
   const enc = new TextEncoder();
 
   let verifiedSignature = false;

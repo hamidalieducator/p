@@ -691,8 +691,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
             !canRelayEnvelope(e)||e.status!=='sent'||typeof e.id!=='string'||!ID_REGEX.test(e.id)||
             !['iv','ephemeralPub','signature'].every(k=>typeof e[k]==='string'&&(e[k] as string).length>0&&(e[k] as string).length<=512)||
             !Number.isSafeInteger(e.ratchetCounter)||!Number.isFinite(e.createdAtMs)||!Number.isFinite(e.expiresAtMs)||
+            (e.retention!==undefined&&!(e.retention==='seen'&&e.expiresAtMs===0)&&!(e.retention==='timer'&&Number(e.expiresAtMs)>0))||
             (Number(e.expiresAtMs)>0&&Number(e.expiresAtMs)<=Date.now())) return;
-        const envelope=Object.fromEntries(['id','senderUid','recipientUid','msgType','status','ciphertext','iv','ephemeralPub','signature','ratchetCounter','createdAtMs','expiresAtMs'].map(k=>[k,e[k]]));
+        const envelope=Object.fromEntries(['id','senderUid','recipientUid','msgType','status','ciphertext','iv','ephemeralPub','signature','ratchetCounter','createdAtMs','expiresAtMs','retention'].map(k=>[k,e[k]]));
         if(sendToUser(targetUid,{type:'chat:live-envelope',fromUid:senderUid,envelope})){
           safeSend(ws,{type:'chat:live-forwarded',targetUid,messageId:e.id});
         }

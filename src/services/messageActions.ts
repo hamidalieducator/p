@@ -5,6 +5,7 @@ export const MESSAGE_CONTROL_PREFIX='PAKSAP_MESSAGE_CONTROL_V1:';
 export const MESSAGE_REACTIONS=['👍','❤️','😂','😮','😢','🙏','😍','🔥','🎉','👎'] as const;
 type Target={targetId:string;signature:string};
 export type MessageControl=Target&(
+  {action:'burn'}|
   {action:'react';emoji:string;revision:number}|
   {action:'edit';id:string;text:string;revision:number}|
   {action:'edit_result';id:string;accepted:boolean}
@@ -17,6 +18,7 @@ export function parseMessageControl(raw:string):MessageControl|null{
     const v=JSON.parse(raw.slice(MESSAGE_CONTROL_PREFIX.length));
     if(!id(v.targetId)||typeof v.signature!=='string'||v.signature.length<16||v.signature.length>512)return null;
     const target={targetId:v.targetId,signature:v.signature};
+    if(v.action==='burn')return {...target,action:'burn'};
     if(v.action==='react'&&(v.emoji===''||(MESSAGE_REACTIONS as readonly string[]).includes(v.emoji))&&Number.isSafeInteger(v.revision)&&v.revision>0)return {...target,action:'react',emoji:v.emoji,revision:v.revision};
     if(v.action==='edit'&&id(v.id)&&validText(v.text)&&Number.isSafeInteger(v.revision)&&v.revision>0)return {...target,action:'edit',id:v.id,text:v.text,revision:v.revision};
     if(v.action==='edit_result'&&id(v.id)&&typeof v.accepted==='boolean')return {...target,action:'edit_result',id:v.id,accepted:v.accepted};
@@ -25,7 +27,7 @@ export function parseMessageControl(raw:string):MessageControl|null{
 }
 export function matchesTextTarget(message:PaksapLocalMessage,request:Target,sender:string,recipient:string,now=Date.now()){
   const e=message.envelope;
-  return message.verifiedSignature&&e.msgType==='text'&&e.id===request.targetId&&e.signature===request.signature&&e.senderUid===sender&&e.recipientUid===recipient&&(!e.expiresAtMs||e.expiresAtMs>now);
+  return !message.burned&&!e.retention&&message.verifiedSignature&&e.msgType==='text'&&e.id===request.targetId&&e.signature===request.signature&&e.senderUid===sender&&e.recipientUid===recipient&&(!e.expiresAtMs||e.expiresAtMs>now);
 }
 export function mayAcceptEdit(message:PaksapLocalMessage,readReceipts:boolean,currentlyViewed:boolean){
   return readReceipts&&!currentlyViewed&&message.textUnseen===true;

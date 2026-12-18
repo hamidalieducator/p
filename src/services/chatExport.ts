@@ -24,7 +24,7 @@ export function conversationMessages(messages: DecryptedMessage[], me: string, p
 }
 
 export function exportableMessages(messages: DecryptedMessage[], me: string, peer: string) {
-  return conversationMessages(messages,me,peer).filter(m=>m.expiresAtMs===0 && ['text','file','voice_note'].includes(m.msgType));
+  return conversationMessages(messages,me,peer).filter(m=>m.expiresAtMs===0 && !m.retention && ['text','file','voice_note'].includes(m.msgType));
 }
 const validTime=(m:DecryptedMessage)=>Number.isFinite(m.createdAtMs)&&m.createdAtMs>0;
 const timestamp=(m:DecryptedMessage)=>validTime(m)?new Date(m.createdAtMs).toLocaleString():'Time unavailable';
