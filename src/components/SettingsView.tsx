@@ -1,5 +1,5 @@
 import type {ThemePreference} from '../services/themePreference';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Shield,
   Lock,
@@ -13,7 +13,7 @@ import {
   PhoneOff,
   Clock,
   Download,
-  CloudUpload,
+  CloudUpload, Camera, ImagePlus, Trash2, UserCircle,
 } from 'lucide-react';
 import {
   BlockedEntry,
@@ -33,6 +33,7 @@ import {prepareProfilePicture,type ProfileMedia} from '../services/profileMedia'
 import {DevicePermissionsPanel} from './DevicePermissionsPanel';
 
 interface SettingsViewProps {
+  profileFocus?:number;
   appearance:ThemePreference;
   onAppearanceChange:(value:ThemePreference)=>void;
   profile: UserPublicProfile;
@@ -64,6 +65,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  profileFocus,
   appearance,onAppearanceChange,
   profile,
   privateSettings,
@@ -83,6 +85,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLockNow,
   onSignOut,
 }) => {
+  const myProfileRef=useRef<HTMLElement>(null);
+  const openProfile=()=>{myProfileRef.current?.scrollIntoView({block:'start'});myProfileRef.current?.focus({preventScroll:true});};
+  useEffect(()=>{if(profileFocus)openProfile();},[profileFocus]);
   const [backupMode,setBackupMode]=useState<'backup'|'restore'|null>(null);
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [about, setAbout] = useState(profile.about);
@@ -178,6 +183,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Manage your PAKSAP identity, privacy settings, backups and blocked contacts.
             </p>
           </div>
+          <button type="button" onClick={openProfile} className="inline-flex min-h-11 items-center justify-center gap-2 px-4 py-2 border border-[#34505b] rounded-lg text-sm font-semibold"><UserCircle size={18}/> My Profile</button>
           <button
             onClick={() => void onSignOut()}
             className="inline-flex items-center gap-2 px-4 py-2 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] text-xs font-semibold rounded-lg hover:bg-[#2A3942] transition-colors whitespace-nowrap"
@@ -197,6 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3"><h2 className="text-base font-semibold">Your device, your data</h2><p className="text-sm text-[#AEBAC1]">Chats, attachments, local contacts, block lists and private settings stay encrypted on your device. Backups are optional and encrypted before going to your own Drive.</p><div className="flex flex-wrap gap-2">{!isLinkedPcSession&&<><button onClick={()=>setBackupMode('backup')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#00A884] text-[#0B141A] font-semibold rounded-lg text-sm"><CloudUpload size={16}/> Back up to Drive</button><button onClick={()=>setBackupMode('restore')} className="px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold">Restore from Drive</button></>}<a href="/downloads.html" className="inline-flex gap-2 items-center px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold text-[#42dbc0]"><Download size={16}/> All apps & downloads</a></div></section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">
           <h2 className="text-base font-semibold">Message privacy</h2>
+          <label className="flex items-center justify-between gap-3"><span className="min-w-0"><span className="block font-medium text-sm">Hide contact pictures by default</span><span className="block text-xs text-[#AEBAC1]">Private display preference on this device. Individual contact settings can override it.</span></span><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.hideContactPictures??false} onChange={e=>void onUpdatePrivateSettings({hideContactPictures:e.target.checked}).catch(()=>setStatusMessage('Could not save picture privacy.'))}/></label>
           <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">Block messages from unknown contacts</p><p className="text-xs text-[#AEBAC1]">When enabled, only people already in your contacts can send you new messages.</p></div><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.blockUnknownMessages??false} onChange={e=>void onUpdatePrivateSettings({blockUnknownMessages:e.target.checked}).catch(()=>setStatusMessage('Could not save the message privacy preference.'))}/></div>
         </section>
         <DevicePermissionsPanel/>
@@ -208,11 +215,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         {/* Section 1: Identity & Paksap Code */}
-        <section className="bg-[#111B21] border border-[#2A3942] rounded-xl p-4 sm:p-6 space-y-5">
+        <section ref={myProfileRef} tabIndex={-1} aria-label="My Profile" className="bg-[#111B21] border border-[#2A3942] rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-4 outline-none">
+          <h2 className="text-lg font-semibold">My Profile</h2>
           <div className="relative aspect-[3/1] max-h-52 bg-[#183C37] border border-[#34505b] overflow-hidden rounded-xl">
             {profile.coverUrl&&<img src={profile.coverUrl} alt="Your profile cover" className="w-full h-full object-cover"/>}
-            <div className="absolute bottom-2 right-2 flex gap-2"><label className="bg-[#111B21]/90 rounded-lg px-3 py-2 text-xs cursor-pointer">Change cover<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" aria-label="Upload profile cover" disabled={photoBusy||isLinkedPcSession} className="sr-only" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('coverUrl',f);}}/></label>{profile.coverUrl&&<button type="button" disabled={photoBusy||isLinkedPcSession} onClick={()=>void savePhoto('coverUrl')} className="bg-[#111B21]/90 rounded-lg px-3 py-2 text-xs">Remove</button>}</div>
+
           </div>
+          {!isLinkedPcSession&&<div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex min-h-11 items-center gap-2 px-4 bg-[#183C37] border border-[#327B69] text-[#9AF0CF] rounded-lg font-semibold text-sm cursor-pointer focus-within:ring-2 focus-within:ring-[#42dbc0]"><ImagePlus size={18}/>{profile.coverUrl?'Change cover photo':'Upload cover photo'}<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" aria-label="Upload profile cover" disabled={photoBusy} className="sr-only" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('coverUrl',f);}}/></label>
+            {profile.coverUrl&&<button type="button" disabled={photoBusy} onClick={()=>void savePhoto('coverUrl')} className="inline-flex min-h-11 items-center gap-2 px-3 border border-[#34505b] rounded-lg text-sm"><Trash2 size={16}/> Remove cover</button>}
+          </div>}
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-full bg-[#202C33] overflow-hidden flex items-center justify-center text-lg font-semibold text-[#E9EDEF]">
@@ -244,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          {!isLinkedPcSession&&<div className="flex flex-wrap items-center gap-2"><label className="rounded-lg bg-[#202C33] px-3 py-2 text-xs font-semibold cursor-pointer">Upload profile photo<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" className="sr-only" aria-label="Upload profile photo" disabled={photoBusy} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('photoUrl',f);}}/></label>{profile.photoUrl&&<button type="button" onClick={()=>void savePhoto('photoUrl')} disabled={photoBusy} className="rounded-lg px-3 py-2 border border-[#34505b] text-xs">Remove photo</button>}
+          {!isLinkedPcSession&&<div className="flex flex-wrap items-center gap-2"><label className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#183C37] border border-[#327B69] text-[#9AF0CF] px-4 text-sm font-semibold cursor-pointer focus-within:ring-2 focus-within:ring-[#42dbc0]"><Camera size={18}/>{profile.photoUrl?'Change profile photo':'Upload profile photo'}<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" className="sr-only" aria-label="Upload profile photo" disabled={photoBusy} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('photoUrl',f);}}/></label>{profile.photoUrl&&<button type="button" onClick={()=>void savePhoto('photoUrl')} disabled={photoBusy} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 border border-[#34505b] text-sm"><Trash2 size={16}/> Remove photo</button>}
           <button type="button" disabled={photoBusy} onClick={()=>void changeShared(!profileMediaShared)} className="rounded-lg bg-[#183C37] px-3 py-2 text-xs text-[#9AF0CF] font-semibold">{profileMediaShared?'Stop sharing photos':'Share photos with contacts'}</button>{photoBusy&&<span className="text-xs text-[#AEBAC1]">Saving…</span>}
           <p className="w-full text-xs text-[#AEBAC1]">Photos stay on this device. Sharing sends an encrypted copy to your contacts when both devices connect.</p></div>}
           <form onSubmit={handleSaveProfile} className="grid sm:grid-cols-2 gap-4 pt-2 border-t border-[#2A3942]">

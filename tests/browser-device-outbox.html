@@ -19,7 +19,7 @@ import { generateIdentityBundle, encryptMessageForPeer, decryptMessageEnvelope }
 import {authenticateOwned,restoreOwnedUser,ownedAccountCapability,publishOwnedProfile,getOwnedProfile,signOwnedSocketChallenge,saveOwnedIdentity,loadOwnedIdentity,mutateOwnedWorkspace,loadOwnedWorkspace,logoutOwned,importLegacyWorkspace} from '../src/services/ownedAccountClient.ts';
 import {createDeviceBackup,restoreDeviceBackup} from '../src/services/deviceBackup.ts';
 import {getDeterministicConvId} from '../src/services/paksapPrivacy.ts';
-import {createEncryptedFileManifest,encryptFileChunk,encodeEncryptedChunk,storeEncryptedFileChunk,clearLocalFiles,downloadEncryptedFile} from '../src/services/paksapFileTransfer.ts';
+import {createEncryptedFileManifest,encryptFileChunk,encodeEncryptedChunk,storeEncryptedFileChunk,clearLocalFiles,downloadEncryptedFile,verifyEncryptedFileChunk} from '../src/services/paksapFileTransfer.ts';
 window.fixtureBootId = crypto.randomUUID();
 const owner = 'outbox_browser_alice', peer = 'outbox_browser_bob', conversationId = 'browser_test_chat';
 const check = (value, message) => { if (!value) throw new Error(message); };
@@ -93,7 +93,10 @@ window.deliveryTest = async () => {
     await left.connect(peer);
     for(let i=0;i<100&&!left.isConnected(peer);i++) await new Promise(r=>setTimeout(r,100));
     check(left.isConnected(peer),'Direct WebRTC connection failed');
-    await left.sendWithBackpressure(peer,{kind:'message',envelope:rows[0].payload.envelope});
+    for(let i=0;i<100&&(!left.getPspStats(peer).negotiated||!right.getPspStats(owner).negotiated);i++)await new Promise(r=>setTimeout(r,50));
+    check(left.getPspStats(peer).negotiated&&right.getPspStats(owner).negotiated,'PSP negotiation failed');
+    await left.sendWithBackpressure(peer,{kind:'paksap:message:v1',envelope:rows[0].payload.envelope});
+    check(left.getPspStats(peer).sentFrames>0,'Message did not use PSP binary frames');
     await receipt;
     check(received===1,'Unexpected number of deliveries');
     const result=(await read())[0];
@@ -101,6 +104,41 @@ window.deliveryTest = async () => {
     check((await readLocalMessages(conversationId,peer)).length===1,'Recipient history not stored');
     return 'Reload recovery, actual WebRTC DataChannel, E2EE decryption, persisted receipt: PASS';
   } finally {clearTimeout(timer);left.closeAll();right.closeAll();}
+};
+// Real encrypted file bytes travel over two actual WebRTC endpoints.
+window.pspFileTransportTest=async(enableRemote)=>{
+  const file=new File([crypto.getRandomValues(new Uint8Array(65536)),crypto.getRandomValues(new Uint8Array(65536))],'psp-fixture.bin');
+  const manifest=await createEncryptedFileManifest({file,conversationId,senderUid:owner,recipientUid:peer});
+  const encrypted=await encryptFileChunk(file,manifest,0);
+  const chunk={kind:'paksap:file-chunk:v1',conversationId,senderUid:owner,recipientUid:peer,fileId:manifest.fileId,index:0,chunkCount:1,data:encodeEncryptedChunk(encrypted)};
+  let left,right,chainA=Promise.resolve(),chainB=Promise.resolve(),finish,fail;
+  const received=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});void received.catch(()=>{});
+  const timer=setTimeout(()=>fail(Error('PSP file transport timed out')),20000);
+  try{
+    left=new P2PDataChannelTransport({iceServers:[],enablePsp:true,maxMessageBytes:1024*1024,getLocalUid:()=>owner,
+      sendSignal:s=>{chainB=chainB.then(()=>right.handleSignal({...s,fromUid:owner})).catch(fail);},
+      onMessage:(_,p)=>{if(p.kind==='paksap:file-ack:v1'&&p.fileId===manifest.fileId)finish();}});
+    right=new P2PDataChannelTransport({iceServers:[],enablePsp:enableRemote,maxMessageBytes:1024*1024,getLocalUid:()=>peer,
+      sendSignal:s=>{chainA=chainA.then(()=>left.handleSignal({...s,fromUid:peer})).catch(fail);},
+      onMessage:async(_,p)=>{try{
+        check(p.kind===chunk.kind&&p.fileId===chunk.fileId&&p.data===chunk.data,'File chunk changed in transit');
+        await verifyEncryptedFileChunk(manifest,0,p.data);
+        right.send(owner,{kind:'paksap:file-ack:v1',fileId:manifest.fileId,index:0});
+      }catch(error){fail(error);}}});
+    await left.connect(peer);
+    for(let i=0;i<100&&(!left.isConnected(peer)||!right.isConnected(owner));i++)await new Promise(r=>setTimeout(r,50));
+    check(left.isConnected(peer)&&right.isConnected(owner),'File direct route failed');
+    if(enableRemote)for(let i=0;i<100&&(!left.getPspStats(peer).negotiated||!right.getPspStats(owner).negotiated);i++)await new Promise(r=>setTimeout(r,50));
+    check(left.getPspStats(peer).negotiated===enableRemote,'PSP capability fallback failed');
+    const start=performance.now();
+    await left.sendWithBackpressure(peer,chunk,16*1024);
+    await received;
+    const stats=left.getPspStats(peer),rightStats=right.getPspStats(owner);
+    check(enableRemote?stats.sentFrames>0&&stats.sentBytes===rightStats.receivedBytes&&stats.sentBytes<JSON.stringify(chunk).length:stats.sentFrames===0,'Unexpected wire encoding');
+    const route=await left.getSelectedRoute(peer);
+    check(route?.route==='direct','Local test did not select a direct route');
+    return (enableRemote?'PSP binary file':'Legacy fallback')+' verified encrypted chunk: PASS; '+JSON.stringify({bytes:stats.sentBytes,frames:stats.sentFrames,legacyJsonBytes:JSON.stringify(chunk).length,elapsedMs:Math.round(performance.now()-start),route});
+  }finally{clearTimeout(timer);left?.closeAll();right?.closeAll();}
 };
 window.ownedCreateTest = async () => {
   const capability = await ownedAccountCapability();

@@ -47,6 +47,9 @@ test('camera capture requests full HD without exact constraints; sender ceiling 
   assert.equal(params.encodings[0].maxFramerate,30);assert.equal(params.degradationPreference,'maintain-resolution');
   await configureVideoQuality(pc as unknown as RTCPeerConnection,false);
   assert.equal(params.degradationPreference,'balanced');assert.equal(track.contentHint,'motion');
+  assert.equal(params.encodings[0].maxBitrate,450000);assert.equal(params.encodings[0].maxFramerate,15);assert.equal(params.encodings[0].scaleResolutionDownBy,2);
+  await configureVideoQuality(pc as unknown as RTCPeerConnection,true);
+  assert.equal(params.encodings[0].maxBitrate,4000000);assert.equal(params.encodings[0].scaleResolutionDownBy,1);
   assert.equal(params.encodings[0].minBitrate,undefined);
   await configureVideoQuality({getSenders:()=>[{track,getParameters:()=>{throw Error('unsupported WebView')}}]} as unknown as RTCPeerConnection);
 });

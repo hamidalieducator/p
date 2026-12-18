@@ -84,6 +84,8 @@ test('DataChannel transport fragments and reassembles large application packets'
   const { webcrypto } = await import('node:crypto');
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
   class FakeChannel {
+    label = 'paksap-chat-v1';
+    ordered = true;
     readyState = 'open';
     bufferedAmount = 0;
     bufferedAmountLowThreshold = 0;
@@ -119,8 +121,8 @@ test('DataChannel transport fragments and reassembles large application packets'
   const { P2PDataChannelTransport } = await import('../src/services/p2pDataChannel.ts');
   let offer: any;
   let received: unknown;
-  const sender = new P2PDataChannelTransport({ iceServers: [], getLocalUid: () => 'alice', sendSignal: signal => { offer = signal; }, onMessage: () => undefined, maxMessageBytes: 1024 * 1024 });
-  const receiver = new P2PDataChannelTransport({ iceServers: [], getLocalUid: () => 'bob', sendSignal: () => undefined, onMessage: (_peer, payload) => { received = payload; }, maxMessageBytes: 1024 * 1024 });
+  const sender = new P2PDataChannelTransport({ enablePsp:false, iceServers: [], getLocalUid: () => 'alice', sendSignal: signal => { offer = signal; }, onMessage: () => undefined, maxMessageBytes: 1024 * 1024 });
+  const receiver = new P2PDataChannelTransport({ enablePsp:false, iceServers: [], getLocalUid: () => 'bob', sendSignal: () => undefined, onMessage: (_peer, payload) => { received = payload; }, maxMessageBytes: 1024 * 1024 });
   await sender.connect('bob');
   await receiver.handleSignal({ type: 'rtc:offer', fromUid: 'alice', sessionId: offer.sessionId, sdp: offer.sdp });
   const senderChannel = FakePeerConnection.instances[0].channel!;

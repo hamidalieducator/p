@@ -26,6 +26,7 @@ export interface UserPrivateSettings {
   email: string;
   securityNotifications: boolean;
   blockUnknownMessages?: boolean;
+  hideContactPictures?:boolean;
   defaultDisappearingSeconds: number;
   appLockEnabled: boolean;
   appLockPinHash: string;
@@ -52,6 +53,8 @@ export interface ContactEntry {
   photoUrl?: string;
   coverUrl?:string;
   profileMediaRevision?:number;
+  localPictureMode?:'original'|'hidden'|'custom';
+  localPictureUrl?:string;
   about?: string;
   ecdhKeyPub?: string;
   identityKeyPub?: string;

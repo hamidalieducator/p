@@ -87,6 +87,8 @@ try {
   await ready(bootId);
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
+  console.log(await evaluate('pspFileTransportTest(true)'));
+  console.log(await evaluate('pspFileTransportTest(false)'));
   console.log(await evaluate('voiceCancelTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
   console.log('Portrait 320×640: '+await evaluate('videoCallTest()'));
@@ -147,6 +149,11 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))"),'signed-in workspace');
+  await evaluate(`document.querySelector('[aria-label="Open My Profile"]').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="My Profile"]')&&document.activeElement===document.querySelector('[aria-label="My Profile"]')`),'My Profile quick access');
+  await evaluate(`Array.from(document.querySelectorAll('[data-nav="chats"]')).find(b=>b.getClientRects().length).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Open My Profile"]')`),'Back to chats');
+  console.log('My Profile quick access on mobile: PASS');
   await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Requests (2)').click()`);
   await waitUntil(()=>evaluate(`document.body.textContent.includes('Decline request fixture')&&document.body.textContent.includes('Accept request fixture')`),'Separate request inbox');
   await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Decline request fixture')).click()`);
@@ -180,6 +187,11 @@ try {
   await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...sendButton});
   await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...sendButton});
   await waitUntil(()=>evaluate(`document.activeElement===document.querySelector('[aria-label="Type a message"]')&&document.activeElement.value===''`),'Send keeps message field focused and clears the sent draft');
+  await waitUntil(()=>evaluate(`!!document.querySelector('.paksap-message-bubble [aria-label="Message actions"]')`),'Message actions present');
+  await evaluate(`Array.from(document.querySelectorAll('.paksap-message-bubble [aria-label="Message actions"]')).at(-1).click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Quick message actions"]')`),'Quick action menu');
+  await evaluate(`document.querySelector('[aria-label="Close message actions"]').click();document.querySelector('[aria-label="Type a message"]').focus()`);
+  console.log('Quick message action menu: PASS');
   await evaluate(`document.querySelector('[aria-label="Open emoji picker"]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Emoji picker"]')`),'Emoji picker opens');
   await evaluate(`document.querySelector('[aria-label="Insert 😀"]').click()`);
