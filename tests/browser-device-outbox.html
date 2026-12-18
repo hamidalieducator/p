@@ -275,6 +275,47 @@ window.videoCallTest=async()=>{
     throw new Error('Remote video did not render a decoded frame');
   }finally{clearInterval(timer);local.getTracks().forEach(t=>t.stop());remote.getTracks().forEach(t=>t.stop());left.close();right.close();root.unmount();host.remove();}
 };
+window.localStreamingDownloadTest=async()=>{
+  const {createEncryptedFileManifest,encryptFileChunk,storeEncryptedFileChunk,encodeEncryptedChunk,clearLocalFiles,readEncryptedFileChunk,LARGE_FILE_CHUNK_BYTES,MAX_FILE_BYTES,MAX_FILE_CHUNKS,freezeFileManifest,verifyEncryptedFileChunk}=await import('../src/services/paksapFileTransfer.ts');
+  const {sha256Hex}=await import('../src/crypto/cryptoPrimitives.ts');
+  const {prepareLocalFileDownload}=await import('../src/services/localFileDownload.ts');
+  const owner='stream_alice',peer='stream_bob',conversationId=[owner,peer].sort().join('_');
+  const other='stream_other';
+  const bytes=new Uint8Array(LARGE_FILE_CHUNK_BYTES).fill(79);
+  const file=new File([bytes,new Uint8Array([1,2,3])],'stream-fixture.bin',{type:'application/octet-stream'});
+  const manifest=await createEncryptedFileManifest({file,conversationId,senderUid:owner,recipientUid:peer});
+  const fileId=encodeEncryptedChunk(crypto.getRandomValues(new Uint8Array(16))),key=encodeEncryptedChunk(crypto.getRandomValues(new Uint8Array(32)));
+  const hash=await sha256Hex(bytes);
+  const huge=freezeFileManifest({version:1,fileId,name:'max-5GB.bin',mimeType:'application/octet-stream',size:MAX_FILE_BYTES,chunkSize:LARGE_FILE_CHUNK_BYTES,chunkCount:MAX_FILE_CHUNKS,chunkHashes:Array(MAX_FILE_CHUNKS).fill(hash),key,storagePath:'conversations/'+conversationId+'/files/'+owner+'/'+peer+'/'+fileId});
+  try{
+    for(let i=0;i<manifest.chunkCount;i++){
+      const data=encodeEncryptedChunk(await encryptFileChunk(file,manifest,i));
+      await storeEncryptedFileChunk({conversationId,fileId:manifest.fileId,index:i,chunkCount:manifest.chunkCount,data});
+      if(i===0)await storeEncryptedFileChunk({conversationId:other,fileId:manifest.fileId,index:i,chunkCount:manifest.chunkCount,data});
+    }
+    const fixture={size:MAX_FILE_BYTES,slice:(a,b)=>{check(a===MAX_FILE_BYTES-LARGE_FILE_CHUNK_BYTES&&b===MAX_FILE_BYTES,'Incorrect last chunk range');return new Blob([bytes]);}};
+    const final=await encryptFileChunk(fixture,huge,MAX_FILE_CHUNKS-1),data=encodeEncryptedChunk(final);
+    await verifyEncryptedFileChunk(huge,MAX_FILE_CHUNKS-1,data);
+    await storeEncryptedFileChunk({conversationId,fileId,index:MAX_FILE_CHUNKS-1,chunkCount:MAX_FILE_CHUNKS,data});
+    const saved=await readEncryptedFileChunk(conversationId,fileId,MAX_FILE_CHUNKS-1);
+    check(saved.length===LARGE_FILE_CHUNK_BYTES+16,'Large encrypted chunk was not stored intact');
+    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    for(let i=0;i<50&&!navigator.serviceWorker.controller;i++)await new Promise(r=>setTimeout(r,100));
+    check(!!navigator.serviceWorker.controller,'Local streaming service worker not active');
+    const url=await prepareLocalFileDownload(manifest);
+    const response=await fetch(url);
+    check(response.ok&&response.headers.get('content-length')===String(file.size),'Streaming download size incorrect');
+    const read=await response.arrayBuffer();
+    check(await sha256Hex(new Uint8Array(read))===await sha256Hex(new Uint8Array(await file.arrayBuffer())),'Local streaming download content mismatch');
+    check((await fetch(url)).status===404,'Local download URL was reusable');
+    await clearLocalFiles(conversationId);
+    let gone=false;try{await readEncryptedFileChunk(conversationId,fileId,MAX_FILE_CHUNKS-1)}catch{gone=true}
+    check(gone,'Large-file cleanup did not delete the intended range');
+    check((await readEncryptedFileChunk(other,manifest.fileId,0)).length>0,'Scoped cleanup removed another conversation');
+    return '5 GiB descriptor boundary, real final 512 KiB encrypted chunk in IndexedDB, secure streaming download, one-time URL and scoped cleanup: PASS';
+  }finally{await clearLocalFiles(conversationId);await clearLocalFiles(other);}
+};
 window.backupTest=async()=>{
   const owner='pk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',peer='pk_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',user={uid:owner,username:'backup_fixture'},passphrase='Backup-only passphrase 2026 #1';
   const bundle=await generateIdentityBundle(),bob=await generateIdentityBundle();await saveOwnedIdentity(owner,bundle);
