@@ -223,3 +223,10 @@ html[data-paksap-native-pip="true"] .paksap-call-overlay footer,
 html[data-paksap-native-pip="true"] .paksap-call-mini-video>span {display:none!important;}
 html[data-paksap-native-pip="true"] .paksap-call-mini-video video,
 html[data-paksap-native-pip="true"] .paksap-call-overlay [data-video-tile="remote"] video {width:100%!important;height:100%!important;object-fit:contain!important;}
+
+/* Pending requests: slow, high-contrast blue/green pulse; never strobe. */
+.paksap-request-pulse { position:relative; outline:2px solid #1d77d6; outline-offset:1px; animation:paksap-request-glow 2.4s ease-in-out infinite; }
+.paksap-request-dot { position:absolute; left:5px; top:5px; width:10px; height:10px; border-radius:50%; background:#1876db; box-shadow:0 0 0 2px #fff; animation:paksap-request-dot 2.4s ease-in-out infinite; }
+@keyframes paksap-request-glow { 0%,100% { outline-color:#2479e7; box-shadow:0 0 0 2px #2479e733; } 50% { outline-color:#159a65; box-shadow:0 0 0 3px #159a6533; } }
+@keyframes paksap-request-dot { 0%,100% { background:#2479e7; } 50% { background:#159a65; } }
+@media (prefers-reduced-motion:reduce) { .paksap-request-pulse,.paksap-request-dot { animation:none; } }

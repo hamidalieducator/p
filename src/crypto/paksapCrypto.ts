@@ -524,17 +524,20 @@ export async function decryptLinkedWorkspaceSnapshot<T>(params: {
 
 export function detectClientDeviceInfo(): {
   deviceName: string;
-  deviceType: 'desktop' | 'tablet' | 'web';
+  deviceType: 'mobile' | 'desktop' | 'tablet' | 'web';
   browser: string;
   approxLocation: string;
 } {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   let os = 'Desktop PC';
-  let deviceType: 'desktop' | 'tablet' | 'web' = 'desktop';
+  let deviceType: 'mobile' | 'desktop' | 'tablet' | 'web' = 'desktop';
 
-  if (/iPad|Tablet/i.test(ua)) {
+  if (/iPad|Tablet|Android(?!.*Mobile)/i.test(ua)) {
     os = 'Tablet';
     deviceType = 'tablet';
+  } else if (/iPhone|iPod|Android|PAKSAPAndroid/i.test(ua)) {
+    os = /iPhone|iPod/i.test(ua) ? 'iPhone' : 'Android phone';
+    deviceType = 'mobile';
   } else if (/Macintosh|Mac OS X/i.test(ua)) {
     os = 'macOS Desktop';
   } else if (/Windows/i.test(ua)) {

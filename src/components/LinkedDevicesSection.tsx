@@ -49,7 +49,7 @@ export const LinkedDevicesSection: React.FC<LinkedDevicesSectionProps> = ({
             <h2 className="text-base font-semibold text-[#E9EDEF]">Linked Devices</h2>
           </div>
           <p className="text-xs text-[#8696A0]">
-            Use Paksap on desktop browsers with independent end-to-end encrypted device keys.
+            Use PAKSAP on phones, tablets and desktop browsers with independent end-to-end encrypted device keys.
           </p>
         </div>
 
@@ -59,7 +59,7 @@ export const LinkedDevicesSection: React.FC<LinkedDevicesSectionProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2 bg-[#EA4335] text-white text-xs font-semibold rounded-lg hover:bg-red-600 transition-colors whitespace-nowrap shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Log Out This PC
+            Log Out This Device
           </button>
         ) : (
           <button
@@ -75,18 +75,18 @@ export const LinkedDevicesSection: React.FC<LinkedDevicesSectionProps> = ({
       {isLinkedPcSession && pcSessionExpiresAt && (
         <div className="px-4 py-3 bg-[#0B141A] border border-[#2A3942] rounded-lg flex items-center justify-between gap-4 text-xs">
           <span className="text-[#8696A0]">
-            Linked PC Session active · Expires{' '}
+            Linked device session active · Expires{' '}
             <span className="font-mono tabular-nums text-[#E9EDEF]">
               {formatTime(pcSessionExpiresAt)}
             </span>
           </span>
-          <span className="font-mono text-[#00A884]">Independent PC Keys</span>
+          <span className="font-mono text-[#00A884]">Independent device keys</span>
         </div>
       )}
 
       {devices.length === 0 ? (
         <div className="py-6 text-center text-xs text-[#8696A0] border border-dashed border-[#2A3942] rounded-lg">
-          No linked devices registered yet. Tap Link a Device to scan a PC QR code.
+          No linked devices registered yet. Tap Link a Device to scan a sign-in QR code.
         </div>
       ) : (
         <div className="divide-y divide-[#2A3942]">

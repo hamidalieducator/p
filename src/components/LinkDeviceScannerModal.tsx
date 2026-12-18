@@ -148,7 +148,7 @@ export const LinkDeviceScannerModal: React.FC<LinkDeviceScannerModalProps> = ({
         rafId = requestAnimationFrame(scanFrame);
       } catch {
         setCameraError(
-          'Camera permission unavailable or no camera detected. You can paste the PC QR pairing code below.'
+          'Camera permission unavailable or no camera detected. You can paste the QR pairing code below.'
         );
       }
     };
@@ -208,9 +208,9 @@ export const LinkDeviceScannerModal: React.FC<LinkDeviceScannerModalProps> = ({
             <Camera className="w-4 h-4 text-[#00A884]" />
             <h2 className="text-base font-semibold text-[#E9EDEF]">
               {step === 'scanning'
-                ? 'Scan PC QR Code'
+                ? 'Scan sign-in QR code'
                 : step === 'confirm'
-                ? 'Approve PC Login'
+                ? 'Approve device sign-in'
                 : 'Device Linked'}
             </h2>
           </div>
@@ -226,7 +226,7 @@ export const LinkDeviceScannerModal: React.FC<LinkDeviceScannerModalProps> = ({
         {step === 'scanning' && (
           <div className="p-5 space-y-4">
             <p className="text-xs text-[#8696A0] leading-relaxed">
-              Point your camera at the QR code displayed on the Paksap PC login screen.
+              Point your camera at the sign-in QR code on any other PAKSAP device. Only approve a device you trust.
             </p>
 
             <div className="relative aspect-square max-h-64 w-full bg-[#0B141A] border border-[#2A3942] rounded-xl overflow-hidden flex items-center justify-center">

@@ -222,9 +222,14 @@ try {
   await send('Page.reload',{ignoreCache:true});
   await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
   await dismissStartupPermissionSetup();
-  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('[data-download-platform]').length,restore:page.textContent.includes('Restore backup'),qr:/Link this device|Continue with Google|Open older Google account/.test(page.textContent)}})()`);
-  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks!==7||!nativeUi.restore||nativeUi.qr)throw new Error('Installed app missing sign-in, restore, or download choices: '+JSON.stringify(nativeUi));
+  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('[data-download-platform]').length,restore:page.textContent.includes('Restore backup'),qr:!!page.querySelector('#paksap-qr-login'),google:/Continue with Google|Open older Google account/.test(page.textContent)}})()`);
+  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks!==7||!nativeUi.restore||!nativeUi.qr||nativeUi.google)throw new Error('Installed app missing sign-in, restore, or download choices: '+JSON.stringify(nativeUi));
   console.log('Installed-client sign-in shell with all seven platform download choices: PASS');
+  await evaluate("document.querySelector('#paksap-qr-login').click()");
+  await waitUntil(()=>evaluate("!!document.querySelector('img[alt=\"PAKSAP device sign-in QR code\"]')"),'QR sign-in available before password login on installed devices');
+  await evaluate("document.querySelector('#paksap-qr-login').click()");
+  await waitUntil(()=>evaluate("!document.querySelector('#paksap-qr-panel')"),'QR panel closes');
+
   const installedDownloadLinks=await evaluate(`Array.from(document.querySelectorAll('[data-download-platform]'),a=>({platform:a.dataset.downloadPlatform,hash:new URL(a.href).hash,visible:a.getBoundingClientRect().width>0}))`);
   if(installedDownloadLinks.some(a=>!a.visible||a.hash!=='#'+a.platform))throw new Error('Installed download links are not visible or target the wrong platform');
   await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Restore backup').click()`);

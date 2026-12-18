@@ -98,7 +98,7 @@ async function waitForWsMessage(
   });
 }
 
-async function createPcQr(baseUrl: string, name = 'Workstation Chrome') {
+async function createPcQr(baseUrl: string, name = 'Workstation Chrome', deviceType: 'desktop'|'mobile'|'tablet'|'web' = 'desktop') {
   const pcIdentity = await createEphemeralPcDeviceIdentity();
   const resp = await fetch(`${baseUrl}/api/pairing/create`, {
     method: 'POST',
@@ -106,7 +106,7 @@ async function createPcQr(baseUrl: string, name = 'Workstation Chrome') {
     body: JSON.stringify({
       pcDeviceId: pcIdentity.deviceId,
       deviceName: name,
-      deviceType: 'desktop',
+      deviceType,
       browser: 'Google Chrome',
       approxLocation: 'Karachi, PK',
       pcEcdhPub: pcIdentity.ecdhPub,
@@ -1103,4 +1103,18 @@ test('signalling: authenticated accounts can exchange call offer, answer, and IC
     bob.close();
     await srv.close();
   }
+});
+
+test('QR sign-in metadata supports phones, tablets, desktop and web without weakening authenticated approval', async () => {
+  const srv=await startTestServer();
+  try {
+    for(const kind of ['mobile','tablet','desktop','web'] as const){
+      const {created}=await createPcQr(srv.baseUrl,'Target '+kind,kind);
+      const url=srv.baseUrl+'/api/pairing/inspect?pid='+created.pairingId+'&ch='+encodeURIComponent(created.challenge);
+      assert.equal((await fetch(url)).status,401);
+      const response=await fetch(url,{headers:{Authorization:'Bearer valid-mobile-token-alice'}});
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).deviceType,kind);
+    }
+  } finally { await srv.close(); }
 });

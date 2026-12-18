@@ -11,7 +11,7 @@ const ID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
 export interface PairingCreateInput {
   pcDeviceId: string;
   deviceName: string;
-  deviceType: 'desktop' | 'tablet' | 'web';
+  deviceType: 'mobile' | 'desktop' | 'tablet' | 'web';
   browser: string;
   pcEcdhPub: string;
   pcSignPub: string;
@@ -25,7 +25,7 @@ export interface PairingRequestRecord {
   browserBindToken: string;
   pcDeviceId: string;
   deviceName: string;
-  deviceType: 'desktop' | 'tablet' | 'web';
+  deviceType: 'mobile' | 'desktop' | 'tablet' | 'web';
   browser: string;
   approxLocation: string;
   pcEcdhPub: string;
@@ -267,11 +267,11 @@ export class PairingEngine {
         if (!await this.checkRateLimit(`create:${this.getClientIp(req)}`, 25, 300_000)) { res.status(429).json({ error: 'Too many pairing requests. Wait before refreshing.' }); return; }
         const body = (req.body || {}) as Partial<PairingCreateInput>;
         if (!body.pcDeviceId || !ID_REGEX.test(body.pcDeviceId) || typeof body.pcEcdhPub !== 'string' || body.pcEcdhPub.length < 32 || body.pcEcdhPub.length > 512 || typeof body.pcSignPub !== 'string' || body.pcSignPub.length < 32 || body.pcSignPub.length > 512 || typeof body.pcFingerprint !== 'string' || body.pcFingerprint.length < 16 || body.pcFingerprint.length > 128) {
-          res.status(400).json({ error: 'Invalid PC cryptographic device metadata.' }); return;
+          res.status(400).json({ error: 'Invalid cryptographic device metadata.' }); return;
         }
         const created = await this.createPairingRequest({
           pcDeviceId: body.pcDeviceId, deviceName: typeof body.deviceName === 'string' && body.deviceName.trim() ? body.deviceName.trim() : 'Desktop PC',
-          deviceType: body.deviceType === 'tablet' || body.deviceType === 'web' ? body.deviceType : 'desktop',
+          deviceType: body.deviceType === 'mobile' || body.deviceType === 'tablet' || body.deviceType === 'web' ? body.deviceType : 'desktop',
           browser: typeof body.browser === 'string' && body.browser.trim() ? body.browser.trim() : 'Web Browser',
           pcEcdhPub: body.pcEcdhPub, pcSignPub: body.pcSignPub, pcFingerprint: body.pcFingerprint,
         }, this.inferApproxLocation(req, body.approxLocation));
@@ -287,7 +287,7 @@ export class PairingEngine {
         let user: { uid: string; authType: 'firebase' | 'owned' };
         try {
           user = await this.verifyPrimaryToken(auth.slice(7).trim());
-        } catch { res.status(401).json({ error: 'A valid, verified mobile authentication session is required.' }); return; }
+        } catch { res.status(401).json({ error: 'A valid, verified account session is required.' }); return; }
         const pid = typeof req.query.pid === 'string' ? req.query.pid : '';
         const ch = typeof req.query.ch === 'string' ? req.query.ch : '';
         const result = await this.storage.markPairingScanned(pid, ch, user.uid, Date.now());

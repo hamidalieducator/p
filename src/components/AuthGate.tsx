@@ -76,13 +76,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [showBackup,setShowBackup]=useState<'backup'|'restore'|null>(null);
   const embedded=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const installed=embedded||window.matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone===true;
-  const [showCompanion,setShowCompanion]=useState(!installed||!!initialRoomCode);
-  const companionVisible=showCompanion&&!!accountUser&&!openingPhase;
+  const [showCompanion,setShowCompanion]=useState(!!initialRoomCode);
+  const companionVisible=showCompanion&&!accountUser&&!openingPhase&&!signingIn;
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
   useAppBackLayer(true,20,()=>{
     if(showPrimaryRecovery){if(!signingIn){setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}return true;}
     if(showCompanion&&rightTab==='room'){setRightTab('qr');return true;}
-    if(installed&&showCompanion){setShowCompanion(false);return true;}
+    if(showCompanion){setShowCompanion(false);return true;}
     return false;
   });
   const [guestName, setGuestName] = useState('');
@@ -162,8 +162,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
       const QRCode = (await import('qrcode')).default;
       const dataUrl = await QRCode.toDataURL(data.qrPayload, {
-        width: 220,
-        margin: 1,
+        width: 280,
+        margin: 4,
         color: { dark: '#0B141A', light: '#FFFFFF' },
       });
 
@@ -416,6 +416,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </p>
 
             <AppDownloads/>
+            {!accountUser&&!openingPhase&&<button id="paksap-qr-login" type="button" aria-expanded={companionVisible} aria-controls="paksap-qr-panel" disabled={Boolean(signingIn)} onClick={()=>{if(showCompanion&&rightTab==='qr'){setShowCompanion(false);return;}setRightTab('qr');setShowCompanion(true);window.setTimeout(()=>document.getElementById('paksap-qr-panel')?.scrollIntoView({block:'nearest',behavior:'smooth'}),100);}} className="paksap-premium-control w-full max-w-lg flex items-center justify-center gap-2 rounded-xl border border-[var(--ps-line)] bg-[var(--ps-surface)] px-4 py-3 font-semibold"><QrCode size={22}/>{companionVisible&&rightTab==='qr'?'Hide QR code':'Sign in with QR code'}</button>}
             {openingPhase&&<AuthConnectionStatus key={openingPhase} phase={openingPhase} onRetry={()=>window.location.reload()}/>}
             {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore chat history</button></div>}<button className="mt-2 mr-3 underline" onClick={()=>window.location.reload()}>Retry connection</button>{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
             {accountUser?.signInMethod==='password'&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
@@ -429,7 +430,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </section>}
             {accountUser&&!openingPhase&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
             {!accountUser&&onSignInOwned&&<><AccountForm onSubmit={onSignInOwned} busy={signingIn}/><button type="button" id="paksap-restore-file" onClick={()=>setShowBackup('restore')} className="paksap-premium-control w-full max-w-lg flex items-center justify-center gap-2 rounded-xl border border-[var(--ps-line)] px-4 py-3 font-semibold"><CloudDownload size={19}/> Restore a backup file</button></>}
-            {installed&&accountUser&&<button disabled={Boolean(openingPhase)} onClick={()=>setShowCompanion(v=>!v)} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#202C33] border border-[#34505b] text-sm font-semibold text-[#59e1c4]"><QrCode size={18}/>{showCompanion?"Hide device linking":"Link this device"}</button>}
+
 
 
           </div>
@@ -460,14 +461,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span>Linked Devices</span>
               </div>
               <p className="text-xs text-[#8696A0] leading-relaxed">
-                Remove linked PC access from your authenticated account.
+                Remove linked device access from your authenticated account.
               </p>
             </div>
           </div>}
         </div>
 
-        {/* Right Card: Link with Phone (QR) OR Join Encrypted Room */}
-        {companionVisible&&<div className="lg:col-span-5 min-w-0 flex flex-col bg-[#111B21] border border-[#2A3942] rounded-xl overflow-hidden">
+        {/* Right Card: QR sign-in OR Join Encrypted Room */}
+        {companionVisible&&<div id="paksap-qr-panel" className="lg:col-span-5 min-w-0 flex flex-col bg-[#111B21] border border-[#2A3942] rounded-xl overflow-hidden">
           <div className="grid grid-cols-2 border-b border-[#2A3942] bg-[#202C33]">
             <button
               onClick={() => setRightTab('qr')}
@@ -478,7 +479,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               }`}
             >
               <QrCode className="w-4 h-4 text-[#00A884]" />
-              Link with Phone (QR)
+              QR sign-in
             </button>
             <button
               onClick={() => setRightTab('room')}
@@ -498,7 +499,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-base font-semibold text-[#E9EDEF]">
-                    {installed?"Link this device":"Log in to PAKSAP on PC"}
+                    Sign in on this device
                   </h2>
                   {(qrStatus === 'pending' || qrStatus === 'scanned') && (
                     <span className="font-mono text-xs text-[#00A884] tabular-nums">
@@ -507,15 +508,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-[#8696A0] leading-relaxed">
-                  Open Paksap on your phone, go to{' '}
+                  Open PAKSAP on a device already signed in, go to{' '}
                   <span className="text-[#E9EDEF] font-medium">Settings → Linked Devices → Link a Device</span>,
-                  and scan this code.
+                  scan this code and approve the sign-in.
                 </p>
               </div>
 
               {/* QR Viewport */}
               <div className="flex flex-col items-center justify-center py-2">
-                <div className="relative w-56 h-56 bg-white rounded-xl p-3 flex items-center justify-center shadow-lg">
+                <div className="relative w-full max-w-[280px] aspect-square bg-white rounded-xl p-2 flex items-center justify-center shadow-lg">
                   {qrStatus === 'loading' && (
                     <div className="w-full h-full bg-slate-100 rounded-lg animate-pulse flex items-center justify-center text-xs text-slate-500">
                       Generating keys...
@@ -525,7 +526,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   {qrDataUrl && (qrStatus === 'pending' || qrStatus === 'scanned') && (
                     <img
                       src={qrDataUrl}
-                      alt="Paksap PC Pairing QR Code"
+                      alt="PAKSAP device sign-in QR code"
                       className="w-full h-full object-contain"
                     />
                   )}
@@ -534,10 +535,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <div className="absolute inset-0 bg-[#0B141A]/80 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-4 text-center space-y-2">
                       <Smartphone className="w-7 h-7 text-[#00A884] animate-pulse" />
                       <p className="text-xs font-semibold text-[#E9EDEF]">
-                        Code scanned on phone
+                        Code scanned
                       </p>
                       <p className="text-[11px] text-[#8696A0]">
-                        Tap Approve Login on your phone to continue
+                        Approve the login on your signed-in device
                       </p>
                     </div>
                   )}
@@ -560,7 +561,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       )}
                       <p className="text-xs font-medium text-[#E9EDEF]">
                         {qrStatus === 'rejected'
-                          ? 'Pairing rejected on phone'
+                          ? 'Pairing rejected'
                           : qrStatus === 'error'
                           ? qrError || 'Connection error'
                           : 'QR code expired'}
@@ -582,13 +583,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#8696A0]">
                     {qrStatus === 'pending'
-                      ? 'Waiting for mobile scan...'
+                      ? 'Waiting for scan…'
                       : qrStatus === 'scanned'
-                      ? 'Waiting for approval on mobile...'
+                      ? 'Waiting for approval…'
                       : qrStatus === 'approved'
                       ? 'Authenticated via Linked Devices'
                       : qrStatus === 'rejected'
-                      ? 'Request declined on mobile'
+                      ? 'Request declined'
                       : qrStatus === 'expired'
                       ? 'Code expired after 90 seconds'
                       : 'Preparing secure session'}
