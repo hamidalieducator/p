@@ -7,7 +7,7 @@ import './theme.css';
 // Recover once when a deployment replaces a lazy-loaded versioned chunk.
 // Do not clear caches containing local records or enter a reload loop.
 window.addEventListener('vite:preloadError',event=>{
-  if(!navigator.onLine)return;
+  if(!navigator.onLine||document.querySelector('.paksap-call-overlay,.paksap-call-mini,[data-group-call-active="true"]'))return;
   try{const last=Number(sessionStorage.getItem('paksap-chunk-reload')||0);if(Date.now()-last>120000){sessionStorage.setItem('paksap-chunk-reload',String(Date.now()));event.preventDefault();location.reload();}}catch{/* ErrorBoundary retains its manual reload control. */}
 });
 

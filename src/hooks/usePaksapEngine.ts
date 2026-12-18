@@ -1,3 +1,4 @@
+import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
 import {MessageSendQueue} from '../services/messageSendQueue';
@@ -9,7 +10,7 @@ import {
   deriveCallSessionSecrets
 } from '../crypto/paksapCallCrypto';
 import {PROFILE_MEDIA_PREFIX,parseProfileMedia,validProfilePicture,type ProfileMedia} from '../services/profileMedia';
-import { notifyDevice, clearCallNotification, configureBackgroundCalls, backgroundPushStatus, disableBackgroundCalls } from '../services/deviceNotifications';
+import { notifyDevice, clearCallNotification, configureBackgroundCalls, backgroundPushStatus, disableBackgroundCalls, deviceNotificationsEnabled, updateNotificationMutes } from '../services/deviceNotifications';
 import { HD_CAMERA, EMPTY_CALL_STATS, configureVideoQuality, summarizeCallStats, type CallStats, type CallStatsHistory } from '../services/callQuality';
 import {changeCamera,cameraFacingOf,oppositeFacing,type CameraFacing} from '../services/cameraSwitch';
 import {requestScreenCapture,stopScreenCapture,screenCaptureKind,screenCaptureHelp} from '../services/screenCapture';
@@ -173,7 +174,7 @@ export function usePaksapEngine() {
   useEffect(() => { activeIdentityRef.current = activeIdentity; }, [activeIdentity]);
   useEffect(() => { peerProfilesRef.current = peerProfiles; }, [peerProfiles]);
   useEffect(() => { profileRef.current = profile; }, [profile]);
-  useEffect(() => { contactsRef.current = contacts; }, [contacts]);
+  useEffect(() => { contactsRef.current = contacts;updateNotificationMutes(contacts.filter(c=>c.isMuted||c.inbox==='spam').map(c=>c.contactUid)); }, [contacts]);
   useEffect(() => { activePeerUidRef.current = activePeerUid; }, [activePeerUid]);
   useEffect(() => { blockedUidSetRef.current = new Set([...blockedList.map((item) => item.blockedUid),...(ownedWorkspaceRef.current?.ignoredContacts||[])]); }, [blockedList]);
 
@@ -186,6 +187,21 @@ export function usePaksapEngine() {
   const cameraOperation=useRef<symbol|null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [callStats, setCallStats] = useState<CallStats>(EMPTY_CALL_STATS);
+  const nativeCallId=activeCall&&activeCall.status!=='ringing'&&activeCall.status!=='idle'&&localStream?activeCall.callId:'';
+  const nativeCallVideo=!!activeCall&&(activeCall.mediaType==='video'||activeCall.isScreenSharing);
+  const nativeCallCamera=!!localStream?.getVideoTracks().length&&!activeCall?.isScreenSharing;
+  const nativeCallMic=!!localStream?.getAudioTracks().length;
+  useEffect(()=>{
+    if(!nativeCallId)return;
+    return()=>stopOngoingCall(nativeCallId);
+  },[nativeCallId]);
+  useEffect(()=>{
+    if(!nativeCallId)return;
+    const keep=()=>{if(document.visibilityState==='visible')startOngoingCall(nativeCallId,nativeCallVideo,nativeCallCamera,nativeCallMic);};
+    keep();window.addEventListener('focus',keep);document.addEventListener('visibilitychange',keep);
+    return()=>{window.removeEventListener('focus',keep);document.removeEventListener('visibilitychange',keep);};
+  },[nativeCallId,nativeCallVideo,nativeCallCamera,nativeCallMic]);
+
 
   useEffect(()=>{
     if(activeCall?.direction==='incoming'&&activeCall.status==='ringing'){void notifyDevice('call');return ()=>{void clearCallNotification();};}
@@ -249,6 +265,12 @@ export function usePaksapEngine() {
   const pendingIcePeerRef=useRef('');
   const acceptingCallRef=useRef('');
   const processingAnswerRef=useRef<RTCPeerConnection|null>(null);
+  const resumeCallRef=useRef<{callId:string;peerUid:string;key:string}|null>(null);
+  const endedCallRef=useRef<{callId:string;peerUid:string;key:string}|null>(null);
+  const restartCallRef=useRef<(force?:boolean)=>void>(()=>{});
+  const restartBusy=useRef(false),lastRestart=useRef(0);
+  const [callReconnectNotice,setCallReconnectNotice]=useState('');
+  const [callConnectionEpoch,setCallConnectionEpoch]=useState(0);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -324,7 +346,7 @@ export function usePaksapEngine() {
 
   // Clean up WebRTC connections & media tracks
   const cleanupCallMedia = useCallback(() => {
-    stopRingtone();
+    stopRingtone();resumeCallRef.current=null;restartBusy.current=false;lastRestart.current=0;setCallReconnectNotice('');
     if (pcRef.current) {
       pcRef.current.close();
       pcRef.current = null;
@@ -1161,7 +1183,7 @@ export function usePaksapEngine() {
       }
       if(activeUidRef.current===ownerUid&&!isViewed){
         setUnreadByPeer(prev=>({...prev,[peerUid]:Math.min(999,(prev[peerUid]||0)+1)}));
-        if(!unknown&&!contactsRef.current.find(c=>c.contactUid===peerUid)?.isMuted){
+        if(deviceNotificationsEnabled()&&!contactsRef.current.find(c=>c.contactUid===peerUid)?.isMuted&&(!unknown||!existing&&latestContact.inbox==='request')){
           setLastAlert({peerUid,id:envelope.id});
           void notifyDevice('message');
         }
@@ -1312,6 +1334,10 @@ export function usePaksapEngine() {
         if(type==='push:status'){backgroundPushStatus(msg.enabled===true);return;}
         if (type === 'auth:ready') {
           registeredWsRef.current = ws;
+          const ended=endedCallRef.current;endedCallRef.current=null;
+          if(ended)ws.send(JSON.stringify({type:'call:resume',targetUid:ended.peerUid,callId:ended.callId,resumeKey:ended.key,end:true}));
+          const resume=resumeCallRef.current;
+          if(resume&&activeCallRef.current?.callId===resume.callId)ws.send(JSON.stringify({type:'call:resume',targetUid:resume.peerUid,callId:resume.callId,resumeKey:resume.key}));
           if(typeof msg.uid==='string')configureBackgroundCalls(msg.uid,msg.pushPublicKey,message=>{if(wsRef.current===ws&&registeredWsRef.current===ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(message));});
           flushOutboxRef.current();
           const peer = activePeerUidRef.current;
@@ -1398,7 +1424,7 @@ export function usePaksapEngine() {
           const fromUid = String(msg.fromUid || '');
           if(blockedUidSetRef.current.has(fromUid)||deletedPeerRef.current.has(fromUid)||isPendingContact(contactsRef.current.find(c=>c.contactUid===fromUid)))return;
           if(profileRef.current?.privacyCalls!=='everyone'&&!contactsRef.current.some(c=>c.contactUid===fromUid))return;
-          if (activeCallRef.current && activeCallRef.current.status !== 'idle') {
+          if ((activeCallRef.current && activeCallRef.current.status !== 'idle')||document.querySelector('[data-group-call-active="true"]')) {
             ws.send(JSON.stringify({ type: 'call:busy', targetUid: fromUid, callId: msg.callId }));
             return;
           }
@@ -1437,6 +1463,25 @@ export function usePaksapEngine() {
             incomingSignature: String(msg.signature || ''),
           });
           startRingtone('incoming');
+          return;
+        }
+
+        if(type==='call:resumed'||type==='call:restart_request'||type==='call:restart_offer'||type==='call:restart_answer'){
+          const cur=activeCallRef.current,pc=pcRef.current;
+          if(!cur||!pc||cur.callId!==msg.callId||cur.peerUid!==msg.fromUid||!cur.startedAtMs)return;
+          if(type==='call:resumed'){if(msg.peerOnline===true)restartCallRef.current();return;}
+          if(type==='call:restart_request'){if(cur.direction==='outgoing')restartCallRef.current(true);return;}
+          try{
+            const sdp=msg.sdp as RTCSessionDescriptionInit;
+            if(type==='call:restart_offer'&&cur.direction==='incoming'&&sdp?.type==='offer'){
+              await pc.setRemoteDescription(sdp);if(pcRef.current!==pc)return;
+              for(const cand of pendingIceCandidatesRef.current.splice(0))await pc.addIceCandidate(cand).catch(()=>{});
+              const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
+              if(pcRef.current===pc&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'call:restart_answer',targetUid:cur.peerUid,callId:cur.callId,sdp:pc.localDescription}));
+            }else if(type==='call:restart_answer'&&cur.direction==='outgoing'&&sdp?.type==='answer'&&pc.signalingState==='have-local-offer'){
+              await pc.setRemoteDescription(sdp);for(const cand of pendingIceCandidatesRef.current.splice(0))await pc.addIceCandidate(cand).catch(()=>{});
+            }
+          }catch{setCallReconnectNotice('Connection interrupted. Retrying…');}
           return;
         }
 
@@ -1500,7 +1545,7 @@ export function usePaksapEngine() {
           if (!cand || !incomingCallId || incomingCallId !== pendingIceCallIdRef.current || msg.fromUid!==pendingIcePeerRef.current) return;
           if (pc && pc.remoteDescription) {
             await pc.addIceCandidate(new RTCIceCandidate(cand)).catch((error) => {
-              console.warn('Ignoring invalid ICE candidate for active call:', error);
+              if(activeCallRef.current?.startedAtMs&&pendingIceCandidatesRef.current.length<128)pendingIceCandidatesRef.current.push(cand);
             });
           } else if (pendingIceCandidatesRef.current.length < 128) {
             pendingIceCandidatesRef.current.push(cand);
@@ -1662,7 +1707,7 @@ export function usePaksapEngine() {
     };
 
     const refreshConnection=()=>{
-      if(document.visibilityState==='hidden')return;
+      if(document.visibilityState==='hidden'&&!activeCallRef.current?.startedAtMs)return;
       const ws=wsRef.current;
       if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){
         if(Date.now()-lastSignalAt>45000){ws.close();return;}
@@ -1671,7 +1716,7 @@ export function usePaksapEngine() {
         flushOutboxRef.current();
       }else if(!ws||ws.readyState===WebSocket.CLOSED){if(reconnectTimer!==null)window.clearTimeout(reconnectTimer);connect();}
     };
-    const heartbeat=window.setInterval(()=>{const ws=wsRef.current;if(document.visibilityState==='visible'&&ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){if(Date.now()-lastSignalAt>45000)ws.close();else ws.send(JSON.stringify({type:'presence:ping'}));}},15000);
+    const heartbeat=window.setInterval(()=>{const ws=wsRef.current;if((document.visibilityState==='visible'||activeCallRef.current?.startedAtMs)&&ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){if(Date.now()-lastSignalAt>45000)ws.close();else ws.send(JSON.stringify({type:'presence:ping'}));}},15000);
     window.addEventListener('online',refreshConnection);
     document.addEventListener('visibilitychange',refreshConnection);
     connect();
@@ -1872,6 +1917,7 @@ export function usePaksapEngine() {
   };
 
   const signOut = async () => {
+    if(activeCallRef.current)hangupCall();
     if(activeUidRef.current&&viewedPeerRef.current)await burnRows(activeUidRef.current,viewedPeerRef.current).catch(()=>{});
     await disableBackgroundCalls();
     if (isLinkedPcSession) {
@@ -2360,6 +2406,11 @@ export function usePaksapEngine() {
             }
           }
           if(!pending.length)return;
+          const needsMessageWake=pending.some(row=>{const e=row.payload.envelope;return (e.msgType==='voice_note'||e.msgType==='text'&&evaluateMessageSafety(row.payload.plaintext)==='allow')&&Date.now()-e.createdAtMs>=3500;});
+          if(needsMessageWake&&valid()){
+            const alertKey=key+':message-alert';
+            if(Date.now()-(outboxAttemptRef.current.get(alertKey)||0)>30000){outboxAttemptRef.current.set(alertKey,Date.now());socket.send(JSON.stringify({type:'chat:queued-message',targetUid:peer}));}
+          }
           if(pending.some(row=>row.payload.envelope.msgType==='file')&&!transport.isConnected(peer)){
             const alertKey=key+':file-alert';
             if(Date.now()-(outboxAttemptRef.current.get(alertKey)||0)>60_000&&socket.readyState===WebSocket.OPEN){
@@ -2554,6 +2605,32 @@ export function usePaksapEngine() {
     setAuthError('Call could not connect. Check your internet connection and try again.');
     cleanupCallMedia();setActiveCall(null);
   };
+  restartCallRef.current=(force=false)=>{
+    const call=activeCallRef.current,pc=pcRef.current,ws=wsRef.current;
+    if(!call?.startedAtMs||call.isLoopbackEcho||roomPeerIdRef.current||!pc||!ws||registeredWsRef.current!==ws||ws.readyState!==WebSocket.OPEN||restartBusy.current)return;
+    if(!force&&pc.connectionState!=='failed'&&pc.connectionState!=='disconnected')return;
+    if(Date.now()-lastRestart.current<10000)return;
+    lastRestart.current=Date.now();
+    if(call.direction==='incoming'){ws.send(JSON.stringify({type:'call:restart_request',targetUid:call.peerUid,callId:call.callId}));return;}
+    restartBusy.current=true;
+    void(async()=>{
+      try{
+        if(pc.signalingState==='have-local-offer')await pc.setLocalDescription({type:'rollback'});
+        if(pc.signalingState!=='stable'||pcRef.current!==pc)return;
+        const offer=await pc.createOffer({iceRestart:true});await pc.setLocalDescription(offer);
+        if(pcRef.current===pc&&wsRef.current===ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'call:restart_offer',targetUid:call.peerUid,callId:call.callId,sdp:pc.localDescription}));
+      }catch{setCallReconnectNotice('Connection interrupted. Retrying…');}
+      finally{if(pcRef.current===pc)restartBusy.current=false;}
+    })();
+  };
+  useEffect(()=>{
+    if(!activeCall?.startedAtMs||activeCall.isLoopbackEcho)return;
+    const timer=window.setInterval(()=>restartCallRef.current(),6000);
+    const wake=()=>restartCallRef.current();
+    window.addEventListener('online',wake);document.addEventListener('visibilitychange',wake);
+    return()=>{clearInterval(timer);window.removeEventListener('online',wake);document.removeEventListener('visibilitychange',wake);};
+  },[activeCall?.callId,activeCall?.startedAtMs,callConnectionEpoch]);
+
   // Avoid leaving users on Connecting indefinitely. Restarting a negotiation
   // requires both peers; this timeout reports the actual connection outcome.
   useEffect(()=>{
@@ -2578,6 +2655,7 @@ export function usePaksapEngine() {
 
   // Start Real WebRTC Encrypted Voice or Video Call
   const startCall = async (mediaType: 'audio' | 'video',peerUid?:string) => {
+    if(document.querySelector('[data-group-call-active="true"]')){setAuthError('Leave the active group call before starting another call.');return;}
     const target=peerUid?mergedContacts.find(c=>c.contactUid===peerUid):selectedContact;
     if(peerUid&&!target){setAuthError('Reconnect this contact before calling again.');return;}
     if (!activeUid || !activeIdentity || !target) return;
@@ -2679,7 +2757,7 @@ export function usePaksapEngine() {
     try {
     const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
     pcRef.current = pc;
-    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed')callConnectionFailed(pc);};
+    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected'){setCallReconnectNotice('');setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);}else if(pc.connectionState==='failed'&&!activeCallRef.current?.startedAtMs)callConnectionFailed(pc);else if(pc.connectionState==='failed'||pc.connectionState==='disconnected'){setCallReconnectNotice('Connection interrupted. Retrying…');setCallConnectionEpoch(n=>n+1);}};
 
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     if(!stream.getVideoTracks().length)pc.addTransceiver('video',{direction:'sendrecv'});
@@ -2721,6 +2799,7 @@ export function usePaksapEngine() {
         type: 'call:offer',
         targetUid: target.contactUid,
         callId,
+        resumeKey:(resumeCallRef.current={callId,peerUid:target.contactUid,key:crypto.randomUUID().replace(/-/g,'')}).key,
         mediaType,
         sdp: pc.localDescription,
         ephemeralCallPub: ephCall.publicKeyB64,
@@ -2765,7 +2844,7 @@ export function usePaksapEngine() {
     pcRef.current = pc;
     pendingIceCallIdRef.current = call.callId;
     pendingIcePeerRef.current=call.peerUid;
-    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected')setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);else if(pc.connectionState==='failed')callConnectionFailed(pc);};
+    pc.onconnectionstatechange=()=>{if(pcRef.current!==pc)return;if(pc.connectionState==='connected'){setCallReconnectNotice('');setActiveCall(prev=>prev?{...prev,status:'connected',startedAtMs:prev.startedAtMs||Date.now()}:null);}else if(pc.connectionState==='failed'&&!activeCallRef.current?.startedAtMs)callConnectionFailed(pc);else if(pc.connectionState==='failed'||pc.connectionState==='disconnected'){setCallReconnectNotice('Connection interrupted. Retrying…');setCallConnectionEpoch(n=>n+1);}};
 
     const ephCall = await generateEphemeralCallKey();
     callEphPrivRef.current = ephCall.privateKey;
@@ -2810,6 +2889,7 @@ export function usePaksapEngine() {
         type: 'call:answer',
         targetUid: call.peerUid,
         callId: call.callId,
+        resumeKey:(resumeCallRef.current={callId:call.callId,peerUid:call.peerUid,key:crypto.randomUUID().replace(/-/g,'')}).key,
         sdp: pc.localDescription,
         ephemeralCallPub: ephCall.publicKeyB64,
       })
@@ -2860,9 +2940,9 @@ export function usePaksapEngine() {
         wsRef.current?.send(JSON.stringify({ type: 'room:leave' }));
         roomPeerIdRef.current = '';
       } else if (!call.isLoopbackEcho) {
-        wsRef.current?.send(
-          JSON.stringify({ type: 'call:hangup', targetUid: call.peerUid, callId: call.callId })
-        );
+        const socket=wsRef.current;
+        if(socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket)socket.send(JSON.stringify({type:'call:hangup',targetUid:call.peerUid,callId:call.callId}));
+        else if(resumeCallRef.current?.callId===call.callId)endedCallRef.current=resumeCallRef.current;
       }
       const dur = call.startedAtMs ? Math.floor((Date.now() - call.startedAtMs) / 1000) : 0;
       void logCallRecord({
@@ -3577,7 +3657,7 @@ export function usePaksapEngine() {
     startCall,
     acceptIncomingCall,
     declineIncomingCall,
-    hangupCall,
+    hangupCall,callReconnectNotice,
     startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,refreshCallIce,signGroupTicket,sendManagedGroupUpdate,
     toggleMic,
     toggleCamera,

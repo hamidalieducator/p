@@ -40,12 +40,12 @@ self.addEventListener('push',e=>{
   e.waitUntil((async()=>{
     try{
       const data=e.data?.json();
-      if(!['paksap-call','paksap-file'].includes(data?.kind)||!Number.isFinite(data.expiresAt)||data.expiresAt<=Date.now())return;
+      if(!['paksap-call','paksap-file','paksap-message'].includes(data?.kind)||!Number.isFinite(data.expiresAt)||data.expiresAt<=Date.now())return;
       if(data.kind==='paksap-call'&&(typeof data.callId!=='string'||!/^call_[a-z0-9-]{1,128}$/i.test(data.callId)))return;
       const tabs=await self.clients.matchAll({type:'window',includeUncontrolled:true});
       if(tabs.some(t=>t.visibilityState==='visible'))return;
-      const isCall=data.kind==='paksap-call';
-      await self.registration.showNotification(isCall?'PAKSAP — Incoming call':'PAKSAP — File waiting',{body:isCall?'Open PAKSAP to answer if the caller is still waiting.':'A contact has an encrypted file queued. Open PAKSAP to receive it while they are connected.',icon:'/paksap-icon-192.png',tag:isCall?'paksap-incoming-call':'paksap-files-waiting',renotify:true,data:{expiresAt:data.expiresAt}});
+      const isCall=data.kind==='paksap-call',isMessage=data.kind==='paksap-message';
+      await self.registration.showNotification(isCall?'PAKSAP — Incoming call':isMessage?'PAKSAP — New message':'PAKSAP — File waiting',{body:isCall?'Open PAKSAP to answer if the caller is still waiting.':isMessage?'An encrypted message is waiting. Open PAKSAP to receive it while the sender is connected.':'A contact has an encrypted file queued. Open PAKSAP to receive it while they are connected.',icon:'/paksap-icon-192.png',tag:isCall?'paksap-incoming-call':isMessage?'paksap-messages':'paksap-files-waiting',renotify:true,data:{expiresAt:data.expiresAt}});
     }catch{}
   })());
 });

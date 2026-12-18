@@ -36,3 +36,20 @@ test('background push permits only opted-in, valid sessions and known non-blocke
   assert.equal(restarted.wake('alice','bob','call_revoked'),false);
   assert.equal(calls.length,2);await new Promise(r=>setImmediate(r));db.close();
 });
+
+test('queued ordinary messages wake permitted contacts without exposing message text and honor per-device mutes',async()=>{
+ const db=new DatabaseSync(':memory:');let now=123456;
+ db.exec('CREATE TABLE account_sessions(owner TEXT,session_id TEXT,expires_at INTEGER)');
+ db.prepare('INSERT INTO account_sessions VALUES(?,?,?)').run('bob','phone',now+600000);
+ const key=createECDH('prime256v1');key.generateKeys();
+ const sub={endpoint:'https://fcm.googleapis.com/fcm/send/mock-message',keys:{p256dh:key.getPublicKey().toString('base64url'),auth:randomBytes(16).toString('base64url')}};
+ const payloads:unknown[]=[];const push=new BackgroundCallPush(db,()=>now,((_:unknown,payload:string)=>{payloads.push(JSON.parse(payload));return Promise.resolve({statusCode:201});}) as any);
+ assert(push.subscribe('bob','phone',sub,['alice'],[],['alice']));
+ assert.equal(push.wake('alice','bob','','message'),false);
+ push.preferences('bob','phone',[]);
+ assert.equal(push.wake('stranger','bob','','message'),false);
+ assert(push.wake('alice','bob','','message'));
+ assert.equal(push.wake('alice','bob','','message'),false);
+ await new Promise(r=>setImmediate(r));assert.deepEqual(payloads,[{kind:'paksap-message',expiresAt:now+120000}]);
+ push.unregister('bob','phone');now+=31000;assert.equal(push.wake('alice','bob','','message'),false);db.close();
+});

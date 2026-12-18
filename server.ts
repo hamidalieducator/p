@@ -593,12 +593,13 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       const sender = users.get(senderUid);
       if (!sender) return;
 
-      if(type==='push:subscribe'||type==='push:unsubscribe'){
+      if(type==='push:subscribe'||type==='push:unsubscribe'||type==='push:preferences'){
         const token=socketToOwnedToken.get(ws);
         const session=token&&accountStore?.listSessions(token).find(s=>s.current);
         if(!session||!callPush){safeSend(ws,{type:'push:status',enabled:false});return;}
         if(type==='push:unsubscribe'){callPush.unregister(senderUid,session.id);safeSend(ws,{type:'push:status',enabled:false});return;}
-        const enabled=callPush.subscribe(senderUid,session.id,msg.subscription,sender.contacts,sender.blocked);
+        if(type==='push:preferences'){callPush.preferences(senderUid,session.id,msg.muted);return;}
+        const enabled=callPush.subscribe(senderUid,session.id,msg.subscription,sender.contacts,sender.blocked,msg.muted);
         safeSend(ws,{type:'push:status',enabled});return;
       }
 
@@ -670,6 +671,11 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         return;
       }
 
+      if(type==='chat:queued-message'){
+        // Generic wake-up for an encrypted message held on the sender's device.
+        // The push store enforces recipient opt-in, known contacts, mutes and rate limits.
+        callPush?.wake(senderUid,targetUid,'','message');return;
+      }
       if(type==='chat:queued-file'){
         if(![...(users.get(targetUid)?.sockets||[])].some(socket=>socket.readyState===WebSocket.OPEN))callPush?.wake(senderUid,targetUid,'','file');
         return;
@@ -806,12 +812,13 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           ephemeralCallPub: msg.ephemeralCallPub,
           signature: msg.signature,
           identityKeyPub: sender.identityKeyPub,
-        },wake);
+        },wake,msg.resumeKey);
         if(!routed)safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});
         return;
       }
 
       if (
+        type === 'call:resume' || type === 'call:restart_offer' || type === 'call:restart_answer' || type === 'call:restart_request' ||
         type === 'call:answer' ||
         type === 'call:ice' ||
         type === 'call:hangup' ||
@@ -864,8 +871,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     }, 15_000);
     revalidate.unref();
     ws.on('error', () => ws.terminate());
-    ws.on('close', () => {
-      directCalls.disconnect(ws);
+    ws.on('close', (code) => {
+      directCalls.disconnect(ws,code===4003||code===4001);
       groupCalls.leave(ws);
       clearInterval(revalidate);clearInterval(pingTimer);socketToOwnedToken.delete(ws);
       socketToPcToken.delete(ws);

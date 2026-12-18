@@ -12,6 +12,7 @@ public partial class MainWindow : Window
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PAKSAP", "desktop-settings.json");
 
+    private string? ongoingCall;
     public MainWindow()
     {
         InitializeComponent();
@@ -27,6 +28,28 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
             Browser.CoreWebView2.Settings.UserAgent += " PAKSAPDesktop/1";
             Browser.CoreWebView2.PermissionRequested += CoreWebView2_PermissionRequested;
+            Browser.CoreWebView2.WebMessageReceived += (_, args) =>
+            {
+                try
+                {
+                    if (!Uri.TryCreate(args.Source, UriKind.Absolute, out var source) ||
+                        source.Scheme != "https" || source.Host != "paksap-production.up.railway.app" ||
+                        (source.AbsolutePath != "/" && source.AbsolutePath != "/index.html")) return;
+                    using var doc = JsonDocument.Parse(args.WebMessageAsJson);
+                    var message = doc.RootElement;
+                    var type = message.GetProperty("type").GetString();
+                    if (type == "paksap:ongoing-call")
+                    {
+                        var id = message.GetProperty("id").GetString();
+                        if (string.IsNullOrEmpty(id) || id.Length > 128) return;
+                        if (message.GetProperty("active").GetBoolean()) ongoingCall = id;
+                        else if (ongoingCall == id) ongoingCall = null;
+                    }
+                    else if (type == "paksap:background-call" && ongoingCall != null) WindowState = WindowState.Minimized;
+                }
+                catch { /* Ignore other or invalid web messages. */ }
+            };
+            Browser.CoreWebView2.NavigationStarting += (_, _) => { ongoingCall = null; };
             Browser.CoreWebView2.NewWindowRequested += (_, args) => {
                 // Google consent must occur in the user's normal, trusted browser.
                 // Only the explicitly clicked Drive help link is routed here.
@@ -120,6 +143,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (ongoingCall != null) { e.Cancel = true; WindowState = WindowState.Minimized; return; }
         if (Uri.TryCreate(ServerAddress.Text.Trim(), UriKind.Absolute, out var uri) &&
             (uri.Scheme == Uri.UriSchemeHttps || (uri.IsLoopback && uri.Scheme == Uri.UriSchemeHttp)))
             SaveSettings(uri.ToString().TrimEnd('/'));

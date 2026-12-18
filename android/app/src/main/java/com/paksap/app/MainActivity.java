@@ -2,6 +2,11 @@ package com.paksap.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.res.Configuration;
+import android.graphics.drawable.Icon;
+import android.util.Rational;
 import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -53,6 +58,10 @@ public class MainActivity extends Activity {
     private static final int SCREEN_CAPTURE_REQUEST = 125;
     private volatile String pendingScreenCapture="";
     private volatile boolean screenCapturePage=false;
+    private String activeNativeCall="",callActionToken="";
+    private boolean videoCall=false,callMic=false,serviceCamera=false;
+    private static final String CALL_CHAT="com.paksap.call.CHAT",CALL_END="com.paksap.call.END";
+    private final android.os.Handler callHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int MAX_CHAT_EXPORT_BYTES = 8*1024*1024;
     private byte[] pendingChatExport;
     private static final String MESSAGE_CHANNEL="paksap_messages";
@@ -97,6 +106,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new DevicePermissions(),"PaksapPermissions");
         web.addJavascriptInterface(new AppNavigation(),"PaksapNavigation");
         web.addJavascriptInterface(new ScreenCaptureBridge(),"PaksapScreenCapture");
+        web.addJavascriptInterface(new OngoingCallBridge(),"PaksapOngoingCall");
         if(Build.VERSION.SDK_INT>=33){
             appBackCallback=this::navigateBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,appBackCallback);
@@ -109,7 +119,7 @@ public class MainActivity extends Activity {
             manager.createNotificationChannel(messages);manager.createNotificationChannel(calls);
         }
         web.setWebViewClient(new WebViewClient() {
-            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){stopAllScreenCapture();Uri current=Uri.parse(url==null?"":url);trustedPage=trusted(current);String path=current.getPath();screenCapturePage=trustedPage&&(path==null||path.isEmpty()||"/".equals(path)||"/index.html".equals(path));super.onPageStarted(view,url,icon);}
+            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){stopAllScreenCapture();stopNativeCall();Uri current=Uri.parse(url==null?"":url);trustedPage=trusted(current);String path=current.getPath();screenCapturePage=trustedPage&&(path==null||path.isEmpty()||"/".equals(path)||"/index.html".equals(path));super.onPageStarted(view,url,icon);}
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 // Keep the production HTTPS origin within this installed app.
                 // Separate Android packages intentionally have separate sandboxes;
@@ -318,6 +328,68 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
         super.onRequestPermissionsResult(requestCode,permissions,results);
         if(requestCode==MEDIA_REQUEST)completeMediaPermission();
+        if(requestCode==NOTIFICATION_REQUEST&&web!=null&&trustedPage)web.evaluateJavascript("window.dispatchEvent(new Event('paksap:notification-permission'))",null);
+    }
+    private PendingIntent callAction(String action,int request){
+        Intent launch=new Intent(this,MainActivity.class).setAction(action).putExtra("token",callActionToken)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(this,request,launch,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+    private void updateCallPip(){
+        if(Build.VERSION.SDK_INT<26||activeNativeCall.isEmpty()||!videoCall||!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))return;
+        List<RemoteAction> actions=new ArrayList<>();
+        actions.add(new RemoteAction(Icon.createWithResource(this,android.R.drawable.ic_menu_send),"Chat","Open chat during call",callAction(CALL_CHAT,1871)));
+        actions.add(new RemoteAction(Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"End call","End call",callAction(CALL_END,1872)));
+        try{setPictureInPictureParams(new PictureInPictureParams.Builder().setAspectRatio(new Rational(16,9)).setActions(actions).build());}catch(Exception ignored){}
+    }
+    private boolean enterCallPip(){
+        if(Build.VERSION.SDK_INT<26||activeNativeCall.isEmpty()||!videoCall||!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))return false;
+        try{updateCallPip();return enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(16,9)).setActions(java.util.Arrays.asList(
+            new RemoteAction(Icon.createWithResource(this,android.R.drawable.ic_menu_send),"Chat","Open chat during call",callAction(CALL_CHAT,1871)),
+            new RemoteAction(Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"End call","End call",callAction(CALL_END,1872)))).build());}catch(Exception ignored){return false;}
+    }
+    @Override protected void onUserLeaveHint(){super.onUserLeaveHint();if(!isFinishing())enterCallPip();}
+    @Override public void onPictureInPictureModeChanged(boolean pip,Configuration config){
+        super.onPictureInPictureModeChanged(pip,config);
+        if(web!=null&&trustedPage)web.evaluateJavascript("document.documentElement.dataset.paksapNativePip='"+(pip?"true":"false")+"';window.dispatchEvent(new Event('paksap:pip-change'))",null);
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);
+        if(activeNativeCall.isEmpty()||!callActionToken.equals(intent.getStringExtra("token"))||web==null||!trustedPage)return;
+        if(CALL_CHAT.equals(intent.getAction())){
+            web.evaluateJavascript("window.dispatchEvent(new Event('paksap:call-chat'))",null);
+        }else if(CALL_END.equals(intent.getAction())){
+            final String token=callActionToken;
+            web.evaluateJavascript("window.dispatchEvent(new Event('paksap:call-end'))",null);
+            // An explicit user end action must release media even if a WebView
+            // renderer stops responding. Normal hangup stops the service first.
+            callHandler.postDelayed(()->{if(token.equals(callActionToken)&&!activeNativeCall.isEmpty()){stopNativeCall();finishAndRemoveTask();}},3000);
+        }
+    }
+    private void stopNativeCall(){
+        activeNativeCall="";callActionToken="";videoCall=false;callMic=false;serviceCamera=false;
+        stopService(new Intent(this,OngoingCallService.class));
+    }
+    private final class OngoingCallBridge{
+        @JavascriptInterface public void start(String id,boolean showVideo,boolean camera,boolean mic){
+            runOnUiThread(()->{
+                if(!screenCapturePage||!trustedPage||web==null||id==null||!id.matches("[A-Za-z0-9_-]{1,128}")||(!foreground&&!isInPictureInPictureMode()))return;
+                if(!id.equals(activeNativeCall)){stopNativeCall();activeNativeCall=id;callActionToken=java.util.UUID.randomUUID().toString();}
+                videoCall=showVideo;
+                boolean useCamera=camera&&checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
+                boolean useMic=mic&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+                callMic=useMic;serviceCamera=useCamera;
+                try{
+                    Intent service=new Intent(MainActivity.this,OngoingCallService.class).putExtra("video",useCamera).putExtra("mic",useMic)
+                        .putExtra("open",callAction(CALL_CHAT,1871)).putExtra("end",callAction(CALL_END,1872));
+                    startForegroundService(service);updateCallPip();
+                }catch(Exception ignored){}
+            });
+        }
+        @JavascriptInterface public void stop(String id){runOnUiThread(()->{if(id!=null&&id.equals(activeNativeCall))stopNativeCall();});}
+        @JavascriptInterface public boolean supported(){return Build.VERSION.SDK_INT>=26&&getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);}
+        @JavascriptInterface public void background(){runOnUiThread(()->{if(!activeNativeCall.isEmpty()&&trustedPage&&!enterCallPip())moveTaskToBack(true);});}
+        @JavascriptInterface public void pictureInPicture(){runOnUiThread(()->{if(trustedPage)enterCallPip();});}
     }
     private void stopAllScreenCapture(){
         ScreenCaptureService.cancelAll();
@@ -411,12 +483,12 @@ public class MainActivity extends Activity {
         });}
     }
     @Override protected void onDestroy(){
-        stopAllScreenCapture();screenCapturePage=false;
+        stopAllScreenCapture();stopNativeCall();screenCapturePage=false;
         if(Build.VERSION.SDK_INT>=33&&appBackCallback!=null){getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(appBackCallback);appBackCallback=null;}
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
         pendingBackup=null;pendingChatExport=null;
-        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.destroy();web=null;}
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.removeJavascriptInterface("PaksapOngoingCall");web.destroy();web=null;}
         super.onDestroy();
     }
 }

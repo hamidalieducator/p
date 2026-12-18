@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Camera,Mic,HardDrive,CheckCircle2,Settings2} from './PaksapIcons';
+import {Camera,Mic,HardDrive,CheckCircle2,Settings2,Bell} from './PaksapIcons';
+import {requestDeviceNotifications} from '../services/deviceNotifications';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {
   readStartupPermissions,needsStartupPermissions,requestMediaPermission,
@@ -46,10 +47,10 @@ export function StartupPermissions(){
     };
     const onFocus=()=>{void refresh().catch(()=>{});};
     window.addEventListener('focus',onFocus);
-    document.addEventListener('visibilitychange',onFocus);
+    document.addEventListener('visibilitychange',onFocus);window.addEventListener('paksap:notification-permission',onFocus);
     return()=>{
       window.removeEventListener('focus',onFocus);
-      document.removeEventListener('visibilitychange',onFocus);
+      document.removeEventListener('visibilitychange',onFocus);window.removeEventListener('paksap:notification-permission',onFocus);
       // Close the top-layer modal if unmounted. Other app controls stay
       // accessible again when the user dismisses it.
       if(dialog?.open&&typeof dialog.close==='function')dialog.close();
@@ -68,6 +69,7 @@ export function StartupPermissions(){
       let message:string;
       let granted=false;
       if(kind==='storage')message=await requestStoragePersistence();
+      else if(kind==='notifications')message=await requestDeviceNotifications();
       else{
         const result=await requestMediaPermission(kind);
         message=result.message;granted=result.ok;
@@ -75,7 +77,7 @@ export function StartupPermissions(){
       const updated=await readStartupPermissions();
       // A successful media test also proves access in browsers that do not
       // implement the Permissions API for camera/microphone.
-      if(granted&&kind!=='storage')updated[kind]='Granted';
+      if(granted&&(kind==='camera'||kind==='microphone'))updated[kind]='Granted';
       setPermissions(updated);
       setNotices(previous=>({...previous,[kind]:message}));
     }catch{
@@ -88,6 +90,7 @@ export function StartupPermissions(){
   const rows=[
     {kind:'camera',label:'Camera',icon:Camera,description:'Video calls and device-link QR scanning.'},
     {kind:'microphone',label:'Microphone',icon:Mic,description:'Voice calls, video calls and voice notes.'},
+    {kind:'notifications',label:'Notifications',icon:Bell,description:'New encrypted messages and calls. No private message previews.'},
     {kind:'storage',label:'Storage',icon:HardDrive,description:permissions.storage==='Managed by device'
       ?'Storage is managed by this device. Choose photos and files when attaching them.'
       :'Keep encrypted chats and attachments in local browser storage.'},

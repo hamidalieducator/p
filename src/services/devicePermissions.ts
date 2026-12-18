@@ -1,3 +1,4 @@
+import {notificationPermissionLabel} from './deviceNotifications';
 // Explicit user-initiated requests only. No media is saved, uploaded or sent.
 export type DevicePermissionKind = 'camera' | 'microphone';
 export type PermissionLabel = 'Granted' | 'Not granted' | 'Ask when needed' | 'Unavailable';
@@ -50,9 +51,9 @@ export async function requestStoragePersistence():Promise<string>{
 // Startup onboarding uses the same permission checks as Settings. Native
 // Android private storage is managed by the app sandbox and does not require
 // a broad filesystem permission; attachments use the system file picker.
-export type StartupPermissionKind=DevicePermissionKind|'storage';
+export type StartupPermissionKind=DevicePermissionKind|'storage'|'notifications';
 export type StoragePermissionLabel='Granted'|'Ask when needed'|'Managed by device';
-export type StartupPermissionsState=Record<DevicePermissionKind,PermissionLabel>&{storage:StoragePermissionLabel};
+export type StartupPermissionsState=Record<DevicePermissionKind,PermissionLabel>&{storage:StoragePermissionLabel;notifications:PermissionLabel|'Managed by device'};
 export async function storagePermissionStatus():Promise<StoragePermissionLabel>{
   if(nativePermissionSettingsAvailable()||typeof navigator.storage?.persist!=='function')return 'Managed by device';
   try{return await navigator.storage.persisted?.()?'Granted':'Ask when needed';}
@@ -64,7 +65,7 @@ export async function readStartupPermissions():Promise<StartupPermissionsState>{
     mediaPermissionStatus('microphone').catch(()=> 'Unavailable' as const),
     storagePermissionStatus().catch(()=> 'Managed by device' as const),
   ]);
-  return {camera,microphone,storage};
+  return {camera,microphone,storage,notifications:notificationPermissionLabel()};
 }
 export function needsStartupPermissions(permissions:StartupPermissionsState):boolean{
   return Object.values(permissions).some(value=>value==='Ask when needed'||value==='Not granted');

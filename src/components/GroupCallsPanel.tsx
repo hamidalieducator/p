@@ -1,3 +1,4 @@
+import {startOngoingCall,stopOngoingCall,backgroundNativeCall} from '../services/ongoingCall';
 import {MonogramAvatar} from './MonogramAvatar';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {useEffect,useRef,useState} from 'react';
@@ -12,7 +13,7 @@ import {isManagedGroup,newGroupRoomId,groupRoom,saveSavedGroup,loadSavedGroups,M
 type ConnectedPeer={uid:string;name:string;stream:MediaStream|null;status:string};
 type PeerConnection={pc:RTCPeerConnection;video:RTCRtpSender|null;remote:MediaStream;queued:RTCIceCandidateInit[]};
 interface Props{
-  owner:string;ownerName:string;contacts:GroupMember[];initialInvite?:string;onClose:()=>void;
+  owner:string;ownerName:string;contacts:GroupMember[];initialInvite?:string;onClose:()=>void;onCallActiveChange?:(active:boolean)=>void;
   signTicket:(roomId:string,memberUid:string)=>Promise<string>;queueUpdate:(memberUid:string,update:GroupUpdate)=>Promise<{ok:boolean;error?:string}>;
   send:(message:Record<string,unknown>)=>boolean;
   subscribe:(callback:(message:Record<string,unknown>)=>void)=>()=>void;
@@ -28,7 +29,7 @@ function MediaTile({stream,name,status,local=false}:{stream:MediaStream|null;nam
     <div className="absolute bottom-0 inset-x-0 bg-black/60 py-2 px-3 flex items-center justify-between gap-1 text-xs"><span className="truncate">{name}</span><span className="shrink-0 text-[#C2D6D2]">{status}</span></div>
   </div>;
 }
-export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,send,subscribe,iceServers,signTicket,queueUpdate,refreshIceServers}:Props){
+export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,onCallActiveChange,send,subscribe,iceServers,signTicket,queueUpdate,refreshIceServers}:Props){
   const [groups,setGroups]=useState<Group[]>([]);
   const [groupSelection,setGroupSelection]=useState<string[]>([]);
   const [selectingGroups,setSelectingGroups]=useState(false);
@@ -38,6 +39,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   const [error,setError]=useState('');
   const [status,setStatus]=useState<'idle'|'joining'|'joined'>('idle');
   const [room,setRoom]=useState<Group|null>(null);
+  const [minimized,setMinimized]=useState(false);
   const [peers,setPeers]=useState<ConnectedPeer[]>([]);
   const [local,setLocal]=useState<MediaStream|null>(null);
   const [mic,setMic]=useState(true);
@@ -57,10 +59,10 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   const [addUid,setAddUid]=useState('');
   const [syncNotice,setSyncNotice]=useState('');
   const activeSettings=groups.find(g=>g.id===settingsId);
-  useAppBackLayer(true,80,()=>{
+  useAppBackLayer(!minimized||status==='idle',80,()=>{
     if(settingsId){setSettingsId('');return true;}
     if(selectingGroups){if(!bulkGroupBusy){setSelectingGroups(false);setGroupSelection([]);}return true;}
-    if(status!=='idle'){setError('Your group call is still active. Use Leave call to end your participation.');return true;}
+    if(status!=='idle'){setMinimized(true);return true;}
     onClose();return true;
   });
 
@@ -127,6 +129,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   };
   useEffect(()=>{if(!error)return;const t=window.setTimeout(()=>setError(''),5000);return()=>clearTimeout(t);},[error]);
   const reset=(notify=true)=>{
+    setMinimized(false);
     generation.current++;
     const screen=screenRef.current;screenRef.current=null;stopScreenCapture(screen);screenAbort.current?.abort();screenAbort.current=null;
     if(timeout.current!==undefined)window.clearTimeout(timeout.current);
@@ -321,13 +324,24 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
     }catch(error){stopScreenCapture(stream);if(current()&&!abort.signal.aborted&&!(error instanceof DOMException&&error.name==='AbortError'))setScreenNotice(error instanceof Error?error.message:'Screen sharing failed.');}
     finally{if(current()){cameraBusyRef.current=false;setSharePending(false);if(!screenRef.current){abort.abort();screenAbort.current=null;}}}
   };
-  return <div role="dialog" aria-modal="true" aria-label="Group calls" className="fixed inset-0 z-[80] bg-black/70 flex items-stretch sm:items-center justify-center sm:p-5">
+  useEffect(()=>{onCallActiveChange?.(status!=='idle');return()=>onCallActiveChange?.(false);},[status,onCallActiveChange]);
+  const nativeGroupId=status!=='idle'&&room&&local?'group_'+room.id:'';
+  useEffect(()=>{if(!nativeGroupId)return;return()=>stopOngoingCall(nativeGroupId);},[nativeGroupId]);
+  useEffect(()=>{
+    if(!nativeGroupId)return;
+    const keep=()=>{if(document.visibilityState==='visible')startOngoingCall(nativeGroupId,false,!!localRef.current?.getVideoTracks().length,!!localRef.current?.getAudioTracks().length);};
+    keep();window.addEventListener('focus',keep);document.addEventListener('visibilitychange',keep);
+    const end=()=>reset();const chat=()=>setMinimized(true);const back=()=>{setMinimized(true);backgroundNativeCall();};
+    window.addEventListener('paksap:call-end',end);window.addEventListener('paksap:call-chat',chat);window.addEventListener('paksap:call-background',back);
+    return()=>{window.removeEventListener('focus',keep);document.removeEventListener('visibilitychange',keep);window.removeEventListener('paksap:call-end',end);window.removeEventListener('paksap:call-chat',chat);window.removeEventListener('paksap:call-background',back);};
+  },[nativeGroupId,camera]);
+  return <div role="dialog" aria-modal={!minimized} aria-label="Group calls" data-group-call-active={status!=='idle'} className={minimized?"fixed right-2 top-24 z-50 w-52 max-w-[calc(100vw-16px)] shadow-xl":"fixed inset-0 z-[80] bg-black/70 flex items-stretch sm:items-center justify-center sm:p-5"}>
     <div className="bg-[#101F25] border border-[#36515A] w-full max-w-3xl sm:rounded-2xl flex flex-col min-h-0 max-h-full text-[#E9EDEF] shadow-2xl">
       <header className="px-4 py-4 border-b border-[#36515A] flex items-center gap-3">
         <Users className="text-[#38D8A5] shrink-0"/><div className="flex-1 min-w-0"><h2 className="font-semibold truncate">{room?.name||'Group calls'}</h2><p className="text-xs text-[#AEBAC1]">{status==='joined'?`${peers.length+1} / ${GROUP_CALL_MAX_PARTICIPANTS} participants`: 'Local groups · voice and video'}</p></div>
-        <button type="button" aria-label="Close group calls" onClick={onClose} className="p-2 rounded-lg hover:bg-[#253C43]"><X/></button>
+        <button type="button" aria-label={minimized?'Expand group call':status!=='idle'?'Minimize group call':'Close group calls'} onClick={()=>status==='idle'?onClose():setMinimized(v=>!v)} className="p-2 rounded-lg hover:bg-[#253C43]">{minimized?<Video/>:<X/>}</button>
       </header>
-      <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
+      <div className={minimized?"max-h-28 overflow-auto p-2 space-y-2":"flex-1 min-h-0 overflow-auto p-4 space-y-4"}>
         {shareNotice&&<div role="status" className="rounded-lg bg-[#253C43] p-3 text-sm break-words">{shareNotice}{shareFallback&&<input aria-label="Group invite link" readOnly value={shareFallback} onFocus={e=>e.target.select()} className="mt-2 w-full min-w-0 rounded-md bg-[#202C33] p-2 text-sm"/>}</div>}
         {error&&<div role="alert" className="rounded-lg border border-red-400/40 bg-[#3A2024] px-3 py-2 text-sm text-red-200 flex items-center gap-2"><span className="flex-1">{error}</span><button type="button" aria-label="Dismiss group alert" onClick={()=>setError('')}><X size={18}/></button></div>}
         {room?<><div className="flex items-center gap-2 flex-wrap">{isManagedGroup(room)?<span className="text-sm text-[#AEBAC1]">{room.members.length} group members · {room.adminUid===owner?'You are the admin':'Member'}</span>:<><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void copy(room)}><Copy size={16}/>{copied?'Invite copied':'Copy invite link'}</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void share(room)}><Share2 size={16}/> Share</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void rename(room)}><Pencil size={16}/> Rename</button></>}</div>
@@ -348,7 +362,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
           <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. Managed group data and pending updates are encrypted on member devices. Delivery requires both devices to be connected. Large live calls need conferencing infrastructure.</p>
         </>}
       </div>
-      {room&&<>{screenNotice&&<p role="status" className="px-4 py-2 text-sm text-[var(--ps-muted)]">{screenNotice} {screenCaptureKind()==='unavailable'&&<a href="/downloads.html" className="underline text-[var(--ps-accent)]">Installation options</a>}</p>}<footer className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-[#36515A] p-4"><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||sharing||sharePending||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" disabled={busy||sharing||sharePending||!camera||status!=='joined'} onClick={()=>void switchCamera()} aria-label={facing==='user'?'Switch to back camera':'Switch to front camera'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><SwitchCamera size={21}/><span className="text-xs font-semibold">{facing==='user'?'Back':'Front'}</span></button><button type="button" disabled={busy||sharePending||status!=='joined'} onClick={()=>void toggleScreenShare()} aria-label={sharing?'Stop group screen sharing':'Share screen with group'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><MonitorUp size={21}/><span className="text-xs font-semibold">{sharing?'Stop share':sharePending?'Requesting…':'Share screen'}</span></button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer></>}
+      {room&&<>{screenNotice&&<p role="status" className="px-4 py-2 text-sm text-[var(--ps-muted)]">{screenNotice} {screenCaptureKind()==='unavailable'&&<a href="/downloads.html" className="underline text-[var(--ps-accent)]">Installation options</a>}</p>}<footer className={minimized?"flex flex-wrap justify-center gap-1 border-t border-[#36515A] p-2":"flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-[#36515A] p-4"}><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||sharing||sharePending||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" disabled={busy||sharing||sharePending||!camera||status!=='joined'} onClick={()=>void switchCamera()} aria-label={facing==='user'?'Switch to back camera':'Switch to front camera'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><SwitchCamera size={21}/><span className="text-xs font-semibold">{facing==='user'?'Back':'Front'}</span></button><button type="button" disabled={busy||sharePending||status!=='joined'} onClick={()=>void toggleScreenShare()} aria-label={sharing?'Stop group screen sharing':'Share screen with group'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><MonitorUp size={21}/><span className="text-xs font-semibold">{sharing?'Stop share':sharePending?'Requesting…':'Share screen'}</span></button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer></>}
     </div>
   </div>;
 }

@@ -210,3 +210,16 @@ html[data-paksap-theme="light"] .paksap-permission-description .paksap-permissio
 html[data-paksap-theme="light"] .paksap-permission-row button,html[data-paksap-theme="light"] .paksap-permission-settings {background:#d9eaff; color:#15478a; border-color:#84a9d5;}
 html[data-paksap-theme="light"] .paksap-permission-continue {background:#2164b5; color:#fff;}
 @media(max-width:359px){.paksap-permission-row{padding:10px;gap:8px}.paksap-permission-row button{padding:8px;min-width:52px}}
+
+html[data-paksap-native-pip="true"] .paksap-call-overlay,
+html[data-paksap-native-pip="true"] .paksap-call-mini {position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;padding:0!important;border:0!important;border-radius:0!important;background:#081728!important;overflow:hidden!important;}
+html[data-paksap-native-pip="true"] .paksap-call-overlay .paksap-video-stage,
+html[data-paksap-native-pip="true"] .paksap-call-overlay [data-video-tile="remote"],
+html[data-paksap-native-pip="true"] .paksap-call-mini .paksap-call-mini-video {position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;z-index:100!important;border-radius:0!important;background:#081728!important;}
+html[data-paksap-native-pip="true"] .paksap-call-overlay [data-video-tile="local"],
+html[data-paksap-native-pip="true"] .paksap-call-overlay .paksap-video-label,
+html[data-paksap-native-pip="true"] .paksap-call-overlay header,
+html[data-paksap-native-pip="true"] .paksap-call-overlay footer,
+html[data-paksap-native-pip="true"] .paksap-call-mini-video>span {display:none!important;}
+html[data-paksap-native-pip="true"] .paksap-call-mini-video video,
+html[data-paksap-native-pip="true"] .paksap-call-overlay [data-video-tile="remote"] video {width:100%!important;height:100%!important;object-fit:contain!important;}

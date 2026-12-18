@@ -25,7 +25,7 @@ test('launch checks permissions without activating media or requesting persisten
   try{
     setHost({},browser);
     const initial=await readStartupPermissions();
-    assert.deepEqual(initial,{camera:'Ask when needed',microphone:'Not granted',storage:'Ask when needed'});
+    assert.deepEqual(initial,{camera:'Ask when needed',microphone:'Not granted',storage:'Ask when needed',notifications:'Unavailable'});
     assert.equal(needsStartupPermissions(initial),true);
     assert.equal(requests.length,0);assert.equal(storageRequests,0);
 
@@ -37,7 +37,7 @@ test('launch checks permissions without activating media or requesting persisten
     await requestStoragePersistence();
     assert.equal(storageRequests,1);
     const granted=await readStartupPermissions();
-    assert.deepEqual(granted,{camera:'Granted',microphone:'Granted',storage:'Granted'});
+    assert.deepEqual(granted,{camera:'Granted',microphone:'Granted',storage:'Granted',notifications:'Unavailable'});
     assert.equal(needsStartupPermissions(granted),false);
 
     // Android private storage is managed by its sandbox; no all-files
@@ -48,7 +48,7 @@ test('launch checks permissions without activating media or requesting persisten
     assert.equal(storageRequests,1);
 
     setHost({},{}); // no camera, mic or persisted-storage APIs
-    assert.deepEqual(await readStartupPermissions(),{camera:'Unavailable',microphone:'Unavailable',storage:'Managed by device'});
+    assert.deepEqual(await readStartupPermissions(),{camera:'Unavailable',microphone:'Unavailable',storage:'Managed by device',notifications:'Unavailable'});
     assert.equal(needsStartupPermissions(await readStartupPermissions()),false);
   }finally{
     if(win)Object.defineProperty(globalThis,'window',win);else Reflect.deleteProperty(globalThis,'window');

@@ -2,6 +2,7 @@ import {MonogramAvatar} from './components/MonogramAvatar';
 import {contactPicture,type ContactPictureMode} from './services/contactPictures';
 import {prepareProfilePicture} from './services/profileMedia';
 import {isPendingContact,evaluateMessageSafety,safetyNotice} from './services/messageSafety';
+import {flushSync} from 'react-dom';
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
@@ -235,6 +236,7 @@ function PaksapWorkspace() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [groupInvite]=useState(()=>new URLSearchParams(window.location.hash.replace(/^#/, '')).get('group')||'');
   const [showGroups,setShowGroups]=useState(Boolean(groupInvite));
+  const [groupCallActive,setGroupCallActive]=useState(false);
   useEffect(()=>{if(engine.isAppLocked||(!engine.activeUid&&!groupInvite))setShowGroups(false);},[engine.isAppLocked,engine.activeUid,groupInvite]);
   const [showLinkScanner, setShowLinkScanner] = useState(false);
   const [blockModalState, setBlockModalState] = useState<{ open: boolean; report: boolean }>({
@@ -329,7 +331,7 @@ function PaksapWorkspace() {
     if(blockModalState.open){setBlockModalState({open:false,report:false});return true;}
     if(showSafetyModal){setShowSafetyModal(false);return true;}
     if(showAddModal){setShowAddModal(false);return true;}
-    if(showGroups){setShowGroups(false);return true;}
+    if(showGroups&&!groupCallActive){setShowGroups(false);return true;}
     if(showInfoDrawer){setShowInfoDrawer(false);return true;}
     if(showWorkspaceMenu){setShowWorkspaceMenu(false);return true;}
     if(quickAction){setQuickAction('');return true;}
@@ -348,7 +350,10 @@ function PaksapWorkspace() {
   useAppBackLayer(exitPrompt,200,()=>{setExitPrompt(false);return true;});
   useEffect(()=>installAppBackNavigation(),[]);
   const exitControls=<>
-    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" data-paksap-action="exit" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Exit PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div></section></div>}
+    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" data-paksap-action="exit" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">{(engine.activeCall||groupCallActive)?'Keep your call running?':'Exit PAKSAP?'}</h2><p className="text-sm text-[#AEBAC1]">{(engine.activeCall||groupCallActive)?'Go back to your home screen or keep this tab open. Your call will stay open while the device supports background media.':'Your encrypted data and account stay on this device. Active transfers may be interrupted.'}</p>
+      {(engine.activeCall||groupCallActive)?<div className="flex flex-col gap-2"><button type="button" onClick={()=>{setExitPrompt(false);window.dispatchEvent(new Event('paksap:call-background'));}} className="min-h-11 rounded-lg bg-[var(--ps-primary)] text-[var(--ps-on-primary)] font-semibold">Keep call running</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();if(groupCallActive)window.dispatchEvent(new Event('paksap:call-end'));setShowGroups(false);resetHome();closeBrowserApp();}} className="min-h-11 rounded-lg border border-[var(--ps-danger)] text-[var(--ps-danger)]">End call and exit</button><button type="button" onClick={()=>setExitPrompt(false)} className="min-h-10 text-[var(--ps-muted)]">Cancel</button></div>:
+      <div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div>}</section></div>}
+
   </>;
 
   const openingPhase = engine.signingIn ? 'sign-in' : !engine.authReady ? 'startup' :
@@ -388,7 +393,7 @@ function PaksapWorkspace() {
           callStats={engine.callStats}
           onAcceptCall={(v) => void engine.acceptIncomingCall(v)}
           onDeclineCall={engine.declineIncomingCall}
-          onHangup={engine.hangupCall}
+          onHangup={engine.hangupCall} reconnectNotice={engine.callReconnectNotice}
           onToggleMic={engine.toggleMic}
           onToggleCamera={engine.toggleCamera}
           onSwitchCamera={engine.switchCamera} cameraFacing={engine.cameraFacing} cameraSwitching={engine.cameraSwitching} cameraNotice={engine.cameraNotice}
@@ -409,12 +414,12 @@ function PaksapWorkspace() {
     engine.privateSettings.appLockPinHash
   ) {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-[#0B141A]" />}><AppLockScreen
+      <><Suspense fallback={<div className="min-h-screen bg-[#0B141A]" />}><AppLockScreen
         uid={engine.activeUid}
         expectedHash={engine.privateSettings.appLockPinHash}
         onUnlock={() => engine.setIsAppLocked(false)}
         onSignOut={() => void engine.signOut()}
-      /></Suspense>
+      /></Suspense>{engine.activeCall&&<Suspense fallback={null}><CallOverlay call={engine.activeCall} localStream={engine.localStream} remoteStream={engine.remoteStream} callStats={engine.callStats} onAcceptCall={v=>void engine.acceptIncomingCall(v)} onDeclineCall={engine.declineIncomingCall} onHangup={engine.hangupCall} reconnectNotice={engine.callReconnectNotice} onToggleMic={engine.toggleMic} onToggleCamera={engine.toggleCamera} onToggleSpeaker={engine.toggleSpeaker} onToggleScreenShare={()=>void engine.toggleScreenShare()} onUpgradeToVideo={()=>void engine.upgradeToVideo()}/></Suspense>}</>
     );
   }
 
@@ -534,7 +539,7 @@ function PaksapWorkspace() {
     const session=draftSessionRef.current,peer=engine.activePeerUid,key=draftKey,id=crypto.randomUUID();
     // Clear accepted text immediately. The engine independently serializes
     // encryption/persistence; a later result may never touch this draft.
-    setComposerText('');
+    flushSync(()=>setComposerText(''));
     setPreparingTexts(prev=>({...prev,[key]:(prev[key]||0)+1}));
     composerInputRef.current?.focus({preventScroll:true});
     setEmojiOpen(false);setComposerError('');
@@ -1721,7 +1726,7 @@ function PaksapWorkspace() {
         )}
       </Suspense>
 
-      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel key={engine.activeUid} owner={engine.activeUid} ownerName={engine.profile.displayName} contacts={engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=>({uid:c.contactUid,name:c.alias}))} signTicket={engine.signGroupTicket} queueUpdate={engine.sendManagedGroupUpdate} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers} refreshIceServers={engine.refreshCallIce}/></Suspense>}
+      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel onCallActiveChange={setGroupCallActive} key={engine.activeUid} owner={engine.activeUid} ownerName={engine.profile.displayName} contacts={engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=>({uid:c.contactUid,name:c.alias}))} signTicket={engine.signGroupTicket} queueUpdate={engine.sendManagedGroupUpdate} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers} refreshIceServers={engine.refreshCallIce}/></Suspense>}
 
       {engine.activeCall && (
           <Suspense fallback={null}>
@@ -1732,14 +1737,17 @@ function PaksapWorkspace() {
         callStats={engine.callStats}
         onAcceptCall={(v) => void engine.acceptIncomingCall(v)}
         onDeclineCall={engine.declineIncomingCall}
-        onHangup={engine.hangupCall}
+        onHangup={engine.hangupCall} reconnectNotice={engine.callReconnectNotice}
         onToggleMic={engine.toggleMic}
         onToggleCamera={engine.toggleCamera}
           onSwitchCamera={engine.switchCamera} cameraFacing={engine.cameraFacing} cameraSwitching={engine.cameraSwitching} cameraNotice={engine.cameraNotice}
         onToggleSpeaker={engine.toggleSpeaker}
         onToggleScreenShare={() => void engine.toggleScreenShare()} screenSharePending={engine.screenSharePending} screenShareFeedback={engine.screenShareNotice}
         onUpgradeToVideo={() => void engine.upgradeToVideo()}
-        onOpenChat={engine.contacts.some(c=>c.contactUid===engine.activeCall?.peerUid)?()=>{setNavTab('chats');setMobileShowChat(true);setShowInfoDrawer(false);engine.setActivePeerUid(engine.activeCall!.peerUid);}:undefined}
+        onOpenChat={engine.contacts.some(c=>c.contactUid===engine.activeCall?.peerUid)?()=>{
+          flushSync(()=>{setNavTab('chats');setMobileShowChat(true);setShowInfoDrawer(false);engine.setActivePeerUid(engine.activeCall!.peerUid);});
+          composerInputRef.current?.focus({preventScroll:true});
+        }:undefined}
       />
           </Suspense>
         )}
