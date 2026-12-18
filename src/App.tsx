@@ -379,7 +379,7 @@ function PaksapWorkspace() {
           onToggleCamera={engine.toggleCamera}
           onSwitchCamera={engine.switchCamera} cameraFacing={engine.cameraFacing} cameraSwitching={engine.cameraSwitching} cameraNotice={engine.cameraNotice}
           onToggleSpeaker={engine.toggleSpeaker}
-          onToggleScreenShare={() => void engine.toggleScreenShare()}
+          onToggleScreenShare={() => void engine.toggleScreenShare()} screenSharePending={engine.screenSharePending} screenShareFeedback={engine.screenShareNotice}
           onUpgradeToVideo={() => void engine.upgradeToVideo()}
         />
           </Suspense>
@@ -1712,7 +1712,7 @@ function PaksapWorkspace() {
         onToggleCamera={engine.toggleCamera}
           onSwitchCamera={engine.switchCamera} cameraFacing={engine.cameraFacing} cameraSwitching={engine.cameraSwitching} cameraNotice={engine.cameraNotice}
         onToggleSpeaker={engine.toggleSpeaker}
-        onToggleScreenShare={() => void engine.toggleScreenShare()}
+        onToggleScreenShare={() => void engine.toggleScreenShare()} screenSharePending={engine.screenSharePending} screenShareFeedback={engine.screenShareNotice}
         onUpgradeToVideo={() => void engine.upgradeToVideo()}
         onOpenChat={engine.contacts.some(c=>c.contactUid===engine.activeCall?.peerUid)?()=>{setNavTab('chats');setMobileShowChat(true);setShowInfoDrawer(false);engine.setActivePeerUid(engine.activeCall!.peerUid);}:undefined}
       />

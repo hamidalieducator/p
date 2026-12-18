@@ -1,12 +1,13 @@
 import {MonogramAvatar} from './MonogramAvatar';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {useEffect,useRef,useState} from 'react';
-import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,SwitchCamera,X,Trash2,Check} from './PaksapIcons';
+import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,SwitchCamera,MonitorUp,X,Trash2,Check} from './PaksapIcons';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
 import {deleteLocalMessage} from '../services/localEncryptedHistory';
 import {copyChatText} from '../services/chatExport';
 import {shareText} from '../services/shareText';
 import {changeCamera,cameraFacingOf,oppositeFacing,type CameraFacing} from '../services/cameraSwitch';
+import {requestScreenCapture,stopScreenCapture,screenCaptureKind,screenCaptureHelp} from '../services/screenCapture';
 import {isManagedGroup,newGroupRoomId,groupRoom,saveSavedGroup,loadSavedGroups,MAX_GROUP_MEMBERS,type SavedGroup as Group,type ManagedGroup,type GroupMember,type GroupUpdate} from '../services/managedGroups';
 type ConnectedPeer={uid:string;name:string;stream:MediaStream|null;status:string};
 type PeerConnection={pc:RTCPeerConnection;video:RTCRtpSender|null;remote:MediaStream;queued:RTCIceCandidateInit[]};
@@ -43,6 +44,9 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   const [camera,setCamera]=useState(false);
   const [facing,setFacing]=useState<CameraFacing>('user');
   const cameraBusyRef=useRef(false);
+  const screenRef=useRef<MediaStream|null>(null),screenAbort=useRef<AbortController|null>(null);
+  const [sharing,setSharing]=useState(false),[sharePending,setSharePending]=useState(false);
+  const [screenNotice,setScreenNotice]=useState('');
   const [copied,setCopied]=useState(false);
   const [shareNotice,setShareNotice]=useState('');
   const [shareFallback,setShareFallback]=useState('');
@@ -124,13 +128,14 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   useEffect(()=>{if(!error)return;const t=window.setTimeout(()=>setError(''),5000);return()=>clearTimeout(t);},[error]);
   const reset=(notify=true)=>{
     generation.current++;
+    const screen=screenRef.current;screenRef.current=null;stopScreenCapture(screen);screenAbort.current?.abort();screenAbort.current=null;
     if(timeout.current!==undefined)window.clearTimeout(timeout.current);
     if(notify&&roomRef.current)send({type:'group:leave',roomId:groupRoom(roomRef.current)});
     roomRef.current=null;
     for(const {pc} of pcs.current.values()){pc.ontrack=null;pc.onconnectionstatechange=null;pc.close();}
     pcs.current.clear();pending.current.clear();
     localRef.current?.getTracks().forEach(t=>t.stop());localRef.current=null;
-    if(!dead.current){setLocal(null);setPeers([]);setRoom(null);setStatus('idle');setCamera(false);setFacing('user');cameraBusyRef.current=false;setMic(true);setBusy(false);}
+    if(!dead.current){setLocal(null);setPeers([]);setRoom(null);setStatus('idle');setCamera(false);setSharing(false);setSharePending(false);setScreenNotice('');setFacing('user');cameraBusyRef.current=false;setMic(true);setBusy(false);}
   };
   useEffect(()=>{
     dead.current=false;
@@ -200,7 +205,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
             for(const candidate of state.queued.splice(0))await state.pc.addIceCandidate(candidate).catch(()=>{});
             if(packet.kind==='offer'){
               const transceiver=state.pc.getTransceivers().find(t=>t.receiver.track.kind==='video');
-              if(transceiver){transceiver.direction='sendrecv';state.video=transceiver.sender;const cameraTrack=localRef.current?.getVideoTracks()[0];if(cameraTrack)await state.video.replaceTrack(cameraTrack);}
+              if(transceiver){transceiver.direction='sendrecv';state.video=transceiver.sender;const cameraTrack=screenRef.current?.getVideoTracks()[0]||localRef.current?.getVideoTracks()[0];if(cameraTrack)await state.video.replaceTrack(cameraTrack);}
               const answer=await state.pc.createAnswer();await state.pc.setLocalDescription(answer);
               signal(uid,{kind:'answer',sdp:{type:'answer',sdp:state.pc.localDescription?.sdp||answer.sdp}});
             }
@@ -255,7 +260,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
     else if(result==='unavailable'){setShareFallback(url.toString());setShareNotice('Copy the link below manually.');}
   };
   const toggleCamera=async()=>{
-    if(!localRef.current||!roomRef.current||busy||cameraBusyRef.current)return;
+    if(!localRef.current||!roomRef.current||busy||cameraBusyRef.current||screenRef.current||screenAbort.current)return;
     const current=generation.current;cameraBusyRef.current=true;setBusy(true);setError('');
     try{
       if(camera){for(const p of pcs.current.values())await p.video?.replaceTrack(null);for(const t of localRef.current.getVideoTracks()){localRef.current.removeTrack(t);t.stop();}setCamera(false);}
@@ -272,15 +277,49 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   };
   const switchCamera=async()=>{
     const stream=localRef.current,room=roomRef.current,epoch=generation.current;
-    if(!stream||!room||!camera||cameraBusyRef.current||busy||status!=='joined')return;
+    if(!stream||!room||!camera||cameraBusyRef.current||busy||screenRef.current||screenAbort.current||status!=='joined')return;
     const previous=cameraFacingOf(stream.getVideoTracks()[0])||facing;
     cameraBusyRef.current=true;setBusy(true);setError('');
-    const current=()=>generation.current===epoch&&localRef.current===stream&&roomRef.current===room;
+    const current=()=>generation.current===epoch&&localRef.current===stream&&roomRef.current?.id===room.id;
     try{
       const result=await changeCamera({stream,senders:()=>[...pcs.current.values()].map(p=>p.video).filter((sender):sender is RTCRtpSender=>!!sender),currentFacing:previous,targetFacing:oppositeFacing(previous),quality:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:24}},isCurrent:current});
       if(!current()||result.cancelled)return;
       setLocal(new MediaStream(stream.getTracks()));setFacing(result.facing);setCamera(Boolean(result.track));if(result.notice)setError(result.notice);
     }finally{if(current()){cameraBusyRef.current=false;setBusy(false);}}
+  };
+  const toggleScreenShare=async()=>{
+    const room=roomRef.current,localStream=localRef.current,epoch=generation.current;
+    if(!room||!localStream||status!=='joined'||cameraBusyRef.current||sharePending||busy)return;
+    const current=()=>generation.current===epoch&&roomRef.current?.id===room.id&&localRef.current===localStream;
+    const cameraTrack=()=>localStream.getVideoTracks().find(t=>t.readyState==='live')||null;
+    const replace=async(track:MediaStreamTrack|null)=>{
+      if(!current())throw new Error('The group call ended.');
+      const results=await Promise.allSettled([...pcs.current.values()].map(p=>p.video).filter((v):v is RTCRtpSender=>!!v).map(sender=>sender.replaceTrack(track)));
+      if(results.some(r=>r.status==='rejected'))throw new Error('Unable to send the screen to every participant.');
+    };
+    const stop=async()=>{
+      if(!screenRef.current||!current())return;
+      const stream=screenRef.current;screenRef.current=null;cameraBusyRef.current=true;
+      stopScreenCapture(stream);
+      try{await replace(cameraTrack());}catch{if(current())setScreenNotice('Sharing stopped. A participant may need to reconnect to restore video.');}
+      finally{if(current()){screenAbort.current?.abort();screenAbort.current=null;setSharing(false);setLocal(new MediaStream(localStream.getTracks()));cameraBusyRef.current=false;setSharePending(false);}}
+    };
+    if(screenRef.current){await stop();return;}
+    if(screenCaptureKind()==='unavailable'){setScreenNotice(screenCaptureHelp());return;}
+    const abort=new AbortController();screenAbort.current=abort;cameraBusyRef.current=true;setSharePending(true);setScreenNotice('');
+    let stream:MediaStream|null=null;
+    try{
+      stream=await requestScreenCapture(abort.signal);const track=stream.getVideoTracks()[0];
+      if(!current()||abort.signal.aborted||!track||track.readyState!=='live'){stopScreenCapture(stream);return;}
+      track.contentHint='detail';
+      // Publish the active track locally before awaiting peers that may join.
+      screenRef.current=stream;
+      try{await replace(track);}catch(error){screenRef.current=null;await replace(cameraTrack()).catch(()=>{});throw error;}
+      if(!current()){stopScreenCapture(stream);return;}
+      setLocal(new MediaStream([track,...localStream.getAudioTracks()]));setSharing(true);
+      track.onended=()=>void stop();if(track.readyState!=='live')await stop();
+    }catch(error){stopScreenCapture(stream);if(current()&&!abort.signal.aborted&&!(error instanceof DOMException&&error.name==='AbortError'))setScreenNotice(error instanceof Error?error.message:'Screen sharing failed.');}
+    finally{if(current()){cameraBusyRef.current=false;setSharePending(false);if(!screenRef.current){abort.abort();screenAbort.current=null;}}}
   };
   return <div role="dialog" aria-modal="true" aria-label="Group calls" className="fixed inset-0 z-[80] bg-black/70 flex items-stretch sm:items-center justify-center sm:p-5">
     <div className="bg-[#101F25] border border-[#36515A] w-full max-w-3xl sm:rounded-2xl flex flex-col min-h-0 max-h-full text-[#E9EDEF] shadow-2xl">
@@ -309,7 +348,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
           <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. Managed group data and pending updates are encrypted on member devices. Delivery requires both devices to be connected. Large live calls need conferencing infrastructure.</p>
         </>}
       </div>
-      {room&&<footer className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-[#36515A] p-4"><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" disabled={busy||!camera||status!=='joined'} onClick={()=>void switchCamera()} aria-label={facing==='user'?'Switch to back camera':'Switch to front camera'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><SwitchCamera size={21}/><span className="text-xs font-semibold">{facing==='user'?'Back':'Front'}</span></button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer>}
+      {room&&<>{screenNotice&&<p role="status" className="px-4 py-2 text-sm text-[var(--ps-muted)]">{screenNotice} {screenCaptureKind()==='unavailable'&&<a href="/downloads.html" className="underline text-[var(--ps-accent)]">Installation options</a>}</p>}<footer className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-[#36515A] p-4"><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||sharing||sharePending||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" disabled={busy||sharing||sharePending||!camera||status!=='joined'} onClick={()=>void switchCamera()} aria-label={facing==='user'?'Switch to back camera':'Switch to front camera'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><SwitchCamera size={21}/><span className="text-xs font-semibold">{facing==='user'?'Back':'Front'}</span></button><button type="button" disabled={busy||sharePending||status!=='joined'} onClick={()=>void toggleScreenShare()} aria-label={sharing?'Stop group screen sharing':'Share screen with group'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><MonitorUp size={21}/><span className="text-xs font-semibold">{sharing?'Stop share':sharePending?'Requesting…':'Share screen'}</span></button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer></>}
     </div>
   </div>;
 }

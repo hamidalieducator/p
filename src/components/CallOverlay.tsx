@@ -24,6 +24,7 @@ import {
 import { ActiveCallSession } from '../types/paksap';
 import { formatCallRate, type CallStats } from '../services/callQuality';
 import {cameraFacingOf,type CameraFacing} from '../services/cameraSwitch';
+import {screenCaptureKind,screenCaptureHelp} from '../services/screenCapture';
 
 interface CallOverlayProps {
   call: ActiveCallSession | null;
@@ -41,6 +42,8 @@ interface CallOverlayProps {
   cameraNotice?:string;
   onToggleSpeaker: () => void;
   onToggleScreenShare: () => void;
+  screenSharePending?:boolean;
+  screenShareFeedback?:string;
   onUpgradeToVideo: () => void;
   onOpenChat?: () => void;
 }
@@ -56,7 +59,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   onToggleMic,
   onToggleCamera,onSwitchCamera,cameraFacing='user',cameraSwitching=false,cameraNotice='',
   onToggleSpeaker,
-  onToggleScreenShare,
+  onToggleScreenShare,screenSharePending=false,screenShareFeedback='',
   onUpgradeToVideo,
   onOpenChat,
 }) => {
@@ -85,7 +88,9 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     if(call?.status==='ringing'&&call.direction==='incoming')return true;
     setMinimized(true);return true;
   });
-  const screenCaptureAvailable=typeof navigator.mediaDevices?.getDisplayMedia==='function';
+  const screenCaptureAvailable=screenCaptureKind()!=='unavailable';
+  const [trackState,setTrackState]=useState(0);
+  useEffect(()=>{const tracks=remoteStream?.getVideoTracks()||[];const update=()=>setTrackState(n=>n+1);tracks.forEach(t=>{t.addEventListener('mute',update);t.addEventListener('unmute',update);t.addEventListener('ended',update);});return()=>tracks.forEach(t=>{t.removeEventListener('mute',update);t.removeEventListener('unmute',update);t.removeEventListener('ended',update);});},[remoteStream]);
   useEffect(()=>{
     setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);setMiniPosition(null);
     setShowSasInfo(false);setShowNetworkDetails(false);setScreenShareNotice('');
@@ -123,7 +128,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     attachMedia(localVideoRef.current,localStream,true);
     attachMedia(remoteVideoRef.current,remoteStream,true);
     attachMedia(remoteAudioRef.current,remoteStream,Boolean(call?.isSpeakerMuted||call?.isLoopbackEcho));
-  },[localStream,remoteStream,call?.mediaType,call?.isCameraOff,call?.isSpeakerMuted,call?.isLoopbackEcho,call?.status,minimized]);
+  },[localStream,remoteStream,call?.mediaType,call?.isCameraOff,call?.isSpeakerMuted,call?.isLoopbackEcho,call?.status,minimized,trackState]);
 
   // Real WebAudio AnalyserNode for live microphone waveform visualization
   useEffect(() => {
@@ -310,7 +315,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   }
 
   const isVideo = call.mediaType === 'video';
-  const hasRemoteVideoTrack = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0);
+  const hasRemoteVideoTrack = Boolean(remoteStream?.getVideoTracks().some(t=>t.readyState==='live'&&!t.muted));
   const hasLocalVideoTrack = Boolean(localStream?.getVideoTracks().length && (!call.isCameraOff || call.isScreenSharing));
   const currentFacing=cameraFacingOf(localStream?.getVideoTracks()[0])||cameraFacing;
   const cameraTarget=currentFacing==='user'?'back':'front';
@@ -369,7 +374,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               {videoLayout==='focus'?<LayoutGrid className="w-4 h-4"/>:<Focus className="w-4 h-4"/>}
             </button>
           )}
-          {isVideo && hasRemoteVideoTrack && (
+          {videoStage && hasRemoteVideoTrack && (
             <button
               onClick={() => void handlePictureInPicture()}
               aria-label="Picture in picture"
@@ -511,7 +516,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       {/* Bottom Call Controls Bar */}
       <footer className="relative z-20 px-2 sm:px-6 py-3 bg-gradient-to-t from-black/90 via-black/70 to-transparent flex flex-col items-center justify-center gap-2">
         {cameraNotice&&<p role="status" className="max-w-sm text-center text-xs text-[#E9EDEF] rounded-xl bg-[#202C33] px-3 py-2">{cameraNotice}</p>}
-        {screenShareNotice&&<p role="status" className="max-w-sm text-center text-xs text-[#E9EDEF] rounded-xl bg-[#202C33] px-3 py-2">{screenShareNotice}</p>}
+        {(screenShareFeedback||screenShareNotice)&&<p role="status" className="max-w-sm text-center text-xs text-[#E9EDEF] rounded-xl bg-[#202C33] px-3 py-2">{screenShareFeedback||screenShareNotice} {!screenCaptureAvailable&&<a href="/downloads.html" className="underline text-[var(--ps-accent)]"> Installation options</a>}</p>}
         <div className="flex flex-wrap justify-center max-w-full items-center gap-1 sm:gap-4 bg-[#111B21]/95 border border-[#2A3942] rounded-2xl px-2 sm:px-4 py-3">
           <button
             onClick={onToggleSpeaker}
@@ -528,7 +533,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           {isVideo ? (
             <button
               onClick={onToggleCamera}
-              disabled={call.isScreenSharing||cameraSwitching}
+              disabled={call.isScreenSharing||screenSharePending||cameraSwitching}
               title={call.isScreenSharing?'Stop screen sharing to change camera':''}
               aria-label={call.isCameraOff ? 'Turn camera on' : 'Turn camera off'}
               className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
@@ -552,21 +557,21 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
           {isVideo&&onSwitchCamera&&<button type="button" onClick={onSwitchCamera}
             aria-label={'Switch to '+cameraTarget+' camera'} title={call.isScreenSharing?'Stop screen sharing before switching camera':call.isCameraOff?'Turn the camera on first':'Switch to '+cameraTarget+' camera'}
-            disabled={cameraSwitching||call.isScreenSharing||call.isCameraOff||!hasLocalVideoTrack||call.status!=='connected'}
+            disabled={cameraSwitching||screenSharePending||call.isScreenSharing||call.isCameraOff||!hasLocalVideoTrack||call.status!=='connected'}
             className="min-w-[44px] min-h-[44px] px-2 flex items-center justify-center gap-1 rounded-xl bg-[var(--ps-control)] text-[var(--ps-accent)] hover:bg-[var(--ps-raised)] disabled:opacity-40">
             <SwitchCamera size={21}/><span className="text-[11px] font-semibold">{cameraSwitching?'Switching…':cameraTarget==='back'?'Back':'Front'}</span>
           </button>}
 
           <button
             onClick={()=>{
-              if(cameraSwitching)return;
-              if(typeof navigator.mediaDevices?.getDisplayMedia!=='function'&&!call.isScreenSharing){setScreenShareNotice('Screen sharing is not supported by this browser. You can receive shared screens here; use a compatible desktop browser to share yours.');return;}
-              if(!isVideo&&!call.isScreenSharing){setScreenShareNotice('Switch to video before sharing your screen.');return;}
+              if(cameraSwitching||screenSharePending)return;
+              if(screenCaptureKind()==='unavailable'&&!call.isScreenSharing){setScreenShareNotice(screenCaptureHelp());return;}
               if(call.status!=='connected'){setScreenShareNotice('Wait for the call to connect first.');return;}
               setScreenShareNotice('');onToggleScreenShare();
             }}
-            title={screenCaptureAvailable?'Share screen':'Screen capture is unavailable in this browser'}
-            aria-label={call.isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
+            disabled={screenSharePending||cameraSwitching}
+            title={screenCaptureAvailable?'Share screen':'See screen-sharing options for this device'}
+            aria-label={call.isScreenSharing ? 'Stop screen sharing' : screenSharePending?'Requesting screen sharing':'Share screen'}
             className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
               call.isScreenSharing
                 ? 'bg-[#00A884] text-[#0B141A]'

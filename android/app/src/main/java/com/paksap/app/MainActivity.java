@@ -12,6 +12,8 @@ import android.os.Build;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.media.projection.MediaProjectionManager;
+import android.util.DisplayMetrics;
 import android.os.Bundle;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -48,6 +50,9 @@ public class MainActivity extends Activity {
     private static final int BACKUP_REQUEST = 122;
     private static final int NOTIFICATION_REQUEST = 123;
     private static final int CHAT_EXPORT_REQUEST = 124;
+    private static final int SCREEN_CAPTURE_REQUEST = 125;
+    private volatile String pendingScreenCapture="";
+    private volatile boolean screenCapturePage=false;
     private static final int MAX_CHAT_EXPORT_BYTES = 8*1024*1024;
     private byte[] pendingChatExport;
     private static final String MESSAGE_CHANNEL="paksap_messages";
@@ -91,6 +96,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new LocalAlerts(),"PaksapAlerts");
         web.addJavascriptInterface(new DevicePermissions(),"PaksapPermissions");
         web.addJavascriptInterface(new AppNavigation(),"PaksapNavigation");
+        web.addJavascriptInterface(new ScreenCaptureBridge(),"PaksapScreenCapture");
         if(Build.VERSION.SDK_INT>=33){
             appBackCallback=this::navigateBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,appBackCallback);
@@ -103,7 +109,7 @@ public class MainActivity extends Activity {
             manager.createNotificationChannel(messages);manager.createNotificationChannel(calls);
         }
         web.setWebViewClient(new WebViewClient() {
-            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){trustedPage=trusted(Uri.parse(url==null?"":url));super.onPageStarted(view,url,icon);}
+            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){stopAllScreenCapture();Uri current=Uri.parse(url==null?"":url);trustedPage=trusted(current);String path=current.getPath();screenCapturePage=trustedPage&&(path==null||path.isEmpty()||"/".equals(path)||"/index.html".equals(path));super.onPageStarted(view,url,icon);}
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 // Keep the production HTTPS origin within this installed app.
                 // Separate Android packages intentionally have separate sandboxes;
@@ -313,8 +319,44 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode,permissions,results);
         if(requestCode==MEDIA_REQUEST)completeMediaPermission();
     }
+    private void stopAllScreenCapture(){
+        ScreenCaptureService.cancelAll();
+        stopService(new Intent(this,ScreenCaptureService.class));
+    }
+    private final class ScreenCaptureBridge{
+        @JavascriptInterface public boolean start(String id){
+            if(!foreground||!screenCapturePage||!trustedPage||!pendingScreenCapture.isEmpty()||!ScreenCaptureService.begin(id))return false;
+            pendingScreenCapture=id;
+            runOnUiThread(()->{
+                if(!foreground||!screenCapturePage||!ScreenCaptureService.running(id)){ScreenCaptureService.finish(id,"stopped");pendingScreenCapture="";return;}
+                try{MediaProjectionManager manager=getSystemService(MediaProjectionManager.class);startActivityForResult(manager.createScreenCaptureIntent(),SCREEN_CAPTURE_REQUEST);}
+                catch(Exception failure){ScreenCaptureService.finish(id,"error");pendingScreenCapture="";}
+            });
+            return true;
+        }
+        @JavascriptInterface public String status(String id){return screenCapturePage?ScreenCaptureService.status(id):"stopped";}
+        @JavascriptInterface public String frame(String id,int sequence){return screenCapturePage?ScreenCaptureService.frame(id,sequence):"";}
+        @JavascriptInterface public void stop(String id){
+            if(id==null||!ScreenCaptureService.running(id))return;
+            ScreenCaptureService.finish(id,"stopped");
+            runOnUiThread(()->{if(ScreenCaptureService.isSession(id))stopService(new Intent(MainActivity.this,ScreenCaptureService.class));});
+        }
+    }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==SCREEN_CAPTURE_REQUEST){
+            String id=pendingScreenCapture;pendingScreenCapture="";
+            if(id.isEmpty()||!screenCapturePage||!ScreenCaptureService.running(id))return;
+            if(resultCode!=RESULT_OK||data==null){ScreenCaptureService.finish(id,"denied");return;}
+            try{
+                DisplayMetrics metrics=new DisplayMetrics();getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
+                Intent service=new Intent(this,ScreenCaptureService.class).setAction(ScreenCaptureService.START)
+                    .putExtra("session",id).putExtra("result",resultCode).putExtra("consent",data)
+                    .putExtra("width",metrics.widthPixels).putExtra("height",metrics.heightPixels).putExtra("density",metrics.densityDpi);
+                startForegroundService(service);
+            }catch(Exception failure){ScreenCaptureService.finish(id,"error");}
+            return;
+        }
         if(requestCode==BACKUP_REQUEST){
             byte[] payload=pendingBackup;pendingBackup=null;
             if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&payload!=null){
@@ -369,6 +411,7 @@ public class MainActivity extends Activity {
         });}
     }
     @Override protected void onDestroy(){
+        stopAllScreenCapture();screenCapturePage=false;
         if(Build.VERSION.SDK_INT>=33&&appBackCallback!=null){getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(appBackCallback);appBackCallback=null;}
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
