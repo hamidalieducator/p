@@ -388,7 +388,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </a>
         </nav>}
 
-        <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore backup</button><button
+        <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button type="button" id="paksap-restore-backup" onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore backup</button><button
           onClick={() => accountUser?document.getElementById('account-logins')?.scrollIntoView({behavior:'smooth'}): document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'})}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
@@ -431,7 +431,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </>}
             </section>}
             {accountUser&&!openingPhase&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
-            {!accountUser&&onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
+            {!accountUser&&onSignInOwned&&<><AccountForm onSubmit={onSignInOwned} busy={signingIn}/><button type="button" id="paksap-restore-file" onClick={()=>setShowBackup('restore')} className="paksap-premium-control w-full max-w-lg flex items-center justify-center gap-2 rounded-xl border border-[var(--ps-line)] px-4 py-3 font-semibold"><CloudDownload size={19}/> Restore a backup file</button></>}
             {!installed&&<><div className="grid sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#E9EDEF]">
