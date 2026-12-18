@@ -1,3 +1,4 @@
+import {isPendingContact} from './services/messageSafety';
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
@@ -117,6 +118,7 @@ function PaksapWorkspace() {
   const [callDeleteBusy,setCallDeleteBusy]=useState(false);
   const [callHistoryNotice,setCallHistoryNotice]=useState('');
   const [unreadOnly,setUnreadOnly]=useState(false);
+  const [inboxFilter,setInboxFilter]=useState<'normal'|'request'|'spam'>('normal');
   const [archivedOnly,setArchivedOnly]=useState(false);
   const [chatSearchOpen,setChatSearchOpen]=useState(false);
   const [chatSearch,setChatSearch]=useState('');
@@ -131,7 +133,7 @@ function PaksapWorkspace() {
   const inviteAttempt=useRef('');
   useEffect(()=>{const read=()=>{const raw=new URLSearchParams(location.hash.slice(1)).get('connect')||'';if(/^PK-[A-Z0-9]{6,24}$/.test(raw.toUpperCase())){inviteAttempt.current='';setInviteCode(raw.toUpperCase());}};window.addEventListener('hashchange',read);return()=>window.removeEventListener('hashchange',read);},[]);
 
-  useEffect(()=>{setSelectingContacts(false);setSelectedContacts([]);setShowWorkspaceMenu(false);setForwardContacts(false);},[navTab,engine.activeUid,engine.isAppLocked]);
+  useEffect(()=>{setSelectingContacts(false);setSelectedContacts([]);setShowWorkspaceMenu(false);setForwardContacts(false);},[navTab,engine.activeUid,engine.isAppLocked,inboxFilter]);
   useEffect(()=>{
     if(!inviteCode||!engine.activeUid||!engine.profile||engine.isAppLocked||!engine.firebaseUser)return;
     const key=engine.activeUid+':'+inviteCode;
@@ -212,7 +214,7 @@ function PaksapWorkspace() {
     update();document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);
   },[engine.activePeerUid,engine.isAppLocked,navTab,wideLayout,mobileShowChat,engine.setViewedPeer]);
   useEffect(()=>{if(!engine.lastAlert)return;const timer=window.setTimeout(engine.dismissAlert,6500);return()=>clearTimeout(timer);},[engine.lastAlert,engine.dismissAlert]);
-  const unreadTotal=engine.contacts.reduce((sum,c)=>sum+Math.max(engine.unreadByPeer[c.contactUid]||0,c.manuallyUnread?1:0),0);
+  const unreadTotal=engine.contacts.filter(c=>!isPendingContact(c)).reduce((sum,c)=>sum+Math.max(engine.unreadByPeer[c.contactUid]||0,c.manuallyUnread?1:0),0);
 
 
   useEffect(() => {
@@ -322,6 +324,9 @@ function PaksapWorkspace() {
   }
 
   const activeContact = engine.selectedContact;
+  const isPending=Boolean(activeContact?.inbox);
+  const requestCount=engine.contacts.filter(c=>c.inbox==='request').length;
+  const spamCount=engine.contacts.filter(c=>c.inbox==='spam').length;
   const isBlockedByMe = activeContact ? engine.blockedUidSet.has(activeContact.contactUid) : false;
 
   const maskedActive = applyWhatsAppPrivacyMask({
@@ -343,11 +348,11 @@ function PaksapWorkspace() {
         }
       : null,
     isBlocked: isBlockedByMe,
-    viewerIsKnownContact: true,
+    viewerIsKnownContact: !isPending,
   });
 
   const activePresence = activeContact ? engine.presenceMap[activeContact.contactUid] : undefined;
-  const activeStatusLine = isBlockedByMe
+  const activeStatusLine = isPending ? (activeContact?.inbox==='spam'?'Spam · notifications muted':'Message request') : isBlockedByMe
     ? 'Blocked contact'
     : activeContact?.isEchoBot
     ? 'online · E2EE WebRTC test line'
@@ -373,13 +378,14 @@ function PaksapWorkspace() {
   const copyMessage=async (text:string)=>{try{await copyChatText(text);setActionStatus('Copied to clipboard.');}catch{setActionStatus('Clipboard unavailable. Select the message text to copy it.');}};
   const filteredContacts = engine.contacts.filter(
     (c) =>
-      (navTab!=='chats'||Boolean(c.isArchived)===archivedOnly) &&
-      (navTab!=='chats'||!unreadOnly||Boolean(engine.unreadByPeer[c.contactUid])||c.manuallyUnread) &&
+      (navTab==='chats'?(inboxFilter==='normal'?!c.inbox:c.inbox===inboxFilter):!c.inbox) &&
+      (navTab!=='chats'||inboxFilter!=='normal'||Boolean(c.isArchived)===archivedOnly) &&
+      (navTab!=='chats'||inboxFilter!=='normal'||!unreadOnly||Boolean(engine.unreadByPeer[c.contactUid])||c.manuallyUnread) &&
       (c.alias.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.paksapCode.toLowerCase().includes(searchQuery.toLowerCase()))
   ).sort((a,b)=>Number(Boolean(b.isPinned))-Number(Boolean(a.isPinned)));
 
-  const selectable=filteredContacts.filter(c=>!c.isEchoBot);
+  const selectable=filteredContacts.filter(c=>!c.isEchoBot&&!c.inbox);
   const picked=engine.contacts.filter(c=>selectedContacts.includes(c.contactUid)&&!c.isEchoBot);
   const toggleSelected=(uid:string)=>setSelectedContacts(prev=>prev.includes(uid)?prev.filter(x=>x!==uid):[...prev,uid]);
   const sharedContactsText=()=>picked.map(c=>c.alias+' · '+c.paksapCode+'\n'+location.origin+'/#connect='+encodeURIComponent(c.paksapCode)).join('\n\n');
@@ -398,6 +404,16 @@ function PaksapWorkspace() {
     setBulkBusy(true);let sent=0;try{for(const c of picked){const r=await engine.sendMessage(c.alias+' · '+c.paksapCode+'\n'+location.origin+'/#connect='+encodeURIComponent(c.paksapCode),'text',uid);if(r.ok)sent++;}setActionStatus(sent+' contact links queued.');setForwardContacts(false);setSelectedContacts([]);setSelectingContacts(false);}finally{setBulkBusy(false);}
   };
 
+  const manageRequest=async(action:'accept'|'spam'|'ignore')=>{
+    if(!activeContact)return;
+    if(action==='ignore'&&!confirm('Stop receiving new messages from this person? They will not appear in your blocked contacts. You can reconnect manually using their PAKSAP ID.'))return;
+    const r=await engine.manageInboxContact(activeContact,action);
+    if(!r.ok){setComposerError(r.error||'Could not update this conversation.');return;}
+    setShowInfoDrawer(false);
+    setInboxFilter(action==='spam'?'spam':'normal');setUnreadOnly(false);setArchivedOnly(false);setNavTab('chats');
+    if(action==='ignore')setMobileShowChat(false);
+    setActionStatus(action==='accept'?'Message request accepted.':action==='spam'?'Moved to spam.':'Future messages declined.');
+  };
   const filteredCalls = engine.callHistory.filter(call=>callFilter==='all'||(callFilter==='missed'?['missed','declined','silenced'].includes(call.outcome):call.direction===callFilter)).filter((call) =>
     call.peerName.toLowerCase().includes(searchQuery.toLowerCase())
   );
@@ -777,10 +793,10 @@ function PaksapWorkspace() {
             </div>
 
             {navTab==='chats'&&<div className="p-3 border-b border-[#2A3942] space-y-2">
-              <div className="flex gap-2 flex-wrap" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={archivedOnly} onClick={()=>{setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archive</button><button type="button" disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="min-h-9 rounded-full px-3 text-xs font-medium bg-[#202C33] disabled:opacity-40">Group calls</button></div>
+              <div className="flex gap-2 flex-wrap" aria-label="Chat filters"><button type="button" aria-pressed={inboxFilter==='normal'&&!unreadOnly&&!archivedOnly} onClick={()=>{setInboxFilter('normal');setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(inboxFilter==='normal'&&!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={inboxFilter==='normal'&&unreadOnly&&!archivedOnly} onClick={()=>{setInboxFilter('normal');setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(inboxFilter==='normal'&&unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={inboxFilter==='normal'&&archivedOnly} onClick={()=>{setInboxFilter('normal');setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(inboxFilter==='normal'&&archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archive</button><button type="button" disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="min-h-9 rounded-full px-3 text-xs font-medium bg-[#202C33] disabled:opacity-40">Group calls</button><button type="button" aria-pressed={inboxFilter==='request'} onClick={()=>{setInboxFilter('request');setMobileShowChat(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(inboxFilter==='request'?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Requests{requestCount?' ('+requestCount+')':''}</button><button type="button" aria-pressed={inboxFilter==='spam'} onClick={()=>{setInboxFilter('spam');setMobileShowChat(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(inboxFilter==='spam'?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Spam{spamCount?' ('+spamCount+')':''}</button></div>
             </div>}
             {(navTab==='chats'||navTab==='contacts')&&<div className="px-3 py-2 flex flex-wrap items-center gap-2 border-b border-[#2A3942]">
-              {!selectingContacts?<button type="button" onClick={()=>setSelectingContacts(true)} className="px-3 py-2 rounded-lg bg-[#202C33] text-xs font-medium">Select contacts</button>:<>
+              {!selectingContacts?<button type="button" disabled={inboxFilter!=='normal'} onClick={()=>setSelectingContacts(true)} className="px-3 py-2 rounded-lg bg-[#202C33] text-xs font-medium">Select contacts</button>:<>
                 <span className="text-xs font-semibold">{picked.length} selected</span>
                 <button type="button" onClick={()=>setSelectedContacts(selectable.every(c=>selectedContacts.includes(c.contactUid))?[]:selectable.map(c=>c.contactUid))} className="px-2 py-2 rounded-lg bg-[#202C33] text-xs">{selectable.length&&selectable.every(c=>selectedContacts.includes(c.contactUid))?'Deselect all':'Select all'}</button>
                 <button aria-label="Cancel contact selection" type="button" onClick={()=>{setSelectingContacts(false);setSelectedContacts([]);}} className="p-2"><X size={18}/></button>
@@ -789,7 +805,7 @@ function PaksapWorkspace() {
             </div>}
             {/* List Body */}
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#2A3942]/60">
-              {navTab==='chats'&&!filteredContacts.length&&<p className="p-5 text-sm text-[#AEBAC1]">{archivedOnly?'No archived chats.':unreadOnly?'No unread chats.':searchQuery?'No matching contacts.':'Use Connect to start a new conversation.'}</p>}
+              {navTab==='chats'&&!filteredContacts.length&&<p className="p-5 text-sm text-[#AEBAC1]">{inboxFilter==='spam'?'No spam conversations.':inboxFilter==='request'?'No pending message requests.':archivedOnly?'No archived chats.':unreadOnly?'No unread chats.':searchQuery?'No matching contacts.':'Use Connect to start a new conversation.'}</p>}
               {navTab === 'chats' &&
                 filteredContacts.map((c) => {
                   const isSelected = activeContact?.contactUid === c.contactUid;
@@ -1120,7 +1136,7 @@ function PaksapWorkspace() {
 
                   <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
                     <button
-                      disabled={isBlockedByMe}
+                      disabled={isBlockedByMe||isPending}
                       onClick={() => void engine.startCall('video')}
                       aria-label="Start encrypted video call"
                       title={isBlockedByMe ? 'Unblock contact to call' : 'Video Call'}
@@ -1130,7 +1146,7 @@ function PaksapWorkspace() {
                     </button>
 
                     <button
-                      disabled={isBlockedByMe}
+                      disabled={isBlockedByMe||isPending}
                       onClick={() => void engine.startCall('audio')}
                       aria-label="Start encrypted voice call"
                       title={isBlockedByMe ? 'Unblock contact to call' : 'Voice Call'}
@@ -1287,8 +1303,8 @@ function PaksapWorkspace() {
                             if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
                           }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
                           <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
-                            {m.msgType==='text'&&!activeContact.isEchoBot&&!isMine&&<button type="button" aria-label="React to message" title="React to message" onClick={()=>setReactionMessage(reactionMessage===m.id?'':m.id)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Smile size={18}/></button>}
-                            {m.msgType==='text'&&!activeContact.isEchoBot&&isMine&&m.status!=='read'&&m.editState!=='requested'&&editingMessage?.id!==m.id&&<button type="button" aria-label="Edit message before read" title="Edit message before read" onClick={()=>setEditingMessage({id:m.id,text:m.plaintext})} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Pencil size={17}/></button>}
+                            {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&!isMine&&<button type="button" aria-label="React to message" title="React to message" onClick={()=>setReactionMessage(reactionMessage===m.id?'':m.id)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Smile size={18}/></button>}
+                            {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&isMine&&m.status!=='read'&&m.editState!=='requested'&&editingMessage?.id!==m.id&&<button type="button" aria-label="Edit message before read" title="Edit message before read" onClick={()=>setEditingMessage({id:m.id,text:m.plaintext})} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Pencil size={17}/></button>}
                             {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={19} strokeWidth={2.25}/></button>}
                             {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
@@ -1314,7 +1330,16 @@ function PaksapWorkspace() {
                 </div>
 
                 {/* Composer OR WhatsApp Blocked Contact Banner */}
-                {isBlockedByMe ? (
+                {isPending&&!isBlockedByMe ? (
+                  <section aria-label="Message request actions" className="px-3 py-3 bg-[#202C33] border-t border-[#34505b] space-y-2 shrink-0">
+                    <p className="text-sm font-semibold">{activeContact.inbox==='spam'?'Spam conversation':'Message request'}</p>
+                    <p className="text-xs text-[#AEBAC1]">Accept before replying, receiving attachments or taking calls. Declining does not add this person to your block list.</p>
+                    <div className="flex flex-wrap gap-2"><button onClick={()=>void manageRequest('accept')} className="px-3 py-2 rounded-lg bg-[#42dbc0] text-[#0B141A] text-sm font-semibold">Accept</button>
+                    {activeContact.inbox!=='spam'&&<button onClick={()=>void manageRequest('spam')} className="px-3 py-2 rounded-lg bg-[#111B21] text-sm">Mark as spam</button>}
+                    <button onClick={()=>void manageRequest('ignore')} className="px-3 py-2 rounded-lg bg-[#111B21] text-sm">Don't receive again</button>
+                    <button onClick={()=>setBlockModalState({open:true,report:false})} className="px-3 py-2 rounded-lg bg-[#3A2024] text-red-200 text-sm">Block</button></div>
+                  </section>
+                ) : isBlockedByMe ? (
                   <div className="px-4 py-3.5 bg-[#202C33] border-t border-[#2A3942] flex items-center justify-center">
                     <button
                       onClick={() => void engine.unblockUser(activeContact.contactUid)}
@@ -1454,6 +1479,8 @@ function PaksapWorkspace() {
               onOpenBlockModal={(report) => setBlockModalState({ open: true, report })}
               onUnblock={() => void engine.unblockUser(activeContact.contactUid)}
               onClearChat={engine.clearCurrentChat}
+              onMarkSpam={activeContact.isEchoBot||isBlockedByMe||isPending?undefined:()=>void manageRequest('spam')}
+              onDeclineMessages={activeContact.isEchoBot||isBlockedByMe?undefined:()=>void manageRequest('ignore')}
               onDeleteContact={activeContact.isEchoBot || !engine.firebaseUser ? undefined : async () => {
                 if (!window.confirm('Remove this contact? Local history stays on this device and queued delivery pauses until you reconnect the contact.')) return;
                 const result = await engine.deleteContact(activeContact);
@@ -1489,7 +1516,7 @@ function PaksapWorkspace() {
         </nav>
       )}
 
-      {forwardContacts&&<div className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"><section role="dialog" aria-label="Forward contacts" className="w-full max-w-md max-h-[85dvh] overflow-auto bg-[#111B21] border border-[#34505b] rounded-xl p-4"><header className="flex items-center justify-between mb-2"><h2 className="font-semibold">Forward {picked.length} contacts</h2><button type="button" aria-label="Close forward contacts" onClick={()=>setForwardContacts(false)} className="p-2"><X/></button></header>{engine.contacts.filter(c=>!c.isEchoBot&&!engine.blockedUidSet.has(c.contactUid)).map(c=><button type="button" disabled={bulkBusy} key={c.contactUid} onClick={()=>void forwardSelected(c.contactUid)} className="w-full p-3 text-left border-b border-[#34505b] rounded-lg hover:bg-[#202C33]">{c.alias}</button>)}</section></div>}
+      {forwardContacts&&<div className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"><section role="dialog" aria-label="Forward contacts" className="w-full max-w-md max-h-[85dvh] overflow-auto bg-[#111B21] border border-[#34505b] rounded-xl p-4"><header className="flex items-center justify-between mb-2"><h2 className="font-semibold">Forward {picked.length} contacts</h2><button type="button" aria-label="Close forward contacts" onClick={()=>setForwardContacts(false)} className="p-2"><X/></button></header>{engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=><button type="button" disabled={bulkBusy} key={c.contactUid} onClick={()=>void forwardSelected(c.contactUid)} className="w-full p-3 text-left border-b border-[#34505b] rounded-lg hover:bg-[#202C33]">{c.alias}</button>)}</section></div>}
       {quickBackup&&!engine.isLinkedPcSession&&!engine.isAppLocked&&<Suspense fallback={null}><QuickBackupPanel ownerId={engine.profile.uid} initialMode={quickBackup} onClose={()=>setQuickBackup(null)}/></Suspense>}
       {showChatExport&&activeContact&&!engine.isAppLocked&&<Suspense fallback={null}><ChatExportDialog messages={currentMessages} me={engine.activeUid} peer={activeContact.contactUid} name={activeContact.alias} onClose={()=>setShowChatExport(false)}/></Suspense>}
       {/* Modals & Live Call Viewport */}
@@ -1547,7 +1574,7 @@ function PaksapWorkspace() {
         )}
       </Suspense>
 
-      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel key={engine.activeUid} owner={engine.activeUid} ownerName={engine.profile.displayName} contacts={engine.contacts.filter(c=>!c.isEchoBot&&!engine.blockedUidSet.has(c.contactUid)).map(c=>({uid:c.contactUid,name:c.alias}))} signTicket={engine.signGroupTicket} queueUpdate={engine.sendManagedGroupUpdate} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers} refreshIceServers={engine.refreshCallIce}/></Suspense>}
+      {showGroups&&engine.activeUid&&!engine.isAppLocked&&!engine.activeCall&&<Suspense fallback={null}><GroupCallsPanel key={engine.activeUid} owner={engine.activeUid} ownerName={engine.profile.displayName} contacts={engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=>({uid:c.contactUid,name:c.alias}))} signTicket={engine.signGroupTicket} queueUpdate={engine.sendManagedGroupUpdate} initialInvite={groupInvite} onClose={()=>setShowGroups(false)} send={engine.sendGroupSignal} subscribe={engine.subscribeGroupEvents} iceServers={engine.groupIceServers} refreshIceServers={engine.refreshCallIce}/></Suspense>}
 
       {engine.activeCall && (
           <Suspense fallback={null}>

@@ -158,6 +158,7 @@ window.ownedCreateTest = async () => {
 window.ownedLoginForLayout=async()=>{
   const user=await authenticateOwned({username:'browser_fixture',displayName:'Browser Fixture',password:'Fixture-only passphrase 2026'},false);
   await mutateOwnedWorkspace(user,w=>({...w,calls:[{id:'fixture-log-one',ownerId:user.uid,peerUid:'echo_vault_bot',peerName:'Echo fixture',mediaType:'audio',direction:'incoming',outcome:'missed',durationSeconds:0,sasCode:'',createdAtMs:Date.now()},{id:'fixture-log-two',ownerId:user.uid,peerUid:'echo_vault_bot',peerName:'Second fixture',mediaType:'video',direction:'outgoing',outcome:'connected',durationSeconds:15,sasCode:'',createdAtMs:Date.now()-1000}]}));
+  await mutateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts,...['Decline','Accept'].map((name,index)=>({id:'pk_request_fixture_'+index,ownerId:user.uid,contactUid:'pk_request_fixture_'+index,alias:name+' request fixture',paksapCode:'PK-REQUEST'+index,verifiedFingerprint:'',isVerified:false,isMuted:false,inbox:'request'}))]}));
   return user;
 };
 window.ownedRestoreTest = async () => {
