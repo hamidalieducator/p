@@ -377,6 +377,7 @@ function PaksapWorkspace() {
           onHangup={engine.hangupCall}
           onToggleMic={engine.toggleMic}
           onToggleCamera={engine.toggleCamera}
+          onSwitchCamera={engine.switchCamera} cameraFacing={engine.cameraFacing} cameraSwitching={engine.cameraSwitching} cameraNotice={engine.cameraNotice}
           onToggleSpeaker={engine.toggleSpeaker}
           onToggleScreenShare={() => void engine.toggleScreenShare()}
           onUpgradeToVideo={() => void engine.upgradeToVideo()}
@@ -1709,6 +1710,7 @@ function PaksapWorkspace() {
         onHangup={engine.hangupCall}
         onToggleMic={engine.toggleMic}
         onToggleCamera={engine.toggleCamera}
+          onSwitchCamera={engine.switchCamera} cameraFacing={engine.cameraFacing} cameraSwitching={engine.cameraSwitching} cameraNotice={engine.cameraNotice}
         onToggleSpeaker={engine.toggleSpeaker}
         onToggleScreenShare={() => void engine.toggleScreenShare()}
         onUpgradeToVideo={() => void engine.upgradeToVideo()}

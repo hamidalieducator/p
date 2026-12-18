@@ -1,11 +1,12 @@
 import {MonogramAvatar} from './MonogramAvatar';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {useEffect,useRef,useState} from 'react';
-import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X,Trash2,Check} from './PaksapIcons';
+import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,SwitchCamera,X,Trash2,Check} from './PaksapIcons';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
 import {deleteLocalMessage} from '../services/localEncryptedHistory';
 import {copyChatText} from '../services/chatExport';
 import {shareText} from '../services/shareText';
+import {changeCamera,cameraFacingOf,oppositeFacing,type CameraFacing} from '../services/cameraSwitch';
 import {isManagedGroup,newGroupRoomId,groupRoom,saveSavedGroup,loadSavedGroups,MAX_GROUP_MEMBERS,type SavedGroup as Group,type ManagedGroup,type GroupMember,type GroupUpdate} from '../services/managedGroups';
 type ConnectedPeer={uid:string;name:string;stream:MediaStream|null;status:string};
 type PeerConnection={pc:RTCPeerConnection;video:RTCRtpSender|null;remote:MediaStream;queued:RTCIceCandidateInit[]};
@@ -40,6 +41,8 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   const [local,setLocal]=useState<MediaStream|null>(null);
   const [mic,setMic]=useState(true);
   const [camera,setCamera]=useState(false);
+  const [facing,setFacing]=useState<CameraFacing>('user');
+  const cameraBusyRef=useRef(false);
   const [copied,setCopied]=useState(false);
   const [shareNotice,setShareNotice]=useState('');
   const [shareFallback,setShareFallback]=useState('');
@@ -127,7 +130,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
     for(const {pc} of pcs.current.values()){pc.ontrack=null;pc.onconnectionstatechange=null;pc.close();}
     pcs.current.clear();pending.current.clear();
     localRef.current?.getTracks().forEach(t=>t.stop());localRef.current=null;
-    if(!dead.current){setLocal(null);setPeers([]);setRoom(null);setStatus('idle');setCamera(false);setMic(true);setBusy(false);}
+    if(!dead.current){setLocal(null);setPeers([]);setRoom(null);setStatus('idle');setCamera(false);setFacing('user');cameraBusyRef.current=false;setMic(true);setBusy(false);}
   };
   useEffect(()=>{
     dead.current=false;
@@ -252,20 +255,32 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
     else if(result==='unavailable'){setShareFallback(url.toString());setShareNotice('Copy the link below manually.');}
   };
   const toggleCamera=async()=>{
-    if(!localRef.current||!roomRef.current||busy)return;
-    const current=generation.current;setBusy(true);setError('');
+    if(!localRef.current||!roomRef.current||busy||cameraBusyRef.current)return;
+    const current=generation.current;cameraBusyRef.current=true;setBusy(true);setError('');
     try{
       if(camera){for(const p of pcs.current.values())await p.video?.replaceTrack(null);for(const t of localRef.current.getVideoTracks()){localRef.current.removeTrack(t);t.stop();}setCamera(false);}
       else{
-        const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:24}},audio:false});
+        const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:24},facingMode:{ideal:facing}},audio:false});
         if(current!==generation.current||!localRef.current){stream.getTracks().forEach(t=>t.stop());return;}
-        const track=stream.getVideoTracks()[0];localRef.current.addTrack(track);
+        const track=stream.getVideoTracks()[0];localRef.current.addTrack(track);setFacing(cameraFacingOf(track)||facing);
         for(const p of pcs.current.values()){if(!p.video)continue;await p.video.replaceTrack(track);const params=p.video.getParameters();if(params.encodings?.length){params.encodings[0].maxBitrate=350000;await p.video.setParameters(params).catch(()=>{});}}
         setCamera(true);
       }
       if(localRef.current)setLocal(new MediaStream(localRef.current.getTracks()));
     }catch(e){setError(e instanceof Error?e.message:'Camera could not be enabled.');}
-    finally{if(current===generation.current)setBusy(false);}
+    finally{if(current===generation.current){cameraBusyRef.current=false;setBusy(false);}}
+  };
+  const switchCamera=async()=>{
+    const stream=localRef.current,room=roomRef.current,epoch=generation.current;
+    if(!stream||!room||!camera||cameraBusyRef.current||busy||status!=='joined')return;
+    const previous=cameraFacingOf(stream.getVideoTracks()[0])||facing;
+    cameraBusyRef.current=true;setBusy(true);setError('');
+    const current=()=>generation.current===epoch&&localRef.current===stream&&roomRef.current===room;
+    try{
+      const result=await changeCamera({stream,senders:()=>[...pcs.current.values()].map(p=>p.video).filter((sender):sender is RTCRtpSender=>!!sender),currentFacing:previous,targetFacing:oppositeFacing(previous),quality:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:24}},isCurrent:current});
+      if(!current()||result.cancelled)return;
+      setLocal(new MediaStream(stream.getTracks()));setFacing(result.facing);setCamera(Boolean(result.track));if(result.notice)setError(result.notice);
+    }finally{if(current()){cameraBusyRef.current=false;setBusy(false);}}
   };
   return <div role="dialog" aria-modal="true" aria-label="Group calls" className="fixed inset-0 z-[80] bg-black/70 flex items-stretch sm:items-center justify-center sm:p-5">
     <div className="bg-[#101F25] border border-[#36515A] w-full max-w-3xl sm:rounded-2xl flex flex-col min-h-0 max-h-full text-[#E9EDEF] shadow-2xl">
@@ -294,7 +309,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
           <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. Managed group data and pending updates are encrypted on member devices. Delivery requires both devices to be connected. Large live calls need conferencing infrastructure.</p>
         </>}
       </div>
-      {room&&<footer className="flex items-center justify-center gap-3 border-t border-[#36515A] p-4"><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer>}
+      {room&&<footer className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-[#36515A] p-4"><button type="button" onClick={()=>{const next=!mic;localRef.current?.getAudioTracks().forEach(t=>t.enabled=next);setMic(next);}} aria-label={mic?'Mute microphone':'Unmute microphone'} className="rounded-full p-3 bg-[#253C43]">{mic?<Mic/>:<MicOff/>}</button><button type="button" disabled={busy||status!=='joined'} onClick={()=>void toggleCamera()} aria-label={camera?'Turn camera off':'Turn camera on'} className="rounded-full p-3 bg-[#253C43] disabled:opacity-50">{camera?<Video/>:<VideoOff/>}</button><button type="button" disabled={busy||!camera||status!=='joined'} onClick={()=>void switchCamera()} aria-label={facing==='user'?'Switch to back camera':'Switch to front camera'} className="rounded-full px-3 py-3 flex items-center gap-1.5 bg-[var(--ps-control)] text-[var(--ps-accent)] disabled:opacity-40"><SwitchCamera size={21}/><span className="text-xs font-semibold">{facing==='user'?'Back':'Front'}</span></button><button type="button" onClick={()=>reset()} className="rounded-full px-5 py-3 bg-red-600 font-semibold flex gap-2 items-center"><PhoneOff size={20}/> Leave</button></footer>}
     </div>
   </div>;
 }

@@ -19,10 +19,11 @@ import {
   LayoutGrid,
   Focus,
   Signal,
-  MessageSquare, Move,
+  MessageSquare, Move, SwitchCamera,
 } from './PaksapIcons';
 import { ActiveCallSession } from '../types/paksap';
 import { formatCallRate, type CallStats } from '../services/callQuality';
+import {cameraFacingOf,type CameraFacing} from '../services/cameraSwitch';
 
 interface CallOverlayProps {
   call: ActiveCallSession | null;
@@ -34,6 +35,10 @@ interface CallOverlayProps {
   onHangup: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onSwitchCamera?:()=>void;
+  cameraFacing?:CameraFacing;
+  cameraSwitching?:boolean;
+  cameraNotice?:string;
   onToggleSpeaker: () => void;
   onToggleScreenShare: () => void;
   onUpgradeToVideo: () => void;
@@ -49,7 +54,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   onDeclineCall,
   onHangup,
   onToggleMic,
-  onToggleCamera,
+  onToggleCamera,onSwitchCamera,cameraFacing='user',cameraSwitching=false,cameraNotice='',
   onToggleSpeaker,
   onToggleScreenShare,
   onUpgradeToVideo,
@@ -307,6 +312,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const isVideo = call.mediaType === 'video';
   const hasRemoteVideoTrack = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0);
   const hasLocalVideoTrack = Boolean(localStream?.getVideoTracks().length && (!call.isCameraOff || call.isScreenSharing));
+  const currentFacing=cameraFacingOf(localStream?.getVideoTracks()[0])||cameraFacing;
+  const cameraTarget=currentFacing==='user'?'back':'front';
   const videoStage=isVideo||hasRemoteVideoTrack||call.isScreenSharing;
 
   return (
@@ -445,7 +452,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <button type="button" className="paksap-video-tile" data-video-tile="local"
               aria-label={videoLayout==='focus'&&focusedVideo==='local'?'Swap to other participant':'Enlarge your video'} onClick={()=>selectVideo('local')}>
               {hasLocalVideoTrack?<video ref={localVideoRef} autoPlay playsInline muted
-                className={`paksap-call-video ${call.isScreenSharing?'':'-scale-x-100'}`} />:(
+                className={`paksap-call-video ${call.isScreenSharing||currentFacing==='environment'?'':'-scale-x-100'}`} />:(
                 <div className="paksap-video-placeholder"><VideoOff className="w-7 h-7"/><span>Camera off</span></div>
               )}
               <span className="paksap-video-label">You</span>
@@ -503,6 +510,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
       {/* Bottom Call Controls Bar */}
       <footer className="relative z-20 px-2 sm:px-6 py-3 bg-gradient-to-t from-black/90 via-black/70 to-transparent flex flex-col items-center justify-center gap-2">
+        {cameraNotice&&<p role="status" className="max-w-sm text-center text-xs text-[#E9EDEF] rounded-xl bg-[#202C33] px-3 py-2">{cameraNotice}</p>}
         {screenShareNotice&&<p role="status" className="max-w-sm text-center text-xs text-[#E9EDEF] rounded-xl bg-[#202C33] px-3 py-2">{screenShareNotice}</p>}
         <div className="flex flex-wrap justify-center max-w-full items-center gap-1 sm:gap-4 bg-[#111B21]/95 border border-[#2A3942] rounded-2xl px-2 sm:px-4 py-3">
           <button
@@ -520,7 +528,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           {isVideo ? (
             <button
               onClick={onToggleCamera}
-              disabled={call.isScreenSharing}
+              disabled={call.isScreenSharing||cameraSwitching}
               title={call.isScreenSharing?'Stop screen sharing to change camera':''}
               aria-label={call.isCameraOff ? 'Turn camera on' : 'Turn camera off'}
               className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
@@ -542,8 +550,16 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             </button>
           )}
 
+          {isVideo&&onSwitchCamera&&<button type="button" onClick={onSwitchCamera}
+            aria-label={'Switch to '+cameraTarget+' camera'} title={call.isScreenSharing?'Stop screen sharing before switching camera':call.isCameraOff?'Turn the camera on first':'Switch to '+cameraTarget+' camera'}
+            disabled={cameraSwitching||call.isScreenSharing||call.isCameraOff||!hasLocalVideoTrack||call.status!=='connected'}
+            className="min-w-[44px] min-h-[44px] px-2 flex items-center justify-center gap-1 rounded-xl bg-[var(--ps-control)] text-[var(--ps-accent)] hover:bg-[var(--ps-raised)] disabled:opacity-40">
+            <SwitchCamera size={21}/><span className="text-[11px] font-semibold">{cameraSwitching?'Switching…':cameraTarget==='back'?'Back':'Front'}</span>
+          </button>}
+
           <button
             onClick={()=>{
+              if(cameraSwitching)return;
               if(typeof navigator.mediaDevices?.getDisplayMedia!=='function'&&!call.isScreenSharing){setScreenShareNotice('Screen sharing is not supported by this browser. You can receive shared screens here; use a compatible desktop browser to share yours.');return;}
               if(!isVideo&&!call.isScreenSharing){setScreenShareNotice('Switch to video before sharing your screen.');return;}
               if(call.status!=='connected'){setScreenShareNotice('Wait for the call to connect first.');return;}

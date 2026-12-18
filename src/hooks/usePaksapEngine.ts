@@ -10,6 +10,7 @@ import {
 import {PROFILE_MEDIA_PREFIX,parseProfileMedia,validProfilePicture,type ProfileMedia} from '../services/profileMedia';
 import { notifyDevice, clearCallNotification, configureBackgroundCalls, backgroundPushStatus, disableBackgroundCalls } from '../services/deviceNotifications';
 import { HD_CAMERA, EMPTY_CALL_STATS, configureVideoQuality, summarizeCallStats, type CallStats, type CallStatsHistory } from '../services/callQuality';
+import {changeCamera,cameraFacingOf,oppositeFacing,type CameraFacing} from '../services/cameraSwitch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActiveCallSession,
@@ -166,6 +167,10 @@ export function usePaksapEngine() {
   // WebRTC & Call State
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [cameraFacing,setCameraFacing]=useState<CameraFacing>('user');
+  const [cameraSwitching,setCameraSwitching]=useState(false);
+  const [cameraNotice,setCameraNotice]=useState('');
+  const cameraOperation=useRef<symbol|null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [callStats, setCallStats] = useState<CallStats>(EMPTY_CALL_STATS);
 
@@ -327,6 +332,7 @@ export function usePaksapEngine() {
     callEphPrivRef.current = null;
     callFrameKeyRef.current = null;
     roomTargetPeerIdRef.current = '';
+    cameraOperation.current=null;setCameraSwitching(false);setCameraFacing('user');setCameraNotice('');
     setLocalStream(null);
     setRemoteStream(null);
     setCallStats(EMPTY_CALL_STATS);
@@ -2575,6 +2581,7 @@ export function usePaksapEngine() {
     }
 
     localStreamRef.current = stream;
+    setCameraFacing(cameraFacingOf(stream.getVideoTracks()[0])||'user');
     setLocalStream(stream);
 
     const ephCall = await generateEphemeralCallKey();
@@ -2720,6 +2727,7 @@ export function usePaksapEngine() {
 
     if(activeCallRef.current?.callId!==call.callId||acceptingCallRef.current!==call.callId){stream.getTracks().forEach(t=>t.stop());return;}
     localStreamRef.current = stream;
+    setCameraFacing(cameraFacingOf(stream.getVideoTracks()[0])||'user');
     setLocalStream(stream);
 
     try {
@@ -2874,6 +2882,7 @@ export function usePaksapEngine() {
       }
     }
     localStreamRef.current = stream;
+    setCameraFacing(cameraFacingOf(stream.getVideoTracks()[0])||'user');
     setLocalStream(stream);
 
     const pc = new RTCPeerConnection({ iceServers: await refreshCallIce() });
@@ -2936,13 +2945,43 @@ export function usePaksapEngine() {
     setActiveCall((prev) => (prev ? { ...prev, isMicMuted: nextMuted } : null));
   };
 
+  const cameraSenders=()=>{
+    const peers=[pcRef.current,loopbackPcRef.current].filter((pc):pc is RTCPeerConnection=>!!pc);
+    return peers.flatMap(pc=>pc.getTransceivers().filter(t=>t.sender.track?.kind==='video'||(t.receiver.track.kind==='video'&&t.direction!=='recvonly'&&t.direction!=='inactive')).map(t=>t.sender));
+  };
+
+  const chooseCamera=async(target:CameraFacing,currentFacing:CameraFacing)=>{
+    const pc=pcRef.current,call=activeCallRef.current,stream=localStreamRef.current;
+    if(!pc||!call||!stream||call.status!=='connected'||cameraOperation.current||screenShareBusyRef.current||screenStreamRef.current)return;
+    if(!cameraSenders().length){setCameraNotice('This call has no outgoing video connection. Start a video call first.');return;}
+    const operation=Symbol();cameraOperation.current=operation;setCameraSwitching(true);setCameraNotice('');
+    const current=()=>cameraOperation.current===operation&&pcRef.current===pc&&activeCallRef.current?.callId===call.callId&&localStreamRef.current===stream;
+    try{
+      const result=await changeCamera({stream,senders:cameraSenders,currentFacing,targetFacing:target,quality:HD_CAMERA,isCurrent:current});
+      if(!current()||result.cancelled)return;
+      setCameraFacing(result.facing);setLocalStream(new MediaStream(stream.getTracks()));
+      setActiveCall(prev=>prev?.callId===call.callId?{...prev,isCameraOff:!result.track?.enabled}:prev);
+      setCameraNotice(result.notice||'');
+      if(result.track)for(const connection of [pcRef.current,loopbackPcRef.current])if(connection)void configureVideoQuality(connection);
+    }finally{
+      if(cameraOperation.current===operation){cameraOperation.current=null;setCameraSwitching(false);}
+    }
+  };
+  const switchCamera=()=>{
+    const call=activeCallRef.current,track=localStreamRef.current?.getVideoTracks().find(t=>t.readyState==='live');
+    if(!call||call.isCameraOff||!track)return;
+    const facing=cameraFacingOf(track)||cameraFacing;
+    void chooseCamera(oppositeFacing(facing),facing);
+  };
   const toggleCamera = () => {
-    const stream = localStreamRef.current;
-    if (!stream) return;
-    const nextOff = !activeCallRef.current?.isCameraOff;
-    stream.getVideoTracks().forEach((t) => {
-      t.enabled = !nextOff;
-    });
+    const stream = localStreamRef.current,call=activeCallRef.current;
+    if (!stream||!call||cameraOperation.current||screenShareBusyRef.current||screenStreamRef.current) return;
+    const nextOff = !call.isCameraOff;
+    if(!nextOff&&!stream.getVideoTracks().some(t=>t.readyState==='live')){
+      void chooseCamera(cameraFacing,cameraFacing);return;
+    }
+    stream.getVideoTracks().forEach((t) => {t.enabled = !nextOff;});
+    setCameraNotice('');
     setActiveCall((prev) => (prev ? { ...prev, isCameraOff: nextOff } : null));
   };
 
@@ -2953,7 +2992,7 @@ export function usePaksapEngine() {
   const toggleScreenShare = async () => {
     const pc=pcRef.current,call=activeCallRef.current;
     if(!pc||!call||call.status!=='connected'){setAuthError('Connect the call before sharing your screen.');return;}
-    if(screenShareBusyRef.current)return;
+    if(screenShareBusyRef.current||cameraOperation.current)return;
     // Only replace a negotiated video sender: adding an unnegotiated sender
     // would falsely show sharing without delivering frames to the other peer.
     const sender=pc.getTransceivers().find(t=>t.receiver.track.kind==='video'&&(t.currentDirection==='sendrecv'||t.currentDirection==='sendonly'))?.sender;
@@ -3004,6 +3043,7 @@ export function usePaksapEngine() {
     try {
       const vidStream = await navigator.mediaDevices.getUserMedia({ video: HD_CAMERA });
       const vidTrack = vidStream.getVideoTracks()[0];
+      setCameraFacing(cameraFacingOf(vidTrack)||'user');
       localStreamRef.current?.addTrack(vidTrack);
       pc.addTrack(vidTrack, localStreamRef.current || vidStream);
       void configureVideoQuality(pc);
@@ -3491,6 +3531,7 @@ export function usePaksapEngine() {
     startDirectRoom,subscribeGroupEvents,sendGroupSignal,groupIceServers,refreshCallIce,signGroupTicket,sendManagedGroupUpdate,
     toggleMic,
     toggleCamera,
+    switchCamera,cameraFacing,cameraSwitching,cameraNotice,
     toggleSpeaker,
     toggleScreenShare,
     upgradeToVideo,

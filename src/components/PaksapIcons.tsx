@@ -91,3 +91,5 @@ export const Volume2=refined(BaseVolume2);
 export const VolumeX=refined(BaseVolumeX);
 export const X=refined(signature("X",["M6 6l12 12M18 6 6 18"]));
 export const XCircle=refined(BaseXCircle);
+
+export const SwitchCamera=refined(signature("SwitchCamera",["M4 7h3l2-2h6l2 2h3l1 1v11H3V8Z","M8 12a4 4 0 0 1 7-2l1 2m0 0v-3m0 3h-3","M16 14a4 4 0 0 1-7 2l-1-2m0 0v3m0-3h3"]));
