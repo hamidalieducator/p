@@ -64,9 +64,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [videoLayout, setVideoLayout] = useState<'focus'|'split'>('focus');
   const [focusedVideo, setFocusedVideo] = useState<'remote'|'local'>('remote');
   const [showNetworkDetails, setShowNetworkDetails] = useState(false);
+  const [screenShareNotice,setScreenShareNotice]=useState('');
+  const screenCaptureAvailable=typeof navigator.mediaDevices?.getDisplayMedia==='function';
   useEffect(()=>{
     setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);
-    setShowSasInfo(false);setShowNetworkDetails(false);
+    setShowSasInfo(false);setShowNetworkDetails(false);setScreenShareNotice('');
   },[call?.callId]);
   const connectionQuality=callStats.quality;
   const networkLabel=connectionQuality==='good'?'Good connection':connectionQuality==='weak'?'Weak connection':'Measuring connection';
@@ -484,7 +486,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       </div>
 
       {/* Bottom Call Controls Bar */}
-      <footer className="relative z-20 px-2 sm:px-6 py-3 bg-gradient-to-t from-black/90 via-black/70 to-transparent flex items-center justify-center">
+      <footer className="relative z-20 px-2 sm:px-6 py-3 bg-gradient-to-t from-black/90 via-black/70 to-transparent flex flex-col items-center justify-center gap-2">
+        {screenShareNotice&&<p role="status" className="max-w-sm text-center text-xs text-[#E9EDEF] rounded-xl bg-[#202C33] px-3 py-2">{screenShareNotice}</p>}
         <div className="flex flex-wrap justify-center max-w-full items-center gap-1 sm:gap-4 bg-[#111B21]/95 border border-[#2A3942] rounded-2xl px-2 sm:px-4 py-3">
           <button
             onClick={onToggleSpeaker}
@@ -524,7 +527,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           )}
 
           <button
-            onClick={onToggleScreenShare}
+            onClick={()=>{
+              if(!screenCaptureAvailable&&!call.isScreenSharing){setScreenShareNotice('This browser cannot capture the phone screen. You can receive shared screens here; use a compatible desktop browser to share yours.');return;}
+              if(!isVideo&&!call.isScreenSharing){setScreenShareNotice('Switch to video before sharing your screen.');return;}
+              if(call.status!=='connected'){setScreenShareNotice('Wait for the call to connect first.');return;}
+              setScreenShareNotice('');onToggleScreenShare();
+            }}
+            title={screenCaptureAvailable?'Share screen':'Screen capture is unavailable in this browser'}
             aria-label={call.isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
             className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
               call.isScreenSharing

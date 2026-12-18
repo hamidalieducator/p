@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createECDH,randomBytes} from 'node:crypto';
+import {BackgroundCallPush,validPushSubscription} from '../src/server/backgroundCallPush';
+test('background push permits only opted-in, valid sessions and known non-blocked contacts, without file or sender metadata',async()=>{
+  const db=new DatabaseSync(':memory:');let now=1000000;
+  db.exec('CREATE TABLE account_sessions(owner TEXT,session_id TEXT,expires_at INTEGER)');
+  db.prepare('INSERT INTO account_sessions VALUES(?,?,?)').run('bob','session1',now+60000);
+  const pair=createECDH('prime256v1');pair.generateKeys();
+  const sub={endpoint:'https://fcm.googleapis.com/fcm/send/mock-subscription',keys:{p256dh:pair.getPublicKey().toString('base64url'),auth:randomBytes(16).toString('base64url')}};
+  const calls:any[]=[];
+  const store=new BackgroundCallPush(db,()=>now,(async (...args:unknown[])=>{calls.push(args);return {statusCode:201,body:'',headers:{}};}) as any);
+  assert.equal(store.publicKey.length,87);
+  assert.ok(validPushSubscription(sub));
+  for(const endpoint of ['https://localhost/internal','http://fcm.googleapis.com/token','https://fcm.googleapis.com.evil.test/token','https://u@fcm.googleapis.com/token','https://fcm.googleapis.com:8443/token'])assert.equal(validPushSubscription({...sub,endpoint}),false);
+  assert.equal(store.subscribe('bob','bad-session',sub,['alice'],[]),false);
+  assert.equal(store.subscribe('bob','session1',sub,['alice','carol'],['carol']),true);
+  assert.equal(store.wake('carol','bob','call_unknown'),false);
+  assert.equal(store.wake('eve','bob','call_unknown'),false);
+  assert.equal(store.wake('alice','bob','call_test'),true);
+  assert.equal(store.wake('alice','bob','call_repeat'),false);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(calls.length,1);assert.deepEqual(JSON.parse(calls[0][1]),{kind:'paksap-call',callId:'call_test',expiresAt:now+30000});
+  assert.equal(calls[0][2].TTL,30);
+  assert.ok(store.wake('alice','bob','','file'));assert.equal(store.wake('alice','bob','','file'),false);
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(JSON.parse(calls[1][1]),{kind:'paksap-file',expiresAt:now+120000});
+  // A restart preserves the server key and subscription, but a revoked login cannot ring.
+  const restarted=new BackgroundCallPush(db,()=>now,((...args:unknown[])=>{calls.push(args);return Promise.resolve({statusCode:201,body:'',headers:{}});}) as any);
+  assert.equal(restarted.publicKey,store.publicKey);
+  restarted.sync('bob',['alice'],['alice']);now+=21000;
+  assert.equal(restarted.wake('alice','bob','call_blocked'),false);
+  restarted.sync('bob',['alice'],[]);
+  db.exec('DELETE FROM account_sessions');
+  assert.equal(restarted.wake('alice','bob','call_revoked'),false);
+  assert.equal(calls.length,2);await new Promise(r=>setImmediate(r));db.close();
+});

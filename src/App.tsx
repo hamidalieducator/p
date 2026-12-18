@@ -15,7 +15,6 @@ import {
   Square,
   Check,
   CheckCheck,
-  Clock,
   ShieldCheck,
   ArrowLeft,
   Copy,
@@ -66,7 +65,7 @@ function parseFileMessagePayload(plaintext: string): { name: string; size: numbe
   if (!plaintext.startsWith(prefix)) return null;
   try {
     const value = JSON.parse(plaintext.slice(prefix.length)) as { name?: unknown; size?: unknown; mimeType?: unknown; version?: unknown };
-    if (value.version === 1 && typeof value.name === 'string' && Number.isSafeInteger(value.size) && Number(value.size) > 0) {
+    if ((value.version === 1 || value.version === 2) && typeof value.name === 'string' && Number.isSafeInteger(value.size) && Number(value.size) > 0) {
       return { name: value.name, size: Number(value.size), mimeType: typeof value.mimeType === 'string' ? value.mimeType : 'application/octet-stream' };
     }
   } catch { /* invalid attachment manifest */ }
@@ -1216,7 +1215,7 @@ function PaksapWorkspace() {
                             {isMine && (
                               <span className="inline-flex items-center">
                                 {m.voiceRecallState ? null : m.status === 'queued' ? (
-                                  <span title="Saved on this device; PAKSAP sends automatically when both devices can connect" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 shrink-0" /> {pendingMessageLabel}</span>
+                                  <span title="Saved on this device; PAKSAP sends automatically when both devices can connect" className="inline-flex items-center gap-1"><Check className="w-3.5 h-3.5 shrink-0" /> {pendingMessageLabel}</span>
                                 ) : m.status === 'read' && engine.profile?.readReceipts ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
                                 ) : m.status === 'delivered' || m.status === 'read' ? (
@@ -1289,7 +1288,7 @@ function PaksapWorkspace() {
                       onClick={() => {setEmojiOpen(false);fileInputRef.current?.click();}}
                       disabled={isSending || isRecordingVoice}
                       aria-label="Attach file"
-                      title="Attach any file type (up to 5 GB)"
+                      title="Attach any file type (up to 1 TB, depending on free storage)"
                       className="paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
                     >
                       <Paperclip className="w-5 h-5" />

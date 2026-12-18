@@ -3,7 +3,7 @@ import {
   signCallPayload,
   deriveCallSessionSecrets
 } from '../crypto/paksapCallCrypto';
-import { notifyDevice, clearCallNotification } from '../services/deviceNotifications';
+import { notifyDevice, clearCallNotification, configureBackgroundCalls, backgroundPushStatus, disableBackgroundCalls } from '../services/deviceNotifications';
 import { explainGoogleAuthError } from '../services/accountForm';
 import { HD_CAMERA, EMPTY_CALL_STATS, configureVideoQuality, summarizeCallStats, type CallStats, type CallStatsHistory } from '../services/callQuality';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -73,7 +73,7 @@ import {
   getDeterministicConvId,
 } from '../services/paksapPrivacy';
 import type { PcPairedPollPayload } from '../components/AuthGate';
-import { createEncryptedFileManifest, encryptFileChunk, encodeEncryptedChunk, storeEncryptedFileChunk, readEncryptedFileChunk, downloadEncryptedFile, clearLocalFiles, deleteEncryptedFile, isValidFileManifest, verifyEncryptedFileChunk, freezeFileManifest, fileChunkSize, MAX_FILE_CHUNKS, LEGACY_MAX_FILE_BYTES, type PaksapFileManifest } from '../services/paksapFileTransfer';
+import { createEncryptedFileManifest, encryptFileChunk, encodeEncryptedChunk, storeEncryptedFileChunk, readEncryptedFileChunk, receivedFilePrefix, downloadEncryptedFile, clearLocalFiles, deleteEncryptedFile, isValidFileManifest, verifyEncryptedFileChunk, freezeFileManifest, fileChunkSize, MAX_FILE_CHUNKS, LEGACY_MAX_FILE_BYTES, type PaksapFileManifest } from '../services/paksapFileTransfer';
 import {prepareLocalFileDownload} from '../services/localFileDownload';
 import { P2PDataChannelTransport, type P2PIncomingSignal } from '../services/p2pDataChannel';
 import { readLocalMessages, saveLocalMessage, clearLocalHistory, deleteLocalMessage, mutateLocalMessage } from '../services/localEncryptedHistory';
@@ -94,7 +94,9 @@ type PaksapP2PPacket =
   | { kind: 'paksap:message:v1'; envelope: EncryptedMessageEnvelope }
   | { kind: 'paksap:receipt:v1'; messageId: string; status: 'delivered' | 'read' }
   | { kind: 'paksap:file-chunk:v1'; conversationId: string; senderUid: string; recipientUid: string; fileId: string; index: number; chunkCount: number; data: string }
-  | { kind: 'paksap:file-ack:v1'; fileId: string; index: number };
+  | { kind: 'paksap:file-ack:v1'; fileId: string; index: number }
+  | {kind:'paksap:file-resume:v1';fileId:string;requestId:string;chunkCount:number}
+  | {kind:'paksap:file-resume-state:v1';fileId:string;requestId:string;next:number};
 
 function isP2PEnvelope(value: unknown): value is EncryptedMessageEnvelope {
   if (!value || typeof value !== 'object') return false;
@@ -239,6 +241,7 @@ export function usePaksapEngine() {
   const incomingFileManifestsRef=useRef(new Map<string,{manifest:PaksapFileManifest;expiresAtMs:number;validUntil:number}>());
   const fileReceiveGenerationRef=useRef(0);
   useEffect(()=>{incomingFileManifestsRef.current.clear();fileReceiveGenerationRef.current++;},[activeUid]);
+  const fileResumeRef=useRef(new Map<string,{peer:string;fileId:string;resolve:(next:number)=>void}>());
   const pendingFileAcksRef = useRef(new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: number }>());
   const rejectPendingFileAcks = (reason: string) => {
     for (const pending of pendingFileAcksRef.current.values()) { window.clearTimeout(pending.timer); pending.reject(new Error(reason)); }
@@ -933,6 +936,27 @@ export function usePaksapEngine() {
       return;
     }
 
+    if(packet.kind==='paksap:file-resume-state:v1'&&!viaRelay){
+      const pending=fileResumeRef.current.get(String(packet.requestId));
+      if(pending&&pending.peer===peerUid&&pending.fileId===packet.fileId&&Number.isSafeInteger(packet.next)&&Number(packet.next)>=0)pending.resolve(Number(packet.next));
+      return;
+    }
+    if(packet.kind==='paksap:file-resume:v1'&&!viaRelay){
+      const fileId=String(packet.fileId),requestId=String(packet.requestId),count=Number(packet.chunkCount);
+      if(!transport?.isConnected(peerUid)||!(/^[A-Za-z0-9_-]{20,32}$/.test(fileId))||!(/^[a-f0-9-]{36}$/.test(requestId))||!Number.isSafeInteger(count)||count<1||count>MAX_FILE_CHUNKS)return;
+      const conversationId=getDeterministicConvId(ownerUid,peerUid);
+      const rows=await readLocalMessages<PaksapLocalMessage>(conversationId,ownerUid);
+      const authorized=rows.some(row=>{
+        const e=row.payload.envelope;
+        if(!row.payload.verifiedSignature||e.senderUid!==peerUid||e.recipientUid!==ownerUid||e.msgType!=='file'||(e.expiresAtMs>0&&e.expiresAtMs<=Date.now()))return false;
+        try{const m=JSON.parse(row.payload.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;return isValidFileManifest(m)&&m.fileId===fileId&&m.chunkCount===count&&m.storagePath===`conversations/${conversationId}/files/${peerUid}/${ownerUid}/${fileId}`;}catch{return false;}
+      });
+      if(!authorized||activeUidRef.current!==ownerUid||blockedUidSetRef.current.has(peerUid)||deletedPeerRef.current.has(peerUid))return;
+      const next=await receivedFilePrefix(conversationId,fileId,count);
+      if(activeUidRef.current===ownerUid&&transport.isConnected(peerUid))transport.send(peerUid,{kind:'paksap:file-resume-state:v1',fileId,requestId,next} satisfies PaksapP2PPacket);
+      return;
+    }
+
     if (packet.kind === 'paksap:file-ack:v1') {
       const fileId = typeof packet.fileId === 'string' ? packet.fileId : '';
       const index = Number(packet.index);
@@ -1086,6 +1110,14 @@ export function usePaksapEngine() {
         return;
       }
       if (activeUidRef.current !== ownerUid) return;
+      if(envelope.msgType==='file'&&navigator.storage?.estimate){
+        const manifest=JSON.parse(decrypted.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
+        const space=await navigator.storage.estimate().catch(()=>undefined);
+        if(space?.quota!==undefined&&space.usage!==undefined&&space.quota-space.usage<manifest.size+manifest.chunkCount*1024){
+          setAuthError('Not enough device storage for an incoming attachment. Free space to receive it.');
+          return;
+        }
+      }
       await saveLocalMessage({
         id: `${ownerUid}:${envelope.id}`, conversationId, createdAt: envelope.createdAtMs, ownerId: ownerUid,
         payload: { envelope: storedEnvelope, plaintext: decrypted.plaintext, verifiedSignature: true, ...(envelope.msgType==='voice_note'?{voiceUnseen:!isViewed}: {}) } satisfies PaksapLocalMessage,
@@ -1248,8 +1280,10 @@ export function usePaksapEngine() {
           invalidateOwnedSession(firebaseUser,type==='account:revoked'?'This login was signed out on another device. Sign in again.':'PAKSAP account authentication failed. Please sign in again.');
           return;
         }
+        if(type==='push:status'){backgroundPushStatus(msg.enabled===true);return;}
         if (type === 'auth:ready') {
           registeredWsRef.current = ws;
+          if(typeof msg.uid==='string')configureBackgroundCalls(msg.uid,msg.pushPublicKey,message=>{if(wsRef.current===ws&&registeredWsRef.current===ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(message));});
           flushOutboxRef.current();
           const peer = activePeerUidRef.current;
           if (peer && peer !== ECHO_BOT_UID && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'presence:query', targetUid: peer }));
@@ -1333,6 +1367,8 @@ export function usePaksapEngine() {
         if (type === 'call:incoming') {
           const callCrypto = await import('../crypto/paksapCallCrypto');
           const fromUid = String(msg.fromUid || '');
+          if(blockedUidSetRef.current.has(fromUid)||deletedPeerRef.current.has(fromUid))return;
+          if(profileRef.current?.privacyCalls!=='everyone'&&!contactsRef.current.some(c=>c.contactUid===fromUid))return;
           if (activeCallRef.current && activeCallRef.current.status !== 'idle') {
             ws.send(JSON.stringify({ type: 'call:busy', targetUid: fromUid, callId: msg.callId }));
             return;
@@ -1827,6 +1863,7 @@ export function usePaksapEngine() {
   };
 
   const signOut = async () => {
+    await disableBackgroundCalls();
     if (isLinkedPcSession) {
       await logoutLinkedPc();
       return;
@@ -2060,9 +2097,23 @@ export function usePaksapEngine() {
     progressSpan = 100,
     preferRelay = false,
   ) => {
-    let completedBytes = 0;
+    let startIndex=0;
+    // Ask the currently connected receiving device for its persisted prefix
+    // rather than assuming another device has the same chunks.
+    if(!preferRelay&&transport.isConnected(peerUid)){
+      const requestId=crypto.randomUUID();
+      startIndex=await new Promise<number>(resolve=>{
+        const timer=window.setTimeout(()=>{fileResumeRef.current.delete(requestId);resolve(0);},2000);
+        fileResumeRef.current.set(requestId,{peer:peerUid,fileId:manifest.fileId,resolve:next=>{
+          clearTimeout(timer);fileResumeRef.current.delete(requestId);resolve(next<=manifest.chunkCount?next:0);
+        }});
+        try{transport.send(peerUid,{kind:'paksap:file-resume:v1',fileId:manifest.fileId,requestId,chunkCount:manifest.chunkCount} satisfies PaksapP2PPacket);}
+        catch{clearTimeout(timer);fileResumeRef.current.delete(requestId);resolve(0);}
+      });
+    }
+    let completedBytes = Math.min(manifest.size,startIndex*manifest.chunkSize);
     onProgress?.(progressStart);
-    for (let index = 0; index < manifest.chunkCount; index++) {
+    for (let index = startIndex; index < manifest.chunkCount; index++) {
       if (activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) throw new Error('Transfer stopped. The encrypted file is saved locally.');
       const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
       const data = encodeEncryptedChunk(encrypted);
@@ -2132,7 +2183,7 @@ export function usePaksapEngine() {
       fileChunkSize(file.size); // Reject oversize files without reading their contents.
       // A queued transfer needs a complete encrypted local copy. Estimate quota
       // before starting multi-gigabyte preparation (actual storage can still change).
-      if(file.size>LEGACY_MAX_FILE_BYTES&&navigator.storage?.estimate){
+      if(navigator.storage?.estimate){
         const estimate=await navigator.storage.estimate().catch(()=>undefined);
         const required=file.size+Math.ceil(file.size/fileChunkSize(file.size))*1024+2*1024*1024;
         if(estimate?.quota!==undefined&&estimate.usage!==undefined&&estimate.quota-estimate.usage<required)
@@ -2228,6 +2279,12 @@ export function usePaksapEngine() {
             }
           }
           if(!pending.length)return;
+          if(pending.some(row=>row.payload.envelope.msgType==='file')&&!transport.isConnected(peer)){
+            const alertKey=key+':file-alert';
+            if(Date.now()-(outboxAttemptRef.current.get(alertKey)||0)>60_000&&socket.readyState===WebSocket.OPEN){
+              outboxAttemptRef.current.set(alertKey,Date.now());socket.send(JSON.stringify({type:'chat:queued-file',targetUid:peer}));
+            }
+          }
           if (!transport.isConnected(peer)) {
             // Presence may be hidden by privacy settings. Try authenticated
             // signaling, without exposing presence or storing content remotely.

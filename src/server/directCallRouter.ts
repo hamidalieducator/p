@@ -1,23 +1,31 @@
 // Transient signaling only. A call belongs to the initiating socket and the
 // first device that accepts it, never every session of an account.
 type Signal=Record<string,unknown>;
-interface Call<S>{id:string;callerUid:string;targetUid:string;caller:S;ringing:Set<S>;callee?:S;expires:number}
+interface Call<S>{id:string;callerUid:string;targetUid:string;caller:S;ringing:Set<S>;callee?:S;expires:number;offer:Signal;ice:Signal[];wake:boolean}
 export class DirectCallRouter<S>{
   private calls=new Map<string,Call<S>>();
   constructor(private send:(socket:S,signal:Signal)=>void,private isOpen:(socket:S)=>boolean,private now=()=>Date.now()){}
   private end(c:Call<S>){this.calls.delete(c.id);}
-  private sweep(){const now=this.now();for(const c of this.calls.values())if(c.expires<=now)this.end(c);}
-  offer(caller:S,callerUid:string,targetUid:string,targets:Iterable<S>,signal:Signal){
+  private sweep(){const now=this.now();for(const c of this.calls.values())if(c.expires<=now){if(!c.callee){for(const target of c.ringing)this.send(target,{type:'call:hangup',fromUid:c.callerUid,callId:c.id});this.send(c.caller,{type:'call:unavailable',fromUid:c.targetUid,callId:c.id});}this.end(c);}}
+  offer(caller:S,callerUid:string,targetUid:string,targets:Iterable<S>,signal:Signal,wake=false){
     this.sweep();const id=typeof signal.callId==='string'?signal.callId:'';
     const sdp=signal.sdp as {type?:unknown;sdp?:unknown}|undefined;
     if(!/^[A-Za-z0-9_-]{1,128}$/.test(id)||this.calls.has(id)||this.calls.size>=5000||!sdp||sdp.type!=='offer'||typeof sdp.sdp!=='string')return false;
     const ringing=new Set([...targets].filter(socket=>socket!==caller&&this.isOpen(socket)));
-    if(!ringing.size)return false;
-    const call={id,callerUid,targetUid,caller,ringing,expires:this.now()+120_000};
+    if(!ringing.size&&!wake)return false;
+    const call:Call<S>={id,callerUid,targetUid,caller,ringing,offer:signal,ice:[],wake,expires:this.now()+(wake?30_000:120_000)};
     this.calls.set(id,call);
     for(const socket of ringing)this.send(socket,signal);
     return true;
   }
+  attach(socket:S,uid:string,allowed:(callerUid:string)=>boolean){
+    this.sweep();
+    for(const c of this.calls.values()){
+      if(!c.wake||c.callee||c.targetUid!==uid||!this.isOpen(c.caller)||c.ringing.has(socket)||!allowed(c.callerUid))continue;
+      c.ringing.add(socket);this.send(socket,c.offer);for(const candidate of c.ice)this.send(socket,candidate);
+    }
+  }
+  expire(){this.sweep();}
   route(socket:S,uid:string,targetUid:string,signal:Signal){
     this.sweep();const id=typeof signal.callId==='string'?signal.callId:'',c=this.calls.get(id);
     if(!c)return;
@@ -43,7 +51,7 @@ export class DirectCallRouter<S>{
       return;
     }
     if(type==='call:ice'||type==='call:media_state'||type==='call:upgrade_video'){
-      if(fromCaller)for(const target of c.callee?[c.callee]:c.ringing)this.send(target,payload);
+      if(fromCaller){if(type==='call:ice'&&c.wake&&!c.callee&&c.ice.length<64)c.ice.push(payload);for(const target of c.callee?[c.callee]:c.ringing)this.send(target,payload);}
       else if(c.callee===socket)this.send(c.caller,payload);
     }
   }
@@ -51,7 +59,7 @@ export class DirectCallRouter<S>{
     for(const c of this.calls.values()){
       if(c.caller===socket){for(const target of c.callee?[c.callee]:c.ringing)this.send(target,{type:'call:hangup',fromUid:c.callerUid,callId:c.id});this.end(c);}
       else if(c.callee===socket){this.send(c.caller,{type:'call:hangup',fromUid:c.targetUid,callId:c.id});this.end(c);}
-      else if(c.ringing.delete(socket)&&!c.ringing.size&&!c.callee){this.send(c.caller,{type:'call:unavailable',fromUid:c.targetUid,callId:c.id});this.end(c);}
+      else if(c.ringing.delete(socket)&&!c.ringing.size&&!c.callee&&!c.wake){this.send(c.caller,{type:'call:unavailable',fromUid:c.targetUid,callId:c.id});this.end(c);}
     }
   }
 }

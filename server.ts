@@ -153,6 +153,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   app.use(express.json({ limit: '128kb' }));
 
   const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
+  const callPush=accountStore?.backgroundCallPush();
   const ownOnly = process.env.PAKSAP_OWNED_ONLY === '1';
   if (ownOnly && !accountStore) throw new Error('PAKSAP_OWNED_ONLY requires PAKSAP_ACCOUNT_DB.');
   if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token), (uid,recovered)=>{
@@ -462,7 +463,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         if (deviceId) socketToDeviceId.set(ws, deviceId);
         else socketToDeviceId.delete(ws);
 
-        safeSend(ws, { type: 'auth:ready', uid, deviceId });
+        safeSend(ws, { type: 'auth:ready', uid, deviceId, ...(socketToOwnedToken.has(ws)&&callPush?{pushPublicKey:callPush.publicKey}:{}) });
+        callPush?.sync(uid,record.contacts,record.blocked);
+        directCalls.attach(ws,uid,caller=>record.contacts.has(caller)&&!isBlockedEitherWay(uid,caller));
         syncContactPresence(ws,record);
         broadcastPresenceToContacts(uid);
         return;
@@ -590,11 +593,21 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       const sender = users.get(senderUid);
       if (!sender) return;
 
+      if(type==='push:subscribe'||type==='push:unsubscribe'){
+        const token=socketToOwnedToken.get(ws);
+        const session=token&&accountStore?.listSessions(token).find(s=>s.current);
+        if(!session||!callPush){safeSend(ws,{type:'push:status',enabled:false});return;}
+        if(type==='push:unsubscribe'){callPush.unregister(senderUid,session.id);safeSend(ws,{type:'push:status',enabled:false});return;}
+        const enabled=callPush.subscribe(senderUid,session.id,msg.subscription,sender.contacts,sender.blocked);
+        safeSend(ws,{type:'push:status',enabled});return;
+      }
+
       if (type === 'block:sync') {
         const blockedArr = Array.isArray(msg.blocked)
           ? msg.blocked.filter((b): b is string => typeof b === 'string' && ID_REGEX.test(b))
           : [];
         sender.blocked = new Set(blockedArr);
+        callPush?.sync(senderUid,sender.contacts,sender.blocked);
         for(const socket of sender.sockets)groupCalls.enforcePrivacy(socket,senderUid);
         broadcastPresenceToContacts(senderUid);
         return;
@@ -605,6 +618,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           ? msg.contacts.filter((c): c is string => typeof c === 'string' && ID_REGEX.test(c))
           : [];
         replaceContactSubscriptions(sender,new Set(contactsArr));
+        callPush?.sync(senderUid,sender.contacts,sender.blocked);
         syncContactPresence(ws,sender);
         broadcastPresenceToContacts(senderUid);
         return;
@@ -656,6 +670,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         return;
       }
 
+      if(type==='chat:queued-file'){
+        if(![...(users.get(targetUid)?.sockets||[])].some(socket=>socket.readyState===WebSocket.OPEN))callPush?.wake(senderUid,targetUid,'','file');
+        return;
+      }
       if (type === 'typing:send') {
         sendToUser(targetUid, {
           type: 'typing:update',
@@ -757,7 +775,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
       if (type === 'call:offer') {
         const target = users.get(targetUid);
-        if(!target||![...target.sockets].some(sock=>sock.readyState===WebSocket.OPEN)){safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});return;}
+        if(typeof msg.callId!=='string'||!ID_REGEX.test(msg.callId)||typeof msg.ephemeralCallPub!=='string'||msg.ephemeralCallPub.length>512||
+          typeof msg.signature!=='string'||msg.signature.length>512){
+          safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});return;
+        }
         if (target && target.privacy.privacyCalls === 'silence_unknown' && !target.contacts.has(senderUid)) {
           sendToUser(targetUid, {
             type: 'call:silenced_unknown',
@@ -770,7 +791,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         if (target && target.privacy.privacyCalls === 'contacts' && !target.contacts.has(senderUid)) {
           safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});return;
         }
-        const routed=directCalls.offer(ws,senderUid,targetUid,[...target.sockets].filter(sock=>sock.readyState===WebSocket.OPEN&&sock.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES), {
+        const sdp=msg.sdp as {type?:unknown;sdp?:unknown}|undefined;
+        if(!sdp||sdp.type!=='offer'||typeof sdp.sdp!=='string'||!sdp.sdp||sdp.sdp.length>60_000)return;
+        const wake=Boolean(callPush&&await verifyCallPayload(msg.callId+':'+msg.ephemeralCallPub,msg.signature,sender.identityKeyPub)&&callPush.wake(senderUid,targetUid,msg.callId));
+        const routed=directCalls.offer(ws,senderUid,targetUid,[...(target?.sockets||[])].filter(sock=>sock.readyState===WebSocket.OPEN&&sock.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES), {
           type: 'call:incoming',
           callId: msg.callId,
           fromUid: senderUid,
@@ -781,7 +805,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
           ephemeralCallPub: msg.ephemeralCallPub,
           signature: msg.signature,
           identityKeyPub: sender.identityKeyPub,
-        });
+        },wake);
         if(!routed)safeSend(ws,{type:'call:unavailable',fromUid:targetUid,callId:msg.callId});
         return;
       }
@@ -878,6 +902,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     });
   });
 
+  const callExpiry=setInterval(()=>directCalls.expire(),1000);callExpiry.unref();
+  server.on('close',()=>clearInterval(callExpiry));
   return { app, server, wss, pairingEngine, accountStore };
 }
 
