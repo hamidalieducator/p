@@ -1289,7 +1289,7 @@ function PaksapWorkspace() {
                       onClick={() => {setEmojiOpen(false);fileInputRef.current?.click();}}
                       disabled={isSending || isRecordingVoice}
                       aria-label="Attach file"
-                      title="Attach any file type"
+                      title="Attach any file type (up to 5 GB)"
                       className="paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
                     >
                       <Paperclip className="w-5 h-5" />

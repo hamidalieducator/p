@@ -102,6 +102,7 @@ try {
   }
   console.log(await evaluate('groupCallTest()'));
   console.log(await evaluate('backupTest()'));
+  console.log(await evaluate('localStreamingDownloadTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("!!document.getElementById('paksap-account-form')"),'sign-up form');

@@ -135,6 +135,51 @@ test('DataChannel transport fragments and reassembles large application packets'
   const secondPayload = { kind: 'large-backpressure-test', content: 'y'.repeat(96_000) };
   await sender.sendWithBackpressure('bob', secondPayload);
   assert.deepEqual(received, secondPayload);
+  const maxDescriptor={kind:'large-attachment-descriptor-fixture',content:'z'.repeat(920_000)};
+  await sender.sendWithBackpressure('bob',maxDescriptor);
+  assert.deepEqual(received,maxDescriptor);
+
   sender.closeAll();
   receiver.closeAll();
+});
+
+test('5 GB boundary is accepted without enlarging the 1 MiB message transport or changing the legacy format',async()=>{
+  const { MAX_FILE_BYTES,LEGACY_MAX_FILE_BYTES,FILE_CHUNK_BYTES,LARGE_FILE_CHUNK_BYTES,MAX_FILE_CHUNKS,fileChunkSize,isValidFileManifest,freezeFileManifest,encryptFileChunk,verifyEncryptedFileChunk,encodeEncryptedChunk,createEncryptedFileManifest,downloadEncryptedFile }=await import('../src/services/paksapFileTransfer.ts');
+  const {generateIdentityBundle,encryptMessageForPeer,decryptMessageEnvelope}=await import('../src/crypto/paksapCrypto.ts');
+  const {sha256Hex}=await import('../src/crypto/cryptoPrimitives.ts');
+  assert.equal(MAX_FILE_BYTES,5*1024**3);
+  assert.equal(fileChunkSize(LEGACY_MAX_FILE_BYTES),FILE_CHUNK_BYTES);
+  assert.equal(fileChunkSize(LEGACY_MAX_FILE_BYTES+1),LARGE_FILE_CHUNK_BYTES);
+  assert.throws(()=>fileChunkSize(MAX_FILE_BYTES+1),/5 GB/);
+  // Simulate a 5 GiB source without allocating or reading 5 GiB during CI.
+  // The final real 512 KiB chunk is encrypted and authenticated at its exact offset.
+  const data=new Uint8Array(LARGE_FILE_CHUNK_BYTES).fill(91);
+  const hash=await sha256Hex(data);
+  const fileId=encodeEncryptedChunk(crypto.getRandomValues(new Uint8Array(16)));
+  const key=encodeEncryptedChunk(crypto.getRandomValues(new Uint8Array(32)));
+  const manifest=freezeFileManifest({version:1,fileId,name:'five-gigabytes.bin',mimeType:'application/octet-stream',size:MAX_FILE_BYTES,chunkSize:LARGE_FILE_CHUNK_BYTES,chunkCount:MAX_FILE_CHUNKS,chunkHashes:Array(MAX_FILE_CHUNKS).fill(hash),key,storagePath:`conversations/alice_bob/files/alice/bob/${fileId}`});
+  assert.equal(manifest.chunkCount,10240);
+  assert.equal(isValidFileManifest(manifest),true);
+  assert.equal(isValidFileManifest({...manifest,size:MAX_FILE_BYTES+1}),false);
+  assert.equal(isValidFileManifest({...manifest,chunkSize:FILE_CHUNK_BYTES}),false);
+  assert.equal(isValidFileManifest({...manifest,chunkCount:MAX_FILE_CHUNKS+1}),false);
+  const requested:number[][]=[];
+  const fixture={size:MAX_FILE_BYTES,slice(start:number,end:number){requested.push([start,end]);return new Blob([data]);}} as unknown as File;
+  const final=await encryptFileChunk(fixture,manifest,MAX_FILE_CHUNKS-1);
+  assert.deepEqual(requested,[[MAX_FILE_BYTES-LARGE_FILE_CHUNK_BYTES,MAX_FILE_BYTES]]);
+  assert.equal(final.byteLength,LARGE_FILE_CHUNK_BYTES+16);
+  await verifyEncryptedFileChunk(manifest,MAX_FILE_CHUNKS-1,encodeEncryptedChunk(final));
+  await assert.rejects(()=>verifyEncryptedFileChunk(manifest,0,encodeEncryptedChunk(final)));
+  const packet={kind:'paksap:file-chunk:v1',conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob',fileId,index:MAX_FILE_CHUNKS-1,chunkCount:MAX_FILE_CHUNKS,data:encodeEncryptedChunk(final)};
+  assert.ok(Buffer.byteLength(JSON.stringify(packet))<1024*1024);
+  const sender=await generateIdentityBundle(),recipient=await generateIdentityBundle();
+  const plaintext='PAKSAP_FILE_V1:'+JSON.stringify(manifest);
+  const encrypted=await encryptMessageForPeer({senderUid:'alice',recipientUid:'bob',plaintext,ratchetCounter:1,senderIdentity:sender,recipientEcdhPub:recipient.ecdhPub});
+  const envelope={id:'manifest_fixture',senderUid:'alice',recipientUid:'bob',...encrypted,msgType:'file',status:'sent',expiresAtMs:0,createdAtMs:Date.now()};
+  assert.ok(Buffer.byteLength(JSON.stringify({kind:'paksap:message:v1',envelope}))<1024*1024);
+  const opened=await decryptMessageEnvelope({senderUid:'alice',recipientUid:'bob',...encrypted,myIdentity:recipient,senderIdentitySignPub:sender.identitySignPub});
+  assert.equal(opened.verifiedSignature,true);assert.equal(opened.plaintext,plaintext);
+  await assert.rejects(()=>downloadEncryptedFile(manifest),/streaming download/);
+  const oversize={size:MAX_FILE_BYTES+1,slice(){throw Error('Oversized file was read');}} as unknown as File;
+  await assert.rejects(()=>createEncryptedFileManifest({file:oversize,conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob'}),/5 GB/);
 });

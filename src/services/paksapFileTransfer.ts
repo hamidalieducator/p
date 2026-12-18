@@ -5,7 +5,20 @@
  * devices. This module has no Firebase, Firestore, Storage, or server access.
  */
 export const FILE_CHUNK_BYTES = 128 * 1024;
-const MAX_ENCRYPTED_CHUNK_BYTES = FILE_CHUNK_BYTES + 16;
+// Preserve the old format for smaller attachments. Larger files use 512 KiB
+// chunks so even a signed 5 GiB manifest fits within the 1 MiB P2P envelope.
+export const LEGACY_MAX_FILE_BYTES = 6000 * FILE_CHUNK_BYTES;
+export const MAX_FILE_BYTES = 5 * 1024 ** 3;
+export const LARGE_FILE_CHUNK_BYTES = 512 * 1024;
+export const MAX_FILE_CHUNKS = Math.ceil(MAX_FILE_BYTES / LARGE_FILE_CHUNK_BYTES);
+export const MAX_ENCRYPTED_CHUNK_BYTES = LARGE_FILE_CHUNK_BYTES + 16;
+const MAX_ENCODED_CHUNK_CHARS = Math.ceil(MAX_ENCRYPTED_CHUNK_BYTES * 4 / 3);
+
+export function fileChunkSize(size: number): number {
+  if (!Number.isSafeInteger(size) || size <= 0) throw new Error('The selected file is empty or invalid.');
+  if (size > MAX_FILE_BYTES) throw new Error('Maximum file size is 5 GB.');
+  return size > LEGACY_MAX_FILE_BYTES ? LARGE_FILE_CHUNK_BYTES : FILE_CHUNK_BYTES;
+}
 const FILE_DB_NAME = 'paksap-p2p-files-v1';
 const FILE_DB_VERSION = 1;
 const FILE_STORE = 'chunks';
@@ -32,7 +45,7 @@ export interface EncryptedFileChunk {
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i+=16384) binary += String.fromCharCode(...bytes.subarray(i,i+16384));
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
@@ -90,35 +103,34 @@ function txDone(tx: IDBTransaction): Promise<void> {
 }
 
 export async function createEncryptedFileManifest(args: {
-  file: File; conversationId: string; senderUid: string; recipientUid: string;
+  file: File; conversationId: string; senderUid: string; recipientUid: string; onProgress?: (percent: number) => void;
 }): Promise<PaksapFileManifest> {
-  const { file, conversationId, senderUid, recipientUid } = args;
-  if (!file || !Number.isSafeInteger(file.size) || file.size <= 0) throw new Error('The selected file is empty or too large.');
+  const { file, conversationId, senderUid, recipientUid, onProgress } = args;
+  const chunkSize = fileChunkSize(file?.size);
   if (![conversationId, senderUid, recipientUid].every(value => /^[A-Za-z0-9_-]{1,128}$/.test(value)) || senderUid === recipientUid) {
     throw new Error('The conversation or account identifier is invalid.');
   }
   const fileId = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
   const key = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const chunkCount = Math.ceil(file.size / FILE_CHUNK_BYTES);
-  // Keep the signed descriptor bounded so it fits comfortably inside the
-  // encrypted DataChannel message even for large files.
-  if (!Number.isSafeInteger(chunkCount) || chunkCount < 1 || chunkCount > 6000) throw new Error('This file exceeds the supported direct-transfer size (about 750 MiB).');
+  const chunkCount = Math.ceil(file.size / chunkSize);
   const chunkHashes: string[] = [];
   for (let index = 0; index < chunkCount; index++) {
-    const start = index * FILE_CHUNK_BYTES;
-    const bytes = await file.slice(start, Math.min(file.size, start + FILE_CHUNK_BYTES)).arrayBuffer();
+    const start = index * chunkSize;
+    const bytes = await file.slice(start, Math.min(file.size, start + chunkSize)).arrayBuffer();
+    if (bytes.byteLength !== Math.min(chunkSize, file.size-start)) throw new Error('The source file changed while it was being prepared.');
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     chunkHashes.push(Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join(''));
+    onProgress?.(Math.floor((index+1)*100/chunkCount));
   }
-  return {
+  return freezeFileManifest({
     version: 1, fileId,
     name: (file.name || 'attachment').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 255) || 'attachment',
     mimeType: (file.type || 'application/octet-stream').slice(0, 127),
-    size: file.size, chunkSize: FILE_CHUNK_BYTES, chunkCount, chunkHashes, key,
+    size: file.size, chunkSize, chunkCount, chunkHashes, key,
     // Kept as a deterministic local namespace for backwards-compatible manifests;
     // this is not a remote storage path.
     storagePath: `conversations/${conversationId}/files/${senderUid}/${recipientUid}/${fileId}`,
-  };
+  });
 }
 
 export async function encryptFileChunk(file: File, manifest: PaksapFileManifest, index: number): Promise<Uint8Array<ArrayBuffer>> {
@@ -127,6 +139,7 @@ export async function encryptFileChunk(file: File, manifest: PaksapFileManifest,
   }
   const start = index * manifest.chunkSize;
   const plain = await file.slice(start, Math.min(file.size, start + manifest.chunkSize)).arrayBuffer();
+  if (plain.byteLength !== Math.min(manifest.chunkSize, manifest.size-start)) throw new Error('The source file changed while it was being transferred.');
   if (manifest.chunkHashes[index]) {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', plain));
     const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -147,7 +160,7 @@ export async function verifyEncryptedFileChunk(
   manifest: PaksapFileManifest, index: number, encoded: string,
 ): Promise<void> {
   if (!isValidFileManifest(manifest) || !Number.isSafeInteger(index) || index < 0 || index >= manifest.chunkCount ||
-      typeof encoded !== 'string' || encoded.length > 180_000) {
+      typeof encoded !== 'string' || encoded.length > MAX_ENCODED_CHUNK_CHARS) {
     throw new Error('The incoming file chunk does not match its authenticated manifest.');
   }
   const encrypted = fromBase64Url(encoded);
@@ -171,7 +184,7 @@ export async function storeEncryptedFileChunk(args: {
 }): Promise<void> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(args.conversationId) || !/^[A-Za-z0-9_-]{20,32}$/.test(args.fileId) ||
       !Number.isSafeInteger(args.index) || args.index < 0 || !Number.isSafeInteger(args.chunkCount) ||
-      args.chunkCount < 1 || args.chunkCount > 6000 || args.index >= args.chunkCount || typeof args.data !== 'string' || args.data.length > 180_000) {
+      args.chunkCount < 1 || args.chunkCount > MAX_FILE_CHUNKS || args.index >= args.chunkCount || typeof args.data !== 'string' || args.data.length > MAX_ENCODED_CHUNK_CHARS) {
     throw new Error('The incoming file chunk is invalid.');
   }
   const bytes = fromBase64Url(args.data);
@@ -205,16 +218,11 @@ export async function clearLocalFiles(conversationId: string): Promise<void> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) return;
   const db = await openFileDb();
   try {
-    const readTx = db.transaction(FILE_STORE, 'readonly');
-    const readDone = txDone(readTx);
-    const rows = await requestDone(readTx.objectStore(FILE_STORE).getAll()) as Array<{ id: string; conversationId?: string }>;
-    await readDone;
-    const writeTx = db.transaction(FILE_STORE, 'readwrite');
-    const writeDone = txDone(writeTx);
-    const store = writeTx.objectStore(FILE_STORE);
-    const deletions = rows.filter(row => row.conversationId === conversationId).map(row => requestDone(store.delete(row.id)));
-    await Promise.all(deletions);
-    await writeDone;
+    const tx = db.transaction(FILE_STORE, 'readwrite');
+    const done = txDone(tx);
+    const prefix = conversationId + ':';
+    await requestDone(tx.objectStore(FILE_STORE).delete(IDBKeyRange.bound(prefix, prefix+'\uffff')));
+    await done;
   } finally { db.close(); }
 }
 
@@ -227,23 +235,28 @@ export async function deleteEncryptedFile(manifest: PaksapFileManifest): Promise
   try {
     const tx = db.transaction(FILE_STORE, 'readwrite');
     const done = txDone(tx);
-    const store = tx.objectStore(FILE_STORE);
-    const deletions: Promise<unknown>[] = [];
-    for (let index = 0; index < manifest.chunkCount; index++) {
-      deletions.push(requestDone(store.delete(fileChunkKey(conversationId, manifest.fileId, index))));
-    }
-    await Promise.all(deletions);
+    const prefix = conversationId + ':' + manifest.fileId + ':';
+    await requestDone(tx.objectStore(FILE_STORE).delete(IDBKeyRange.bound(prefix, prefix+'\uffff')));
     await done;
   } finally { db.close(); }
 }
 
+// Only validated, deeply frozen descriptors may skip the full hash-list scan.
+const validatedManifests = new WeakSet<PaksapFileManifest>();
+export function freezeFileManifest(manifest:PaksapFileManifest):PaksapFileManifest {
+  if(!isValidFileManifest(manifest))throw new Error('Invalid attachment manifest.');
+  Object.freeze(manifest.chunkHashes);Object.freeze(manifest);validatedManifests.add(manifest);
+  return manifest;
+}
 export function isValidFileManifest(manifest: PaksapFileManifest): boolean {
+  if(manifest && validatedManifests.has(manifest))return true;
   if (!manifest || manifest.version !== 1 || typeof manifest.fileId !== 'string' ||
       !/^[A-Za-z0-9_-]{20,32}$/.test(manifest.fileId) || typeof manifest.name !== 'string' ||
       !manifest.name.length || manifest.name.length > 255 || /[\\/\u0000-\u001f]/.test(manifest.name) ||
       typeof manifest.mimeType !== 'string' || manifest.mimeType.length > 127 ||
-      !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.chunkSize !== FILE_CHUNK_BYTES ||
-      !Number.isSafeInteger(manifest.chunkCount) || manifest.chunkCount < 1 || manifest.chunkCount > 6000 ||
+      !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.size > MAX_FILE_BYTES ||
+      manifest.chunkSize !== (manifest.size > LEGACY_MAX_FILE_BYTES ? LARGE_FILE_CHUNK_BYTES : FILE_CHUNK_BYTES) ||
+      !Number.isSafeInteger(manifest.chunkCount) || manifest.chunkCount < 1 || manifest.chunkCount > MAX_FILE_CHUNKS ||
       manifest.chunkCount !== Math.ceil(manifest.size / manifest.chunkSize) ||
       (!Array.isArray(manifest.chunkHashes) || manifest.chunkHashes.length !== manifest.chunkCount || manifest.chunkHashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) ||
       typeof manifest.storagePath !== 'string' ||
@@ -253,38 +266,55 @@ export function isValidFileManifest(manifest: PaksapFileManifest): boolean {
   try { return fromBase64Url(manifest.key).byteLength === 32; } catch { return false; }
 }
 
-export interface PaksapFileWriter { write(data: Uint8Array): Promise<void>; close(): Promise<void>; }
+export interface PaksapFileWriter { write(data: Uint8Array<ArrayBuffer>): Promise<void>; close(): Promise<void>; abort?(): Promise<void>; }
+
+/** Decrypt and authenticate one chunk at a time. Never buffer the entire file. */
+export async function* decryptedFileChunks(manifest:PaksapFileManifest,onProgress?:(percent:number)=>void):AsyncGenerator<Uint8Array<ArrayBuffer>> {
+  manifest=freezeFileManifest(manifest);
+  const match = /^conversations\/([^/]+)\/files\//.exec(manifest.storagePath);
+  if (!match) throw new Error('This attachment has an invalid local address.');
+  const conversationId = match[1];
+  const key = await importFileKey(manifest.key, ['decrypt']);
+  let completed = 0;
+  for (let index = 0; index < manifest.chunkCount; index++) {
+    const expectedPlainSize = Math.min(manifest.chunkSize, manifest.size - index * manifest.chunkSize);
+    const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
+    if (encrypted.byteLength !== expectedPlainSize+16 || encrypted.byteLength > MAX_ENCRYPTED_CHUNK_BYTES) throw new Error('An attachment chunk has an invalid size.');
+    const decrypted = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: chunkIv(manifest.fileId, index), additionalData: new TextEncoder().encode(`${manifest.fileId}:${index}:${manifest.size}`) },
+      key, encrypted,
+    );
+    if (decrypted.byteLength !== expectedPlainSize) throw new Error('An attachment chunk failed its integrity check.');
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', decrypted));
+    const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for file chunk ${index + 1}.`);
+    yield new Uint8Array(decrypted);
+    completed += decrypted.byteLength;
+    onProgress?.(Math.round((completed / manifest.size) * 100));
+  }
+}
+
+export function fileDownloadStream(manifest:PaksapFileManifest,onProgress?:(percent:number)=>void):ReadableStream<Uint8Array<ArrayBuffer>> {
+  const iterator=decryptedFileChunks(manifest,onProgress);
+  return new ReadableStream({
+    async pull(controller){const result=await iterator.next();if(result.done)controller.close();else controller.enqueue(result.value);},
+    async cancel(){await iterator.return(undefined);}
+  });
+}
 
 export async function downloadEncryptedFile(
   manifest: PaksapFileManifest,
   onProgress?: (percent: number) => void,
   writer?: PaksapFileWriter,
 ): Promise<Blob | null> {
-  if (!isValidFileManifest(manifest)) throw new Error('This attachment has an invalid or unsupported manifest.');
-  const match = /^conversations\/([^/]+)\/files\//.exec(manifest.storagePath);
-  if (!match) throw new Error('This attachment has an invalid local address.');
-  const conversationId = match[1];
-  const key = await importFileKey(manifest.key, ['decrypt']);
+  if(!isValidFileManifest(manifest))throw new Error('This attachment has an invalid or unsupported manifest.');
+  if (!writer && manifest.size > LEGACY_MAX_FILE_BYTES) throw new Error('Large attachments require a streaming download. Open PAKSAP in a supported browser and save the file there.');
   const parts: BlobPart[] = [];
-  let completed = 0;
-  for (let index = 0; index < manifest.chunkCount; index++) {
-    const expectedPlainSize = Math.min(manifest.chunkSize, manifest.size - index * manifest.chunkSize);
-    const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
-    if (encrypted.byteLength > MAX_ENCRYPTED_CHUNK_BYTES || encrypted.byteLength > expectedPlainSize + 16) throw new Error('An attachment chunk exceeds the safe transfer size.');
-    const decrypted = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: chunkIv(manifest.fileId, index), additionalData: new TextEncoder().encode(`${manifest.fileId}:${index}:${manifest.size}`) },
-      key, encrypted,
-    );
-    if (decrypted.byteLength !== expectedPlainSize) throw new Error('An attachment chunk failed its integrity check.');
-    if (manifest.chunkHashes[index]) {
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', decrypted));
-      const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-      if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for file chunk ${index + 1}.`);
+  try{
+    for await(const chunk of decryptedFileChunks(manifest,onProgress)){
+      if(writer)await writer.write(chunk);else parts.push(chunk);
     }
-    if (writer) await writer.write(new Uint8Array(decrypted)); else parts.push(decrypted);
-    completed += decrypted.byteLength;
-    onProgress?.(Math.round((completed / manifest.size) * 100));
-  }
-  if (writer) { await writer.close(); return null; }
-  return new Blob(parts, { type: manifest.mimeType || 'application/octet-stream' });
+    if(writer){await writer.close();return null;}
+    return new Blob(parts,{type:manifest.mimeType||'application/octet-stream'});
+  }catch(error){if(writer?.abort)await writer.abort().catch(()=>{});throw error;}
 }

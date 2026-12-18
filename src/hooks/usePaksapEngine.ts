@@ -73,7 +73,8 @@ import {
   getDeterministicConvId,
 } from '../services/paksapPrivacy';
 import type { PcPairedPollPayload } from '../components/AuthGate';
-import { createEncryptedFileManifest, encryptFileChunk, encodeEncryptedChunk, storeEncryptedFileChunk, readEncryptedFileChunk, downloadEncryptedFile, clearLocalFiles, deleteEncryptedFile, isValidFileManifest, verifyEncryptedFileChunk, type PaksapFileManifest } from '../services/paksapFileTransfer';
+import { createEncryptedFileManifest, encryptFileChunk, encodeEncryptedChunk, storeEncryptedFileChunk, readEncryptedFileChunk, downloadEncryptedFile, clearLocalFiles, deleteEncryptedFile, isValidFileManifest, verifyEncryptedFileChunk, freezeFileManifest, fileChunkSize, MAX_FILE_CHUNKS, LEGACY_MAX_FILE_BYTES, type PaksapFileManifest } from '../services/paksapFileTransfer';
+import {prepareLocalFileDownload} from '../services/localFileDownload';
 import { P2PDataChannelTransport, type P2PIncomingSignal } from '../services/p2pDataChannel';
 import { readLocalMessages, saveLocalMessage, clearLocalHistory, deleteLocalMessage, mutateLocalMessage } from '../services/localEncryptedHistory';
 
@@ -233,6 +234,11 @@ export function usePaksapEngine() {
   const ownedSocketChallengeRef = useRef<{socket:WebSocket;nonce:string}|null>(null);
   const flushOutboxRef = useRef<() => void>(() => {});
   const deletedPeerRef = useRef(new Set<string>());
+  // A bounded, short-lived cache avoids decrypting an entire conversation's
+  // history for every large-file chunk. Only persisted, signed descriptors enter it.
+  const incomingFileManifestsRef=useRef(new Map<string,{manifest:PaksapFileManifest;expiresAtMs:number;validUntil:number}>());
+  const fileReceiveGenerationRef=useRef(0);
+  useEffect(()=>{incomingFileManifestsRef.current.clear();fileReceiveGenerationRef.current++;},[activeUid]);
   const pendingFileAcksRef = useRef(new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: number }>());
   const rejectPendingFileAcks = (reason: string) => {
     for (const pending of pendingFileAcksRef.current.values()) { window.clearTimeout(pending.timer); pending.reject(new Error(reason)); }
@@ -948,21 +954,35 @@ export function usePaksapEngine() {
       const chunkCount = Number(packet.chunkCount);
       if (packet.senderUid !== peerUid || packet.recipientUid !== ownerUid || packet.conversationId !== conversationId ||
           !/^[A-Za-z0-9_-]{20,32}$/.test(fileId) || !Number.isSafeInteger(index) || index < 0 ||
-          !Number.isSafeInteger(chunkCount) || chunkCount < 1 || index >= chunkCount || typeof packet.data !== 'string') return;
+          !Number.isSafeInteger(chunkCount) || chunkCount < 1 || chunkCount > MAX_FILE_CHUNKS || index >= chunkCount || typeof packet.data !== 'string') return;
       try {
-        // Only accept chunks for a file descriptor that has already passed E2EE
-        // envelope signature verification and has been saved to local history.
-        const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
-        const descriptor = rows.find(row => row.payload?.verifiedSignature === true && row.payload?.envelope?.senderUid === peerUid &&
-          row.payload.envelope.msgType === 'file' && (!row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > Date.now()) &&
-          row.payload.plaintext.startsWith('PAKSAP_FILE_V1:') &&
-          (() => { try { const candidate = JSON.parse(row.payload.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest; return isValidFileManifest(candidate) && candidate.fileId === fileId && candidate.chunkCount === chunkCount && candidate.storagePath === `conversations/${conversationId}/files/${peerUid}/${ownerUid}/${fileId}`; } catch { return false; } })());
-        if (!descriptor) return;
-        const manifest = JSON.parse(descriptor.payload.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest;
-        // Do not acknowledge a packet merely because its ciphertext was stored:
-        // authenticate AES-GCM and SHA-256 before the sender is told it arrived.
+        const generation=fileReceiveGenerationRef.current;
+        const cache=incomingFileManifestsRef.current;
+        const cacheKey=ownerUid+':'+peerUid+':'+fileId;
+        const now=Date.now();
+        let cached=cache.get(cacheKey);
+        if(cached&&(cached.validUntil<=now||(cached.expiresAtMs>0&&cached.expiresAtMs<=now))){cache.delete(cacheKey);cached=undefined;}
+        if(!cached){
+          // Only accept chunks for a previously persisted, verified E2EE descriptor.
+          const rows = await readLocalMessages<PaksapLocalMessage>(conversationId, ownerUid);
+          const descriptor = rows.find(row => row.payload?.verifiedSignature === true && row.payload?.envelope?.senderUid === peerUid &&
+            row.payload.envelope.msgType === 'file' && (!row.payload.envelope.expiresAtMs || row.payload.envelope.expiresAtMs > Date.now()) &&
+            row.payload.plaintext.startsWith('PAKSAP_FILE_V1:') &&
+            (() => { try { const candidate = JSON.parse(row.payload.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest; return isValidFileManifest(candidate) && candidate.fileId === fileId && candidate.chunkCount === chunkCount && candidate.storagePath === `conversations/${conversationId}/files/${peerUid}/${ownerUid}/${fileId}`; } catch { return false; } })());
+          if(!descriptor||generation!==fileReceiveGenerationRef.current||activeUidRef.current!==ownerUid)return;
+          const manifest=freezeFileManifest(JSON.parse(descriptor.payload.plaintext.slice('PAKSAP_FILE_V1:'.length)) as PaksapFileManifest);
+          cached={manifest,expiresAtMs:descriptor.payload.envelope.expiresAtMs,validUntil:Date.now()+10000};
+          // At most eight bounded manifests (~6 MiB) retained across conversations.
+          if(cache.size>=8)cache.delete(cache.keys().next().value!);
+          cache.set(cacheKey,cached);
+        }
+        const manifest=cached.manifest;
+        if(manifest.chunkCount!==chunkCount)return;
+        // Acknowledge only after AES-GCM, SHA-256 and persistent storage succeed.
         await verifyEncryptedFileChunk(manifest, index, packet.data);
+        if(generation!==fileReceiveGenerationRef.current||activeUidRef.current!==ownerUid||blockedUidSetRef.current.has(peerUid)||deletedPeerRef.current.has(peerUid)||(cached.expiresAtMs>0&&cached.expiresAtMs<=Date.now()))return;
         await storeEncryptedFileChunk({ conversationId, fileId, index, chunkCount, data: packet.data });
+        if(generation!==fileReceiveGenerationRef.current||activeUidRef.current!==ownerUid)return;
         const ack={kind:'paksap:file-ack:v1',fileId,index} satisfies PaksapP2PPacket;
         if (!viaRelay && transport?.isConnected(peerUid)) transport.send(peerUid, ack);
         else if(wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)
@@ -1020,6 +1040,15 @@ export function usePaksapEngine() {
         myIdentity: identity, senderIdentitySignPub: senderKey,
       });
       if (!decrypted.verifiedSignature) return;
+      if(envelope.msgType==='file'){
+        try{
+          const prefix='PAKSAP_FILE_V1:';
+          if(!decrypted.plaintext.startsWith(prefix))return;
+          const m=JSON.parse(decrypted.plaintext.slice(prefix.length)) as PaksapFileManifest;
+          const conv=getDeterministicConvId(ownerUid,peerUid);
+          if(!isValidFileManifest(m)||m.storagePath!==`conversations/${conv}/files/${peerUid}/${ownerUid}/${m.fileId}`)return;
+        }catch{return;}
+      }
       if(activeUidRef.current!==ownerUid)return;
       if(deletedPeerRef.current.has(peerUid)||blockedUidSetRef.current.has(peerUid)||(unknown&&settingsRef.current?.blockUnknownMessages))return;
       const workspaceUser=ownedUser||(firebaseUser&&firebaseUser.uid===ownerUid?firebaseUser:null);
@@ -2049,7 +2078,7 @@ export function usePaksapEngine() {
           const timer = window.setTimeout(() => {
             pendingFileAcksRef.current.delete(ackKey);
             reject(new Error(`Timed out waiting for file chunk ${index + 1} acknowledgement.`));
-          }, 8_000);
+          }, manifest.chunkSize>128*1024?30_000:8_000);
           pendingFileAcksRef.current.set(ackKey, { resolve, reject, timer });
         });
         // Attach a rejection handler immediately; backpressure may delay the
@@ -2097,10 +2126,22 @@ export function usePaksapEngine() {
 
     const peerUid = selectedContact.contactUid;
     const conversationId = getDeterministicConvId(firebaseUser.uid, peerUid);
+    let preparedManifest:PaksapFileManifest|undefined;
+    let persisted=false;
     try {
+      fileChunkSize(file.size); // Reject oversize files without reading their contents.
+      // A queued transfer needs a complete encrypted local copy. Estimate quota
+      // before starting multi-gigabyte preparation (actual storage can still change).
+      if(file.size>LEGACY_MAX_FILE_BYTES&&navigator.storage?.estimate){
+        const estimate=await navigator.storage.estimate().catch(()=>undefined);
+        const required=file.size+Math.ceil(file.size/fileChunkSize(file.size))*1024+2*1024*1024;
+        if(estimate?.quota!==undefined&&estimate.usage!==undefined&&estimate.quota-estimate.usage<required)
+          throw new Error('Not enough local storage for this attachment. Free device space and try again.');
+      }
       const peerPub=await currentPeerKey(selectedContact);
       if(!peerPub)throw new Error('The contact encryption key is missing.');
-      const manifest = await createEncryptedFileManifest({ file, conversationId, senderUid: firebaseUser.uid, recipientUid: peerUid });
+      const manifest = await createEncryptedFileManifest({ file, conversationId, senderUid: firebaseUser.uid, recipientUid: peerUid, onProgress:percent=>onProgress?.(Math.floor(percent*0.2)) });
+      preparedManifest=manifest;
       const nextCounter = ratchetCounter + 1;
       const descriptor = `PAKSAP_FILE_V1:${JSON.stringify(manifest)}`;
       const env = await encryptMessageForPeer({
@@ -2116,20 +2157,21 @@ export function usePaksapEngine() {
       // Prepare every encrypted chunk locally before announcing the transfer.
       // Once the descriptor reaches the peer, the sender already has a complete
       // encrypted cache from which an interrupted transfer can be resumed.
-      onProgress?.(0);
       for (let index = 0; index < manifest.chunkCount; index++) {
+        if(activeUidRef.current!==firebaseUser.uid||blockedUidSetRef.current.has(peerUid)||deletedPeerRef.current.has(peerUid))throw new Error('File preparation stopped.');
         const encrypted = await encryptFileChunk(file, manifest, index);
         await storeEncryptedFileChunk({
           conversationId, fileId: manifest.fileId, index, chunkCount: manifest.chunkCount,
           data: encodeEncryptedChunk(encrypted),
         });
-        onProgress?.(Math.round(((index + 1) / manifest.chunkCount) * 20));
+        onProgress?.(20+Math.round(((index + 1) / manifest.chunkCount) * 79));
       }
       const localId = `${firebaseUser.uid}:${envelope.id}`;
       await saveLocalMessage({
         id: localId, conversationId, createdAt: createdAtMs, ownerId: firebaseUser.uid,
         payload: { envelope, plaintext: descriptor, verifiedSignature: true, fileTransferComplete: false, pendingDelivery: true } satisfies PaksapLocalMessage,
       });
+      persisted=true;
       if (activeUidRef.current !== activeUid) return { ok: true };
       setRatchetCounter(nextCounter);
       if (activePeerUidRef.current === peerUid) setMessages(previous => [...previous, {
@@ -2142,6 +2184,8 @@ export function usePaksapEngine() {
       flushOutboxRef.current();
       return { ok: true };
     } catch (error) {
+      // If preparation failed, remove the incomplete encrypted cache. Never delete a queued file.
+      if(preparedManifest&&!persisted)await deleteEncryptedFile(preparedManifest).catch(()=>{});
       console.error('Paksap direct P2P file transfer failed:', error);
       return { ok: false, error: error instanceof Error ? error.message : 'The file could not be sent directly.' };
     }
@@ -2303,6 +2347,7 @@ export function usePaksapEngine() {
     if (!encryptedDescriptor.startsWith(prefix)) return { ok: false, error: 'This attachment descriptor is not supported.' };
     try {
       const manifest = JSON.parse(encryptedDescriptor.slice(prefix.length)) as PaksapFileManifest;
+      if(!isValidFileManifest(manifest))throw new Error('Invalid attachment manifest.');
       // Use the browser's streaming save API where available so very large
       // downloads do not need to be assembled in one in-memory Blob.
       const picker = (window as Window & {
@@ -2312,6 +2357,11 @@ export function usePaksapEngine() {
         const handle = await picker.call(window, { suggestedName: manifest.name || 'paksap-attachment' });
         const writer = await handle.createWritable();
         await downloadEncryptedFile(manifest, onProgress, writer);
+      } else if(manifest.size>LEGACY_MAX_FILE_BYTES){
+        const href=await prepareLocalFileDownload(manifest,onProgress);
+        const anchor=document.createElement('a');
+        anchor.href=href;anchor.download=manifest.name||'paksap-attachment';
+        document.body.appendChild(anchor);anchor.click();anchor.remove();
       } else {
         const blob = await downloadEncryptedFile(manifest, onProgress);
         if (!blob) throw new Error('The browser could not prepare the downloaded file.');
@@ -2955,6 +3005,7 @@ export function usePaksapEngine() {
 
   const clearCurrentChat = () => {
     if (!activeUid) return;
+    incomingFileManifestsRef.current.clear();fileReceiveGenerationRef.current++;
     if (activePeerUid === ECHO_BOT_UID) {
       setEchoMessages([]);
       if (!isLinkedPcSession) {
