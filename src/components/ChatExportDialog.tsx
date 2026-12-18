@@ -1,5 +1,5 @@
 import React,{useRef,useState,useEffect} from 'react';
-import {Copy, Download, Image, X} from 'lucide-react';
+import {Copy, Download, Image, X} from './PaksapIcons';
 import type {DecryptedMessage} from '../types/paksap';
 import {chatTranscript,chatImage,copyChatText,saveChatFile,exportableMessages} from '../services/chatExport';
 

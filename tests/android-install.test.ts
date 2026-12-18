@@ -21,7 +21,10 @@ test('direct APK and browser-managed installation are separate choices; no silen
 
 test('production release is gated on the verified persistent signing certificate',()=>{
   const ci=read('.github/workflows/ci.yml');
-  assert.match(ci,/needs\.verify\.outputs\.android_release_ready == 'true'/);
+  assert.match(ci,/ANDROID_PUBLIC_READY: \x24\{\{ needs\.verify\.outputs\.android_release_ready \}\}/);
+  assert.match(ci,/if \[\[ "\$ANDROID_PUBLIC_READY" == true \]\]; then\s+cp android-download\/paksap-android\.apk release-files\//);
+  assert.match(ci,/else[\s\S]*?PREVIEW="paksap-android-preview-/);
+  assert.match(ci,/needs\.windows-desktop\.result == 'success'/);
   assert.match(ci,/\[\[ "\$CERT" == "\$PAKSAP_ANDROID_EXPECTED_CERT" \]\]/);
   assert.match(ci,/github\.ref == 'refs\/heads\/main' && secrets\.PAKSAP_ANDROID_KEYSTORE_BASE64/);
   assert.match(ci,/assembleRelease bundleRelease/);

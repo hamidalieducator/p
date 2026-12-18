@@ -299,9 +299,10 @@ jobs:
 
 
   public-downloads:
-    # Do not silently replace a downloadable APK with a different disposable signer.
-    # Until a persistent, pinned certificate has been configured, keep existing files.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.verify.outputs.android_release_ready == 'true'
+    # Windows can publish independently of Android. Only the pinned, verified
+    # persistent signer may replace the permanent Android download. An unsigned
+    # or disposable build must never be advertised as an in-place update.
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (needs.verify.result == 'success' || needs.windows-desktop.result == 'success')
     needs: [verify, windows-desktop]
     runs-on: ubuntu-latest
     permissions:
@@ -310,29 +311,69 @@ jobs:
       group: paksap-public-downloads
       cancel-in-progress: false
     steps:
+      - name: Check that this is still the latest main commit
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          HEAD="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$HEAD" == "$GITHUB_SHA" ]]; then echo 'ready=true' >> "$GITHUB_OUTPUT"; else echo 'ready=false' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
+        if: steps.current.outputs.ready == 'true' && needs.verify.result == 'success'
         with:
           name: paksap-android-apk
-          path: downloads
+          path: android-download
       - uses: actions/download-artifact@v4
+        if: steps.current.outputs.ready == 'true' && needs.verify.result == 'success'
+        with:
+          name: paksap-android-app-bundle
+          path: android-bundle
+      - uses: actions/download-artifact@v4
+        if: steps.current.outputs.ready == 'true' && needs.windows-desktop.result == 'success'
         with:
           name: paksap-windows-desktop
-          path: downloads
-      - name: Prepare checksums
-        run: cd downloads && sha256sum paksap-android.apk paksap-windows.zip > SHA256SUMS.txt
-      - name: Publish downloadable clients
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: downloads
-          target_commitish: ${{ github.sha }}
-          name: PAKSAP direct-install preview
-          prerelease: true
-          make_latest: false
-          body: |
-            Android: signed standalone direct-install build, verified against the pinned persistent certificate.
-            Windows: unsigned self-contained WebView2 desktop preview; extract the ZIP and run Paksap.Desktop.exe.
-            iPhone/iPad: install the live web app with Safari Add to Home Screen (no signed native IPA).
-            Android stable installs under com.paksap.messenger, separate from the earlier previews. Restore your verified encrypted backup in the new app; keep the old copy until recovery succeeds. Android controls installation confirmation and Play Protect.
-            Open https://paksap-production.up.railway.app/downloads.html for instructions.
-          files: downloads/*
-          fail_on_unmatched_files: true
+          path: windows-download
+      - name: Publish verified platform packages and accurate checksums
+        if: steps.current.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_PUBLIC_READY: ${{ needs.verify.outputs.android_release_ready }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-files checksums
+          if [[ -f windows-download/paksap-windows.zip ]]; then
+            cp windows-download/paksap-windows.zip release-files/
+          fi
+          if [[ -f android-download/paksap-android.apk ]]; then
+            if [[ "$ANDROID_PUBLIC_READY" == true ]]; then
+              cp android-download/paksap-android.apk release-files/
+              cp android-bundle/ANDROID-CERT-SHA256.txt release-files/
+            else
+              # A disposable signer cannot update a previous preview. Publish
+              # a commit-specific, explicitly distinct test package only.
+              PREVIEW="paksap-android-preview-${GITHUB_SHA:0:12}.apk"
+              cp android-download/paksap-android.apk "release-files/$PREVIEW"
+              cp android-bundle/ANDROID-CERT-SHA256.txt "release-files/${PREVIEW%.apk}-CERT-SHA256.txt"
+            fi
+          fi
+          if ! gh release view downloads --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create downloads --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PAKSAP direct-install downloads" --notes "Verified direct-install packages. See the download page for platform instructions."
+          fi
+          # Retain and checksum the untouched platform asset too, without
+          # re-uploading it or misrepresenting its build date.
+          for file in paksap-android.apk paksap-windows.zip; do
+            if [[ -f "release-files/$file" ]]; then
+              cp "release-files/$file" checksums/
+            elif gh release view downloads --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$file"; then
+              gh release download downloads --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir checksums
+            fi
+          done
+          if [[ -n "$(ls -A checksums)" ]]; then
+            (cd checksums && sha256sum *) > release-files/SHA256SUMS.txt
+          fi
+          if [[ -n "${PREVIEW:-}" ]]; then
+            (cd release-files && sha256sum "$PREVIEW") > "release-files/${PREVIEW%.apk}-SHA256.txt"
+          fi
+          gh release upload downloads --repo "$GITHUB_REPOSITORY" release-files/* --clobber
+          gh release edit downloads --repo "$GITHUB_REPOSITORY" --title "PAKSAP direct-install downloads" --prerelease --notes "Windows: unsigned self-contained WebView2 desktop client. Android: paksap-android.apk retains its prior signer until the permanent release certificate is configured. Commit-specific paksap-android-preview-*.apk packages are verified test builds with disposable signers, not in-place updates: keep your previous installation and verify encrypted backup recovery before any removal. See https://paksap-production.up.railway.app/downloads.html for installation guidance."

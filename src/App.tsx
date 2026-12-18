@@ -35,7 +35,7 @@ import {
   Image as ImageIcon,
   X,
   Trash2,Pin,Archive,Smile,Share2,Menu,Pencil,MoreHorizontal,Eye,Info,Reply,Clock,LogOut,
-} from 'lucide-react';
+} from './components/PaksapIcons';
 import {isOwnedUser} from './services/ownedAccountClient';
 import {shareText} from './services/shareText';
 import {AttachmentViewer} from './components/AttachmentViewer';
@@ -249,16 +249,31 @@ function PaksapWorkspace() {
   }, [engine.messages.length, engine.activePeerUid,chatSearchOpen]);
 
   useEffect(()=>{
-    // Mobile browsers resize the visual viewport (not always the layout
-    // viewport) when the soft keyboard opens. Never interfere with zoom.
+    // Only a focused text entry with a substantially occluded visual viewport
+    // is treated as a keyboard. An unfocused/stale viewport must never shorten
+    // the workspace or leave a blank strip beneath the navigation.
     const viewport=window.visualViewport;
     const root=document.documentElement;
     const update=()=>{
-      if(viewport&&window.innerWidth<960&&Math.abs(viewport.scale-1)<0.01)root.style.setProperty('--paksap-viewport-height',Math.floor(viewport.height)+'px');
-      else root.style.removeProperty('--paksap-viewport-height');
+      const field=document.activeElement;
+      const editing=field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement &&
+        !field.readOnly && !['button','checkbox','radio','range','file','color','submit','reset','hidden'].includes(field.type)) ||
+        (field instanceof HTMLElement && field.isContentEditable);
+      const keyboard=viewport&&editing&&window.innerWidth<960&&Math.abs(viewport.scale-1)<0.01&&window.innerHeight-viewport.height>100;
+      if(keyboard)root.style.setProperty('--paksap-keyboard-height',Math.floor(viewport.height)+'px');
+      else root.style.removeProperty('--paksap-keyboard-height');
     };
-    update();viewport?.addEventListener('resize',update);window.addEventListener('resize',update);
-    return()=>{viewport?.removeEventListener('resize',update);window.removeEventListener('resize',update);root.style.removeProperty('--paksap-viewport-height');};
+    update();viewport?.addEventListener('resize',update);viewport?.addEventListener('scroll',update);
+    window.addEventListener('resize',update);window.addEventListener('pageshow',update);
+    document.addEventListener('focusin',update);document.addEventListener('focusout',update);
+    document.addEventListener('visibilitychange',update);
+    return()=>{
+      viewport?.removeEventListener('resize',update);viewport?.removeEventListener('scroll',update);
+      window.removeEventListener('resize',update);window.removeEventListener('pageshow',update);
+      document.removeEventListener('focusin',update);document.removeEventListener('focusout',update);
+      document.removeEventListener('visibilitychange',update);
+      root.style.removeProperty('--paksap-keyboard-height');
+    };
   },[]);
   useEffect(()=>{
     const field=composerInputRef.current;
@@ -701,7 +716,7 @@ function PaksapWorkspace() {
   ];
 
   return (
-    <div className="paksap-workspace h-dvh w-full bg-[#0B141A] text-[#E9EDEF] flex flex-col min-[960px]:flex-row overflow-hidden">
+    <div className="paksap-workspace w-full bg-[#0B141A] text-[#E9EDEF] flex flex-col min-[960px]:flex-row overflow-hidden">
       {actionStatus&&<div role="status" className="fixed bottom-[max(100px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[80] w-max max-w-[90vw] rounded-xl bg-[#17383d] text-[#f1fffd] border border-[#396169] px-4 py-3 text-sm shadow-lg">{actionStatus}</div>}
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
@@ -735,7 +750,7 @@ function PaksapWorkspace() {
                       : 'text-[#8696A0] hover:text-[#E9EDEF] hover:bg-[#2A3942]/60'
                   }`}
                 >
-                  {item.icon}
+                  <span className="paksap-nav-glyph" aria-hidden="true">{item.icon}</span>
                   {item.id === 'chats' && unreadTotal > 0 && <span className="absolute top-0 right-0 text-[10px] bg-[#00A884] text-[#0B141A] rounded-full min-w-4 px-1">{Math.min(unreadTotal,99)}</span>}
                   {item.id === 'blocked' && engine.blockedList.length > 0 && (
                     <span className="absolute top-1.5 right-1.5 text-[10px] font-mono text-[#EA4335]">
@@ -1610,7 +1625,7 @@ function PaksapWorkspace() {
                   active ? 'text-[#00A884]' : 'text-[#8696A0]'
                 }`}
               >
-                {item.icon}
+                <span className="paksap-nav-glyph" aria-hidden="true">{item.icon}</span>
                 {item.id==='chats'&&unreadTotal>0&&<span className="absolute top-1 right-2 rounded-full bg-[#00A884] text-[#0B141A] text-[10px] px-1">{Math.min(unreadTotal,99)}</span>}
                 <span className="text-[10px] font-medium">{item.label}</span>
               </button>

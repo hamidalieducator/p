@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Laptop, Smartphone, Trash2, QrCode, ShieldCheck, LogOut } from 'lucide-react';
+import { Laptop, Smartphone, Trash2, QrCode, ShieldCheck, LogOut } from './PaksapIcons';
 import { LinkedDeviceInfo } from '../types/paksap';
 
 interface LinkedDevicesSectionProps {

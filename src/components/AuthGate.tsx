@@ -17,7 +17,7 @@ import {
   CloudDownload,
   Copy,
   Check,
-} from 'lucide-react';
+} from './PaksapIcons';
 import {
   createEphemeralPcDeviceIdentity,
   detectClientDeviceInfo,

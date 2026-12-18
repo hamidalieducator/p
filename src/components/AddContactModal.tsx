@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UserPlus, Link2, Copy, Check, Video, PhoneCall, X, Share2 } from 'lucide-react';
+import { UserPlus, Link2, Copy, Check, Video, PhoneCall, X, Share2 } from './PaksapIcons';
 
 import {copyChatText} from '../services/chatExport';
 import {shareText} from '../services/shareText';

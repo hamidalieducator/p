@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Camera,Mic,HardDrive,CheckCircle2,Settings2} from 'lucide-react';
+import {Camera,Mic,HardDrive,CheckCircle2,Settings2} from './PaksapIcons';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {
   readStartupPermissions,needsStartupPermissions,requestMediaPermission,

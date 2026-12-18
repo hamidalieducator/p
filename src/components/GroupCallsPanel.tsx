@@ -1,7 +1,7 @@
 import {MonogramAvatar} from './MonogramAvatar';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {useEffect,useRef,useState} from 'react';
-import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X,Trash2,Check} from 'lucide-react';
+import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X,Trash2,Check} from './PaksapIcons';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
 import {deleteLocalMessage} from '../services/localEncryptedHistory';
 import {copyChatText} from '../services/chatExport';

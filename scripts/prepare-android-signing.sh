@@ -24,7 +24,7 @@ else
   alias=paksap-preview
   echo "::add-mask::$password"
   keytool -genkeypair -keystore "$keyfile" -storepass "$password" -keypass "$password" -alias "$alias" -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=PAKSAP Preview"
-  echo 'No persistent signing material configured. CI artifact only; public APK will not be replaced.'
+  echo 'No persistent signing material configured. Preview certificate; permanent public APK will not be replaced.'
 fi
 chmod 600 "$keyfile"
 printf 'PAKSAP_ANDROID_KEYSTORE=%s\nPAKSAP_ANDROID_KEYSTORE_PASSWORD=%s\nPAKSAP_ANDROID_KEY_ALIAS=%s\nPAKSAP_ANDROID_EXPECTED_CERT=%s\n' "$keyfile" "$password" "$alias" "$fingerprint" >> "$GITHUB_ENV"

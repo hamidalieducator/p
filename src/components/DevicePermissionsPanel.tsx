@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {Camera,Mic,Bell,HardDrive,FolderOpen,ShieldCheck,Settings2,RefreshCw} from 'lucide-react';
+import {Camera,Mic,Bell,HardDrive,FolderOpen,ShieldCheck,Settings2,RefreshCw} from './PaksapIcons';
 import {mediaPermissionStatus,requestMediaPermission,localStorageInfo,requestStoragePersistence,storagePermissionStatus,openNativePermissionSettings,nativePermissionSettingsAvailable,type DevicePermissionKind,type PermissionLabel,type StoragePermissionLabel} from '../services/devicePermissions';
 import {notificationPermission,requestDeviceNotifications} from '../services/deviceNotifications';
 

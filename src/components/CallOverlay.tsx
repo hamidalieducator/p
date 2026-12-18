@@ -20,7 +20,7 @@ import {
   Focus,
   Signal,
   MessageSquare, Move,
-} from 'lucide-react';
+} from './PaksapIcons';
 import { ActiveCallSession } from '../types/paksap';
 import { formatCallRate, type CallStats } from '../services/callQuality';
 

@@ -1,5 +1,5 @@
 import React, { Component, ReactNode } from 'react';
-import { ShieldAlert, RotateCcw } from 'lucide-react';
+import { ShieldAlert, RotateCcw } from './PaksapIcons';
 
 interface Props {
   children: ReactNode;

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Lock, CheckCircle2, ShieldCheck, X } from 'lucide-react';
+import { Lock, CheckCircle2, ShieldCheck, X } from './PaksapIcons';
 
 interface SafetyCodeModalProps {
   isOpen: boolean;

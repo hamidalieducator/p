@@ -13,7 +13,7 @@ import {
   Flag,
   ShieldCheck,
   Trash2,Pin,Archive,MessageSquareDot,
-} from 'lucide-react';
+} from './PaksapIcons';
 import { ContactEntry, DISAPPEARING_OPTIONS } from '../types/paksap';
 
 interface ContactInfoDrawerProps {

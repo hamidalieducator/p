@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { Lock, ShieldCheck } from './PaksapIcons';
 import { hashPin } from '../crypto/paksapCrypto';
 
 interface AppLockScreenProps {

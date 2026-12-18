@@ -1,5 +1,5 @@
 import React,{useState,useRef} from 'react';
-import {CheckCircle2,Eye,EyeOff,KeyRound,XCircle} from 'lucide-react';
+import {CheckCircle2,Eye,EyeOff,KeyRound,XCircle} from './PaksapIcons';
 import {accountFieldErrors,generateAccountPassphrase,type AccountFields} from '../services/accountForm';
 
 type Props={onSubmit:(input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<boolean>;busy?:boolean};

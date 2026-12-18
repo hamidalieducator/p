@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {Laptop,LogOut,RefreshCw,ShieldCheck} from 'lucide-react';
+import {Laptop,LogOut,RefreshCw,ShieldCheck} from './PaksapIcons';
 import {type OwnedUser,type AccountLogin,listOwnedSessions,revokeOwnedSessions} from '../services/ownedAccountClient';
 
 /** A valid account session can manage logins before local encryption keys are restored. */

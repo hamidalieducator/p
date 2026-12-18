@@ -9,7 +9,7 @@ import {
   X,
   AlertCircle,
   ClipboardPaste,
-} from 'lucide-react';
+} from './PaksapIcons';
 import { PairingInspectPayload } from '../types/paksap';
 
 interface LinkDeviceScannerModalProps {

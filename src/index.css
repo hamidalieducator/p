@@ -48,7 +48,7 @@
 
 /* Device viewport rather than the layout viewport, plus the system home inset. */
 html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
-.paksap-workspace { height: var(--paksap-viewport-height, 100dvh); max-width: 100%; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.paksap-workspace { position: fixed; inset: 0; height: var(--paksap-keyboard-height, auto); min-height: 0; max-width: 100%; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 .paksap-mobile-nav { min-height: 64px; padding-bottom: env(safe-area-inset-bottom); }
 .paksap-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (max-width: 359px) {
@@ -153,7 +153,7 @@ html:has(.paksap-workspace), body:has(.paksap-workspace), #root:has(.paksap-work
 }
 .paksap-settings-scroll {
   overflow-y: auto; overflow-x: hidden; overscroll-behavior: none;
-  scrollbar-gutter: stable; scroll-padding-block: 16px; min-height: 0;
+  scrollbar-gutter: stable; scroll-padding-top: 12px; min-height: 0; padding-bottom: 0;
 }
 .paksap-settings-content { padding-bottom: 0; overflow-wrap: anywhere; }
 .paksap-settings-content > :last-child { margin-bottom: 0; }

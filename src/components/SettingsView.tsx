@@ -16,7 +16,7 @@ import {
   Clock,
   Download,
   CloudUpload, Camera, ImagePlus, Trash2, UserCircle,
-} from 'lucide-react';
+} from './PaksapIcons';
 import {
   BlockedEntry,
   CallPrivacyScope,
@@ -179,7 +179,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="paksap-settings-scroll flex-1 min-h-0 min-w-0 w-full bg-[#0B141A] px-3 pt-4 pb-4 sm:px-6 sm:pt-6 lg:px-10 lg:pt-8">
+    <div className="paksap-settings-scroll flex-1 min-h-0 min-w-0 w-full bg-[#0B141A] px-3 pt-4 sm:px-6 sm:pt-6 lg:px-10 lg:pt-8">
       <div className="paksap-settings-content w-full min-w-0 max-w-3xl mx-auto space-y-6 sm:space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2A3942] pb-5">
           <div>

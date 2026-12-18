@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Ban, Flag, X } from 'lucide-react';
+import { Ban, Flag, X } from './PaksapIcons';
 
 interface BlockModalProps {
   isOpen: boolean;

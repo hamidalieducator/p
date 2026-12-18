@@ -1,6 +1,6 @@
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import React,{useEffect,useState,useRef} from 'react';
-import {X,Download} from 'lucide-react';
+import {X,Download} from './PaksapIcons';
 import {loadAttachmentPreview,type PreviewKind} from '../services/attachmentPreview';
 interface Props{descriptor:string;sender:string;recipient:string;name:string;onClose:()=>void;onDownload:()=>void;}
 export function AttachmentViewer({descriptor,sender,recipient,name,onClose,onDownload}:Props){

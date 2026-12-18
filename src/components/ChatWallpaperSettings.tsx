@@ -1,5 +1,5 @@
 import {useState,type CSSProperties} from 'react';
-import {ImagePlus,RotateCcw} from 'lucide-react';
+import {ImagePlus,RotateCcw} from './PaksapIcons';
 import {isChatWallpaper} from '../services/chatWallpaper';
 
 export function chatWallpaperStyle(image:string):CSSProperties|undefined{

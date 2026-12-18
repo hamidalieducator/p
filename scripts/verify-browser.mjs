@@ -334,6 +334,16 @@ try {
   if(!cleared)throw new Error('Clear all call logs did not persist');
   await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Settings appearance');
+  // The app must fill the actual viewport; Settings owns exactly one scroll.
+  for(const [width,height] of [[320,640],[390,844],[1440,900]]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await waitUntil(()=>evaluate(`innerWidth===${width}&&innerHeight===${height}`),'Settings viewport');
+    const fit=await evaluate(`(()=>{const app=document.querySelector('.paksap-workspace'),scroll=document.querySelector('.paksap-settings-scroll'),nav=document.querySelector('.paksap-mobile-nav'),last=document.querySelector('.paksap-settings-content').lastElementChild;scroll.scrollTop=1e6;const a=app.getBoundingClientRect(),v=scroll.getBoundingClientRect(),l=last.getBoundingClientRect();return {app:Math.abs(a.bottom-innerHeight)<=1,nav:innerWidth>=960||Math.abs(nav.getBoundingClientRect().bottom-a.bottom)<=1,document:window.scrollY===0&&document.documentElement.scrollHeight<=innerHeight+1,bottom:Math.abs(l.bottom-v.bottom)<=2,icons:[...document.querySelectorAll('[data-nav] .paksap-nav-glyph svg')].length>=5};})()`);
+    if(!Object.values(fit).every(Boolean))throw new Error('Settings viewport '+width+'px: '+JSON.stringify(fit));
+  }
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
+  console.log('Settings single scroll, viewport and signature navigation (mobile and desktop): PASS');
+
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='light').click()`);
   await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='light'`),'Light appearance');
   // Real wallpaper upload and account-local encrypted persistence.
@@ -352,7 +362,7 @@ try {
   await waitUntil(()=>evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]')?.getClientRects().length>0`),'Return to navigation');
   await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
   await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Chat wallpaper preview"]')?.dataset.custom==='true'`),'Custom wallpaper retained in Settings');
-  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Chat wallpaper"] button')).find(b=>b.textContent==='Restore default').click()`);
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Chat wallpaper"] button')).find(b=>b.textContent.trim()==='Restore default').click()`);
   await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Chat wallpaper preview"]')?.dataset.custom==='false'&&document.querySelector('[aria-label="Chat wallpaper"]')?.textContent.includes('Default PakSAP wallpaper restored.')`),'Default wallpaper restored');
   const defaultCleared=await evaluate(`(async()=>{const {restoreOwnedUser}=await import('/src/services/ownedAccountClient.ts');const {loadChatWallpaper}=await import('/src/services/chatWallpaper.ts');return !(await loadChatWallpaper((await restoreOwnedUser()).uid));})()`);
   if(!defaultCleared)throw new Error('Restore default did not remove the persisted wallpaper');
