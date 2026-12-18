@@ -28,7 +28,9 @@ test('direct Drive consent only uses an explicit owner-configured client at its 
   assert.match(explainGoogleAuthError({message:'Error 400: origin_mismatch'}),/authorize this exact HTTPS origin/);
 });
 
-import {openingCopy,OPENING_HINT_MS,OPENING_STOP_MS} from '../src/components/AuthOpeningScreen';
+import {openingCopy,AuthConnectionStatus,OPENING_HINT_MS,OPENING_STOP_MS} from '../src/components/AuthOpeningScreen';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 test('pending sign-in, startup, and workspace loaders become recoverable without resetting data',()=>{
   for(const phase of ['startup','sign-in','workspace'] as const){
     assert.equal(openingCopy(phase,0).busy,true);
@@ -37,4 +39,14 @@ test('pending sign-in, startup, and workspace loaders become recoverable without
     assert.match(openingCopy(phase,OPENING_STOP_MS).detail,/try again|Retry/);
   }
   assert.match(openingCopy('sign-in',OPENING_HINT_MS).detail,/Google/);
+});
+
+test('auth connection feedback is stationary, inline and immediately offers a retry',()=>{
+  for(const phase of ['startup','sign-in','workspace'] as const){
+    const markup=renderToStaticMarkup(createElement(AuthConnectionStatus,{phase,onRetry:()=>{}}));
+    assert.match(markup,/data-auth-connection-status/);
+    assert.match(markup,/role="status"/);
+    assert.match(markup,/Return to sign-in|Retry connection/);
+    assert.doesNotMatch(markup,/animate-spin|rounded-full|min-h-screen|Opening PAKSAP/);
+  }
 });

@@ -43,7 +43,7 @@ import {previewKind} from './services/attachmentPreview';
 import type {DecryptedMessage} from './types/paksap';
 import {MESSAGE_REACTIONS} from './services/messageActions';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthOpeningScreen } from './components/AuthOpeningScreen';
+import { AuthConnectionStatus } from './components/AuthOpeningScreen';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
 const AppLockScreen = lazy(() => import('./components/AppLockScreen').then(module => ({ default: module.AppLockScreen })));
 const CallOverlay = lazy(() => import('./components/CallOverlay').then(module => ({ default: module.CallOverlay })));
@@ -173,7 +173,7 @@ function PaksapWorkspace() {
       else setActionStatus(result.error||'Invitation could not be opened. Use Connect to try again.');
     }).catch(()=>setActionStatus('Invitation could not be opened.'));
   },[inviteCode,engine.activeUid,engine.profile,engine.isAppLocked,engine.firebaseUser]);
-  useEffect(()=>{if(!engine.authError||!engine.activeUid)return;const timer=window.setTimeout(engine.dismissAuthError,5000);return()=>clearTimeout(timer);},[engine.authError,engine.activeUid]);
+  useEffect(()=>{if(!engine.authError||!engine.activeUid||!engine.profile||!engine.privateSettings)return;const timer=window.setTimeout(engine.dismissAuthError,5000);return()=>clearTimeout(timer);},[engine.authError,engine.activeUid,engine.profile,engine.privateSettings]);
   const [actionStatus,setActionStatus]=useState('');
   const chatSearchRef=useRef<HTMLInputElement>(null);
   useEffect(()=>{setChatSearchOpen(false);setChatSearch('');setShowChatExport(false);setActionStatus('');},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
@@ -339,10 +339,10 @@ function PaksapWorkspace() {
 
   const openingPhase = engine.signingIn ? 'sign-in' : !engine.authReady ? 'startup' :
     engine.firebaseUser && (!engine.profile || !engine.privateSettings) && !engine.authError ? 'workspace' : null;
-  if (openingPhase) return <AuthOpeningScreen key={openingPhase} phase={openingPhase} onRetry={()=>window.location.reload()}/>;
 
   // Unauthenticated state (still supports Direct Room CallOverlay if guest joined)
   if (
+    openingPhase ||
     (!engine.firebaseUser && !engine.linkedPcSession) ||
     !engine.profile ||
     !engine.privateSettings ||
@@ -350,9 +350,9 @@ function PaksapWorkspace() {
   ) {
     return (
       <>
-        <Suspense fallback={<div className="min-h-screen bg-[#0B141A]" />}><AuthGate
+        <Suspense fallback={<main className="min-h-[100dvh] bg-[var(--ps-canvas)] p-6"><AuthConnectionStatus phase={openingPhase||'startup'} onRetry={()=>window.location.reload()}/></main>}><AuthGate
           onSignInGoogle={engine.signInWithGoogle}
-          onSignInOwned={engine.ownedEnabled ? engine.signInOwned : undefined}
+          onSignInOwned={engine.ownedEnabled||!engine.authReady ? engine.signInOwned : undefined}
           legacyGoogle={engine.legacyGoogle}
           onJoinDirectRoom={(roomCode, name, mediaType) =>
             void engine.startDirectRoom(roomCode, mediaType, name)
@@ -364,7 +364,8 @@ function PaksapWorkspace() {
           accountUser={isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined}
           onRecoverPrimary={engine.recoveryFingerprint&&isOwnedUser(engine.firebaseUser)?engine.recoverPrimaryBrowser:undefined}
           onRecoverySignOut={engine.firebaseUser&&engine.authError?engine.signOut:undefined}
-          signingIn={engine.signingIn}
+          signingIn={Boolean(openingPhase)}
+          openingPhase={openingPhase}
         /></Suspense>
         {engine.activeCall && (
           <Suspense fallback={null}>

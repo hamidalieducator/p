@@ -25,6 +25,7 @@ import {
 } from '../crypto/paksapCrypto';
 import {BackupPanel} from './BackupPanel';
 import {AccountForm} from './AccountForm';
+import {AuthConnectionStatus,type OpeningPhase} from './AuthOpeningScreen';
 import {AccountSessions} from './AccountSessions';
 import type {OwnedUser} from '../services/ownedAccountClient';
 
@@ -58,6 +59,7 @@ interface AuthGateProps {
   onRecoverPrimary?:(password?:string)=>Promise<void>;
   onRecoverySignOut?:()=>Promise<void>;
   signingIn?: boolean;
+  openingPhase?:OpeningPhase|null;
 }
 
 type QrPairingStatus = 'loading' | 'pending' | 'scanned' | 'approved' | 'rejected' | 'expired' | 'error';
@@ -71,7 +73,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   initialRoomCode,
   authError,
   recoveryOwnerId,onRecoverySignOut,accountUser,onRecoverPrimary,
-  signingIn,
+  signingIn,openingPhase,
 }) => {
   const [showPrimaryRecovery,setShowPrimaryRecovery]=useState(false);
   const [confirmPrimaryRecovery,setConfirmPrimaryRecovery]=useState(false);
@@ -80,6 +82,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const embedded=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const installed=embedded||window.matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone===true;
   const [showCompanion,setShowCompanion]=useState(!installed||!!initialRoomCode);
+  const companionVisible=showCompanion&&!openingPhase;
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
   useAppBackLayer(true,20,()=>{
     if(showPrimaryRecovery){if(!signingIn){setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}return true;}
@@ -308,7 +311,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   pollNowRef.current = pollPairingNow;
 
   useEffect(() => {
-    if (showCompanion && rightTab === 'qr') {
+    if (companionVisible && rightTab === 'qr') {
       void initQrPairing();
     }
     return () => {
@@ -319,10 +322,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         pairingWsRef.current = null;
       }
     };
-  }, [rightTab, initQrPairing,showCompanion]);
+  }, [rightTab, initQrPairing,companionVisible]);
 
   useEffect(() => {
-    if (!showCompanion||rightTab !== 'qr') return;
+    if (!companionVisible||rightTab !== 'qr') return;
     if (qrStatus !== 'pending' && qrStatus !== 'scanned') return;
 
     const countdownTimer = window.setInterval(() => {
@@ -343,7 +346,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       window.clearInterval(countdownTimer);
       window.clearInterval(pollTimer);
     };
-  }, [rightTab, qrStatus, pollPairingNow,showCompanion]);
+  }, [rightTab, qrStatus, pollPairingNow,companionVisible]);
 
   const handleRoomJoin = (mediaType: 'audio' | 'video') => {
     const cleanRoom = roomInput.trim().replace(/[^a-zA-Z0-9_\-]/g, '');
@@ -399,9 +402,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </header>
       {showBackup&&<BackupPanel ownerId={accountUser?.uid||recoveryOwnerId} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
 
-      <main className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-6 py-8 grid grid-cols-1 gap-8 items-start ${installed?(showCompanion?"max-w-5xl lg:grid-cols-12":"max-w-lg"):"max-w-6xl lg:py-14 lg:grid-cols-12"}`}>
+      <main className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-6 py-8 grid grid-cols-1 gap-8 items-start ${installed?(companionVisible?"max-w-5xl lg:grid-cols-12":"max-w-lg"):"max-w-6xl lg:py-14 lg:grid-cols-12"}`}>
         {/* Left Hero Column */}
-        <div className={`min-w-0 flex flex-col justify-between space-y-8 ${!installed||showCompanion?"lg:col-span-7":""}`}>
+        <div className={`min-w-0 flex flex-col justify-between space-y-8 ${!installed||companionVisible?"lg:col-span-7":""}`}>
           <div className="space-y-5">
             {!installed&&<div className="flex flex-wrap items-center gap-2 text-xs text-[#00A884] font-medium">
               <Lock className="w-3.5 h-3.5" />
@@ -420,6 +423,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </p>
 
             {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
+            {openingPhase&&<AuthConnectionStatus key={openingPhase} phase={openingPhase} onRetry={()=>window.location.reload()}/>}
             {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore chat history</button></div>}<button className="mt-2 mr-3 underline" onClick={()=>window.location.reload()}>Retry connection</button>{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
             {accountUser&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
               <h2 className="font-semibold text-[#E9EDEF]">Use PAKSAP in this browser</h2>
@@ -430,7 +434,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="flex flex-wrap gap-2"><button disabled={signingIn||!confirmPrimaryRecovery||(accountUser.signInMethod==='password'&&!recoveryPassword)||(embedded&&accountUser.signInMethod==='google')} className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40" onClick={()=>void onRecoverPrimary(recoveryPassword)}>{signingIn?'Verifying…':accountUser.signInMethod==='google'?'Verify with Google and activate':'Verify and activate'}</button><button disabled={signingIn} className="px-4 py-3 border border-[#34505b] rounded-lg" onClick={()=>{setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}}>Cancel</button></div>
               </>}
             </section>}
-            {accountUser&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
+            {accountUser&&!openingPhase&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
             {!accountUser&&onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
             {!accountUser && legacyGoogle && !embedded && (
               <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -482,7 +486,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             <div className="grid sm:grid-cols-2 gap-3"><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Windows PC</div><a className="text-xs font-semibold text-[#42dbc0]" href="https://github.com/hamidalieducator/p/releases/download/downloads/paksap-windows.zip">Download desktop app</a></div><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Mac & Linux</div><a className="text-xs font-semibold text-[#42dbc0]" href="/downloads.html#desktop">Install web app</a></div></div>
             <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Android, Windows, iPhone, Mac, Linux and web <ArrowRight className="w-4 h-4" /></a></>}
-            {installed&&<button onClick={()=>setShowCompanion(v=>!v)} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#202C33] border border-[#34505b] text-sm font-semibold text-[#59e1c4]"><QrCode size={18}/>{showCompanion?"Hide device linking":"Link this device or join a room"}</button>}
+            {installed&&<button disabled={Boolean(openingPhase)} onClick={()=>setShowCompanion(v=>!v)} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#202C33] border border-[#34505b] text-sm font-semibold text-[#59e1c4]"><QrCode size={18}/>{showCompanion?"Hide device linking":"Link this device or join a room"}</button>}
 
 
           </div>
@@ -520,7 +524,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </div>
 
         {/* Right Card: Link with Phone (QR) OR Join Encrypted Room */}
-        {showCompanion&&<div className="lg:col-span-5 min-w-0 flex flex-col bg-[#111B21] border border-[#2A3942] rounded-xl overflow-hidden">
+        {companionVisible&&<div className="lg:col-span-5 min-w-0 flex flex-col bg-[#111B21] border border-[#2A3942] rounded-xl overflow-hidden">
           <div className="grid grid-cols-2 border-b border-[#2A3942] bg-[#202C33]">
             <button
               onClick={() => setRightTab('qr')}

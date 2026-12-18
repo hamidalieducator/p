@@ -153,6 +153,66 @@ try {
   await evaluate("Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Suggest a strong passphrase').click()");
   await waitUntil(()=>evaluate("document.getElementById('account-password').value.length===24&&document.getElementById('account-password').value===document.getElementById('account-confirmPassword').value"),'local password suggestion');
   console.log('Sign-up examples, four inline errors with icons, 320px layout and local passphrase suggestion: PASS');
+  // Exercise the real registration form and the same account's login/logout
+  // repeatedly against a disposable local database. Simulate a slow service so
+  // the regression cannot hide a full-page animation behind fast responses.
+  const slowAuth=await send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+    const original=window.fetch.bind(window);
+    window.fetch=(input,options)=>{
+      const url=new URL(typeof input==='string'?input:input.url,location.href);
+      const wait=url.origin===location.origin&&['/api/account/capability','/api/account/register','/api/account/login'].includes(url.pathname)?3000:0;
+      return wait?new Promise(resolve=>setTimeout(resolve,wait)).then(()=>original(input,options)):original(input,options);
+    };
+  })()`});
+  await send('Page.reload',{ignoreCache:true});
+  await waitUntil(()=>evaluate(`!!document.querySelector('[data-auth-connection-status="startup"]')&&!!document.getElementById('paksap-account-form')`),'Visible sign-in form during a deliberately delayed startup');
+  const pendingStyle=await evaluate(`(()=>{const status=document.querySelector('[data-auth-connection-status]');return !!status.querySelector('button')&&!status.querySelector('.animate-spin')&&!status.querySelector('.rounded-full')&&document.querySelector('#paksap-account-form button[type=submit]').disabled})()`);
+  if(!pendingStyle)throw Error('Pending startup hid the login screen, lacked retry or used a circular animation');
+  await dismissStartupPermissionSetup();
+  await waitUntil(()=>evaluate(`!document.querySelector('[data-auth-connection-status]')&&!document.querySelector('#paksap-account-form button[type=submit]')?.disabled`),'Login available after startup');
+  await evaluate(`Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Create account').click()`);
+  await waitUntil(()=>evaluate(`!!document.getElementById('account-confirmPassword')`),'QA registration form');
+  const qaPass='Isolated browser release fixture 2026';
+  async function setAccountFields(fields){
+    await evaluate(`(()=>{const fields=${JSON.stringify(fields)};for(const [name,value] of Object.entries(fields)){const input=document.getElementById('account-'+name);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
+  }
+  async function submitAccount(){
+    await evaluate(`document.querySelector('#paksap-account-form button[type=submit]').click()`);
+  }
+  async function requireWorkspace(label){
+    await waitUntil(()=>evaluate(`!!document.querySelector('.paksap-mobile-nav [data-nav="settings"]')&&!document.querySelector('[data-auth-connection-status]')`),label);
+  }
+  async function qaLogout(){
+    await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav="settings"]').click()`);
+    await waitUntil(()=>evaluate(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Sign Out')`),'Sign-out action visible');
+    await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Sign Out').click()`);
+    await waitUntil(()=>evaluate(`!!document.querySelector('#paksap-account-form')&&!document.querySelector('[data-auth-connection-status]')`),'Signed out to login');
+    const cookieRevoked=await evaluate(`fetch('/api/account/session',{credentials:'same-origin'}).then(r=>r.status===401)`);
+    if(!cookieRevoked)throw Error('Session remained authenticated after logout');
+  }
+  await setAccountFields({displayName:'Release QA fixture',username:'ui_release_fixture',password:qaPass,confirmPassword:qaPass});
+  await submitAccount();
+  await waitUntil(()=>evaluate(`!!document.querySelector('[data-auth-connection-status="sign-in"]')&&!!document.getElementById('paksap-account-form')`),'Registration stays on the form during submission');
+  if(!await evaluate(`!document.querySelector('[data-auth-connection-status] .animate-spin')`))throw Error('Sign-in showed a rotating loader');
+  await requireWorkspace('New account registration opens chats');
+  await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:slowAuth.identifier});
+  await send('Page.reload',{ignoreCache:true});
+  await requireWorkspace('Newly registered account survives reload');
+  await dismissStartupPermissionSetup();
+  await qaLogout();
+  await setAccountFields({username:'ui_release_fixture',password:'Wrong fixture passphrase 2026'});
+  await submitAccount();
+  await waitUntil(()=>evaluate(`document.body.textContent.includes('Invalid username or passphrase.')&&!document.querySelector('[data-auth-connection-status]')&&!document.querySelector('#paksap-account-form button[type=submit]').disabled`),'Invalid passphrase returns to the usable form');
+  for(let attempt=1;attempt<=3;attempt++){
+    await setAccountFields({username:'ui_release_fixture',password:qaPass});
+    await submitAccount();
+    await requireWorkspace('Repeat login '+attempt);
+    await send('Page.reload',{ignoreCache:true});
+    await requireWorkspace('Restored session '+attempt);
+    await dismissStartupPermissionSetup();
+    await qaLogout();
+  }
+  console.log('Delayed startup/sign-in without circular loader, real account registration, incorrect credential recovery, three successful logins, reloads and session-revoking logouts: PASS');
   const originalUserAgent=await evaluate('navigator.userAgent');
   await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent+' PAKSAPAndroid/3'});
   await send('Page.reload',{ignoreCache:true});
