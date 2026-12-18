@@ -1,3 +1,4 @@
+import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -80,6 +81,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const installed=embedded||window.matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone===true;
   const [showCompanion,setShowCompanion]=useState(!installed||!!initialRoomCode);
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
+  useAppBackLayer(true,20,()=>{
+    if(showPrimaryRecovery){if(!signingIn){setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}return true;}
+    if(showCompanion&&rightTab==='room'){setRightTab('qr');return true;}
+    if(installed&&showCompanion){setShowCompanion(false);return true;}
+    return false;
+  });
   const androidApkUrl = '/downloads.html#android';
   const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html#ios';
   const [guestName, setGuestName] = useState('');

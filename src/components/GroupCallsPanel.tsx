@@ -1,3 +1,4 @@
+import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {useEffect,useRef,useState} from 'react';
 import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X,Trash2,Check} from 'lucide-react';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
@@ -48,6 +49,12 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   const [addUid,setAddUid]=useState('');
   const [syncNotice,setSyncNotice]=useState('');
   const activeSettings=groups.find(g=>g.id===settingsId);
+  useAppBackLayer(true,80,()=>{
+    if(settingsId){setSettingsId('');return true;}
+    if(selectingGroups){if(!bulkGroupBusy){setSelectingGroups(false);setGroupSelection([]);}return true;}
+    if(status!=='idle'){setError('Your group call is still active. Use Leave call to end your participation.');return true;}
+    onClose();return true;
+  });
 
   const localRef=useRef<MediaStream|null>(null),roomRef=useRef<Group|null>(null);
   const pcs=useRef(new Map<string,PeerConnection>());

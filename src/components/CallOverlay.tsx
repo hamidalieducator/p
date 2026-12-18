@@ -1,3 +1,4 @@
+import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Mic,
@@ -71,6 +72,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [focusedVideo, setFocusedVideo] = useState<'remote'|'local'>('remote');
   const [showNetworkDetails, setShowNetworkDetails] = useState(false);
   const [screenShareNotice,setScreenShareNotice]=useState('');
+  useAppBackLayer(Boolean(call&&!minimized),50,()=>{
+    if(showSasInfo){setShowSasInfo(false);return true;}
+    if(showNetworkDetails){setShowNetworkDetails(false);return true;}
+    // Do not turn the system Back action into a decline/hangup.
+    if(call?.status==='ringing'&&call.direction==='incoming')return true;
+    setMinimized(true);return true;
+  });
   const screenCaptureAvailable=typeof navigator.mediaDevices?.getDisplayMedia==='function';
   useEffect(()=>{
     setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);setMiniPosition(null);

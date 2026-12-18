@@ -33,7 +33,7 @@ import {
   CloudUpload,
   Image as ImageIcon,
   X,
-  Trash2,Pin,Archive,Smile,Share2,Menu,Pencil,MoreHorizontal,Eye,Info,Reply,Clock,
+  Trash2,Pin,Archive,Smile,Share2,Menu,Pencil,MoreHorizontal,Eye,Info,Reply,Clock,LogOut,
 } from 'lucide-react';
 import {isOwnedUser} from './services/ownedAccountClient';
 import {shareText} from './services/shareText';
@@ -56,6 +56,8 @@ const ChatExportDialog=lazy(()=>import('./components/ChatExportDialog').then(mod
 const QuickBackupPanel=lazy(()=>import('./components/BackupPanel').then(module=>({default:module.BackupPanel})));
 import {conversationMessages,messageSearchText,copyChatText} from './services/chatExport';
 import {readThemePreference,persistThemePreference,type ThemePreference} from './services/themePreference';
+import {installAppBackNavigation,requestAppBack} from './services/appNavigation';
+import {useAppBackLayer} from './hooks/useAppBackLayer';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
 import { applyWhatsAppPrivacyMask } from './services/paksapPrivacy';
 
@@ -162,7 +164,7 @@ function PaksapWorkspace() {
     const existing=engine.contacts.find(c=>c.paksapCode===inviteCode&&!c.isEchoBot);
     const connect=existing?(engine.setActivePeerUid(existing.contactUid),Promise.resolve({ok:true,error:undefined})):engine.addContactByCode(inviteCode);
     void connect.then(result=>{
-      if(result.ok){setNavTab('chats');setMobileShowChat(true);setInviteCode('');const hash=new URLSearchParams(location.hash.slice(1));hash.delete('connect');history.replaceState(null,'',location.pathname+location.search+(hash.size?'#'+hash.toString():''));}
+      if(result.ok){setNavTab('chats');setMobileShowChat(true);setInviteCode('');const hash=new URLSearchParams(location.hash.slice(1));hash.delete('connect');history.replaceState(history.state,'',location.pathname+location.search+(hash.size?'#'+hash.toString():''));}
       else setActionStatus(result.error||'Invitation could not be opened. Use Connect to try again.');
     }).catch(()=>setActionStatus('Invitation could not be opened.'));
   },[inviteCode,engine.activeUid,engine.profile,engine.isAppLocked,engine.firebaseUser]);
@@ -268,6 +270,54 @@ function PaksapWorkspace() {
     }
     voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
+
+  const [exitPrompt,setExitPrompt]=useState(false);
+  const [exitScreen,setExitScreen]=useState(false);
+  const openExit=()=>{
+    const native=(window as Window&{PaksapNavigation?:{exitApp:()=>void}}).PaksapNavigation;
+    if(native){native.exitApp();return;}
+    setExitPrompt(true);
+  };
+  const resetHome=()=>{
+    setNavTab('chats');setMobileShowChat(false);setShowInfoDrawer(false);
+    setInboxFilter('normal');setUnreadOnly(false);setArchivedOnly(false);setSearchQuery('');
+  };
+  // Each Back closes only the foremost app surface. A repeated Back on the
+  // home screen is a no-op, not logout, history deletion, or app termination.
+  useAppBackLayer(true,0,()=>{
+    if(exitScreen){setExitScreen(false);return true;}
+    if(!engine.authReady||engine.isAppLocked||!engine.activeUid)return false;
+    if(previewMessage){setPreviewMessage(null);return true;}
+    if(forwardTexts){if(!forwardBusy)setForwardTexts(null);return true;}
+    if(forwardContacts){if(!bulkBusy)setForwardContacts(false);return true;}
+    if(quickBackup){setQuickBackup(null);return true;}
+    if(showChatExport){setShowChatExport(false);return true;}
+    if(showLinkScanner){setShowLinkScanner(false);return true;}
+    if(blockModalState.open){setBlockModalState({open:false,report:false});return true;}
+    if(showSafetyModal){setShowSafetyModal(false);return true;}
+    if(showAddModal){setShowAddModal(false);return true;}
+    if(showGroups){setShowGroups(false);return true;}
+    if(showInfoDrawer){setShowInfoDrawer(false);return true;}
+    if(showWorkspaceMenu){setShowWorkspaceMenu(false);return true;}
+    if(quickAction){setQuickAction('');return true;}
+    if(reactionMessage){setReactionMessage('');return true;}
+    if(editingMessage){if(!messageActionBusy)setEditingMessage(null);return true;}
+    if(emojiOpen){setEmojiOpen(false);return true;}
+    if(selectingMessages){setSelectingMessages(false);setSelectedMessageIds([]);return true;}
+    if(selectingContacts){setSelectingContacts(false);setSelectedContacts([]);return true;}
+    if(chatSearchOpen){setChatSearchOpen(false);setChatSearch('');return true;}
+    if(navTab==='settings'){resetHome();return true;}
+    if(isRecordingVoice){setActionStatus('Finish or cancel your voice recording before leaving the chat.');return true;}
+    if(mobileShowChat){setMobileShowChat(false);return true;}
+    if(navTab!=='chats'||inboxFilter!=='normal'||unreadOnly||archivedOnly||searchQuery){resetHome();return true;}
+    return false;
+  });
+  useAppBackLayer(exitPrompt,200,()=>{setExitPrompt(false);return true;});
+  useEffect(()=>installAppBackNavigation(),[]);
+  const exitControls=<>
+    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Close PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();setExitScreen(true);window.close();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Close app</button></div></section></div>}
+  </>;
+  if(exitScreen)return <div className="min-h-[100dvh] bg-[#0B141A] text-[#E9EDEF] flex items-center justify-center p-5"><section className="w-full max-w-sm text-center space-y-4"><img src="/paksap-icon-192.png" alt="PAKSAP" className="w-20 h-20 rounded-2xl mx-auto"/><h1 className="text-xl font-semibold">Ready to close</h1><p className="text-sm text-[#AEBAC1]">Your account and data are preserved. Close this browser tab using your browser controls, or return to PAKSAP.</p><button onClick={()=>setExitScreen(false)} className="min-h-11 w-full rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Reopen PAKSAP</button></section></div>;
 
   if (!engine.authReady) {
     return (
@@ -375,8 +425,9 @@ function PaksapWorkspace() {
   const setContactPicture=async(uids:string[],mode:ContactPictureMode,file?:File)=>{
     try{const photo=mode==='custom'&&file?await prepareProfilePicture(file,'photoUrl'):'';
       const r=await engine.updateContactPictures(uids,mode,photo);
-      setActionStatus(r.ok?(mode==='hidden'?'Contact pictures hidden.':mode==='custom'?'Custom contact picture saved.':mode==='original'?'Original profile picture restored.':'Global picture preference restored.'):r.error||'Could not update contact picture.');
-    }catch(e){setActionStatus(e instanceof Error?e.message:'Could not prepare contact picture.');}
+      const message=r.ok?(mode==='hidden'?'Contact pictures hidden.':mode==='custom'?'Custom contact picture saved.':mode==='original'?'Original profile picture restored.':'Global picture preference restored.'):r.error||'Could not update contact picture.';
+      setActionStatus(message);return {ok:r.ok,message};
+    }catch(e){const message=e instanceof Error?e.message:'Could not prepare contact picture.';setActionStatus(message);return {ok:false,message};}
   };
   const activePresence = activeContact ? engine.presenceMap[activeContact.contactUid] : undefined;
   const activeStatusLine = isPending ? (activeContact?.inbox==='spam'?'Spam · notifications muted':'Message request') : isBlockedByMe
@@ -653,6 +704,11 @@ function PaksapWorkspace() {
       {actionStatus&&<div role="status" className="fixed bottom-[max(100px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[80] w-max max-w-[90vw] rounded-xl bg-[#17383d] text-[#f1fffd] border border-[#396169] px-4 py-3 text-sm shadow-lg">{actionStatus}</div>}
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
+      {exitControls}
+      {!(showInfoDrawer&&activeContact&&navTab!=='settings')&&<div className="paksap-mobile-backbar min-[960px]:hidden flex shrink-0 items-center justify-between px-2 bg-[#202C33] border-b border-[#2A3942]">
+        <button type="button" aria-label="Navigate back" onClick={requestAppBack} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm font-semibold text-[#E9EDEF] hover:bg-[#2A3942]"><ArrowLeft size={20}/> Back</button>
+        <button type="button" aria-label="Exit PAKSAP" onClick={openExit} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm text-[#E9EDEF] hover:bg-[#2A3942]"><LogOut size={19}/> Exit</button>
+      </div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
@@ -691,6 +747,8 @@ function PaksapWorkspace() {
         </div>
 
         <div className="flex flex-col items-center gap-3">
+          <button type="button" aria-label="Navigate back" title="Back" onClick={requestAppBack} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><ArrowLeft size={20}/></button>
+          <button type="button" aria-label="Exit PAKSAP" title="Exit PAKSAP" onClick={openExit} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><LogOut size={20}/></button>
           {engine.privateSettings.appLockEnabled && (
             <button
               onClick={() => engine.setIsAppLocked(true)}
@@ -1499,14 +1557,15 @@ function PaksapWorkspace() {
 
           {/* Right Slide-Over Contact Info & Blocking Drawer */}
           {activeContact && showInfoDrawer && (
-            <Suspense fallback={<aside className="paksap-contact-drawer bg-[#111B21] p-4 text-sm"><button className="min-h-11 px-2 rounded-lg bg-[#202C33]" onClick={()=>setShowInfoDrawer(false)}>Back to chat</button><p className="mt-4" role="status">Loading contact info…</p></aside>}>
+            <Suspense fallback={<aside className="paksap-contact-drawer bg-[#111B21] p-4 text-sm"><button className="min-h-11 px-2 rounded-lg bg-[#202C33]" onClick={()=>setShowInfoDrawer(false)}>Back to chat</button><button type="button" className="min-h-11 px-2 rounded-lg" onClick={openExit}>Exit PAKSAP</button><p className="mt-4" role="status">Loading contact info…</p></aside>}>
               <ContactInfoDrawer
               isOpen={showInfoDrawer}
               onClose={() => setShowInfoDrawer(false)}
+              onExit={openExit}
               contact={activeContact}
               maskedPhotoUrl={maskedActivePhoto}
               maskedCoverUrl={!isBlockedByMe&&!isPending&&activeContact.privacyPhoto!=='nobody'&&activeContact.localPictureMode!=='hidden'&&(!engine.privateSettings.hideContactPictures||activeContact.localPictureMode==='original')?activeContact.coverUrl||'':''}
-              onContactPicture={!activeContact.isEchoBot&&engine.firebaseUser?(mode,file)=>void setContactPicture([activeContact.contactUid],mode,file):undefined}
+              onContactPicture={!activeContact.isEchoBot&&engine.firebaseUser?(mode,file)=>setContactPicture([activeContact.contactUid],mode,file):undefined}
               maskedAbout={maskedActive.about}
               isBlockedByMe={isBlockedByMe}
               disappearingSeconds={engine.disappearingSeconds}
