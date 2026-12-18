@@ -37,32 +37,25 @@ test('only viewed messages burn, while unread and ordinary messages stay; tombst
   assert(!shouldBurn(burned,'bob','alice'));
   assert.equal(parseMessageControl(MESSAGE_CONTROL_PREFIX+JSON.stringify({action:'burn',targetId:'msg_test',signature:'a'.repeat(86)}))?.action,'burn');
 });
-test('rolling ten active Google sessions evicts first and second without changing account identity',()=>{
+test('existing provider sessions are not evicted by additional logins',()=>{
   const store=new OwnedAccountStore(':memory:');
   try{
     const sessions=Array.from({length:12},()=>store.loginGoogle('rolling-google','Test User'));
-    assert(!store.verify(sessions[0].token));assert(!store.verify(sessions[1].token));
-    for(const session of sessions.slice(2)){assert.equal(store.verify(session.token)?.account.uid,sessions[0].account.uid);}
-    assert.equal(store.listSessions(sessions[11].token).length,10);
+    for(const session of sessions)assert.equal(store.verify(session.token)?.account.uid,sessions[0].account.uid);
+    assert.equal(store.listSessions(sessions[11].token).length,12);
   }finally{store.close();}
 });
-test('rolling ten password sessions keeps most recent logins',async()=>{
+test('more than ten password sessions succeed without evicting any device',async()=>{
   const store=new OwnedAccountStore(':memory:');
   try{
     const input={username:'rolling_password',displayName:'User',password:'a unique passphrase, for tests!'};
-    const first=await store.register(input);
-    // Preserve normal brute-force limits: use distinct time windows after eight attempts.
-    let clock=Date.now();
-    // Separate fixture uses an injected clock and tests the same password-login path.
-    const timed=new OwnedAccountStore(':memory:',()=>clock);
-    try{
-      const sessions=[await timed.register(input)];
-      for(let i=1;i<12;i++){clock+=16*60_000;sessions.push(await timed.login(input));}
-      assert(!timed.verify(sessions[0].token));assert(!timed.verify(sessions[1].token));
-      assert.equal(timed.listSessions(sessions[11].token).length,10);
-      assert(sessions.slice(2).every(s=>timed.verify(s.token)));
-    }finally{timed.close();}
-    assert(store.verify(first.token));
+    const sessions=[await store.register(input)];
+    // Every valid login is in the same rate-limit window, including a burst.
+    sessions.push(...await Promise.all(Array.from({length:12},()=>store.login(input))));
+    assert.equal(store.listSessions(sessions[12].token).length,13);
+    assert(sessions.every(s=>store.verify(s.token)?.account.uid===sessions[0].account.uid));
+    assert.equal(store.revokeOtherSessions(sessions[12].token),12);
+    assert.equal(store.listSessions(sessions[12].token).length,1);
   }finally{store.close();}
 });
 test('shared preference and deletion markers are isolated to authenticated conversation participants',()=>{

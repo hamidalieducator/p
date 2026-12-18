@@ -52,6 +52,32 @@ test('durable sessions store only hashes; username uniqueness, expiration, logou
   } finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('valid sessions renew while expired and revoked credentials never return',async()=>{
+  let now=Date.now();const store=new OwnedAccountStore(':memory:',()=>now);
+  try {
+    const first=await store.register(credentials),other=await store.login(credentials);
+    now=first.expiresAt-24*60*60_000;
+    const renewed=store.refresh(first.token)!;
+    assert(renewed.expiresAt>first.expiresAt);
+    assert.equal(renewed.token,first.token);
+    store.revoke(other.token);
+    assert.equal(store.refresh(other.token),null);
+    now=first.expiresAt+1;assert.ok(store.verify(first.token));
+    now=renewed.expiresAt+1;assert.equal(store.refresh(first.token),null);
+  }finally{store.close();}
+});
+
+test('failed password attempts remain throttled without a successful-login quota',async()=>{
+  let now=Date.now();const store=new OwnedAccountStore(':memory:',()=>now);
+  try{
+    const first=await store.register(credentials);
+    for(let i=0;i<8;i++)await assert.rejects(store.login({...credentials,password:'incorrect'}),/Invalid username/);
+    await assert.rejects(store.login(credentials),/Too many unsuccessful/);
+    now+=16*60_000;
+    assert.equal((await store.login(credentials)).account.uid,first.account.uid);
+  }finally{store.close();}
+});
+
 test('public directory requires key possession, preserves identity, masks privacy and denies injected data',async()=>{
   const store=new OwnedAccountStore(':memory:');
   try{

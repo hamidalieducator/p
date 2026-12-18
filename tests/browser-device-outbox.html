@@ -391,14 +391,21 @@ window.backupTest=async()=>{
   let wrongOwner=false;try{await restoreDeviceBackup(blob,passphrase,peer)}catch{wrongOwner=true}check(wrongOwner&&!(await loadOwnedIdentity(owner)),'Foreign account restore wrote records');
   await restoreDeviceBackup(new File([blob],'browser-download.paksap',{type:'application/octet-stream'}),passphrase,owner);
   check((await loadOwnedIdentity(owner)).keyFingerprint===bundle.keyFingerprint,'Identity did not restore');
-  check(!(await loadChatWallpaper(owner)),'Device-local wallpaper was included in backup');
+  check((await loadChatWallpaper(owner))===wallpaper,'Wallpaper did not restore');
   check((await loadOwnedWorkspace(user)).removedContacts.includes(peer),'Removed contact not restored');
   check((await readLocalMessages('local-groups:'+owner,owner))[0].payload.name===group.name,'Saved group not restored');
   check((await readLocalMessages(conversationId,owner))[0].payload.pendingDelivery===true,'Queued file did not restore');
   check(await (await downloadEncryptedFile(manifest)).text()==='exact attachment bytes','Attachment bytes did not restore');
-  await mutateOwnedWorkspace(user,w=>({...w,settings:{...w.settings,defaultDisappearingSeconds:120}}));await restoreDeviceBackup(blob,passphrase,owner);
-  check((await loadOwnedWorkspace(user)).settings.defaultDisappearingSeconds===120,'Repeated restore overwrote newer settings');
-  return 'Encrypted backup, wrong passphrase, exact file and key recovery, removed-contact migration and non-overwriting restore: PASS';
+  await mutateOwnedWorkspace(user,w=>({...w,settings:{...w.settings,defaultDisappearingSeconds:120}}));
+  await saveLocalMessage({id:peer+':other-data',conversationId:'other-data',ownerId:peer,createdAt:0,payload:'Other owner'});
+  let conflict=false;try{await restoreDeviceBackup(blob,passphrase,owner)}catch{conflict=true}
+  check(conflict&&(await loadOwnedWorkspace(user)).settings.defaultDisappearingSeconds===120,'Restore silently overwrote newer settings');
+  await restoreDeviceBackup(blob,passphrase,owner,undefined,true);
+  check((await loadOwnedWorkspace(user)).settings.defaultDisappearingSeconds===60,'Confirmed snapshot did not restore exact settings');
+  check((await readLocalMessages('other-data',peer))[0].payload==='Other owner','Restore touched another account');
+  await restoreDeviceBackup(blob,passphrase,owner);
+  await clearLocalHistory(undefined,peer);
+  return 'Encrypted backup, wrong passphrase, exact attachment, wallpaper, keys, safe conflict handling and exact confirmed restore: PASS';
 };
 document.querySelector('#result').textContent='Ready: run queueTest(), reload, run deliveryTest()';
 </script></body></html>

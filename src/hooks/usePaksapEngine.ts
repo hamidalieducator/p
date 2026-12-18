@@ -98,6 +98,7 @@ export function usePaksapEngine() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<OwnedUser | null>(null);
   const ownedUserRef = useRef<OwnedUser | null>(null);
+  const authAttemptRef=useRef(0);
   const ownedWorkspaceRef = useRef<OwnedWorkspace | null>(null);
   const [authError, setAuthError] = useState('');
   const [recoveryOwnerId,setRecoveryOwnerId]=useState<string|undefined>();
@@ -365,17 +366,18 @@ export function usePaksapEngine() {
   // even when a saved session cannot be restored.
   useEffect(() => {
     let stopped=false;
+    const attempt=authAttemptRef.current;
     const finish=()=>{clearTimeout(deadline);setAuthReady(true);};
     const deadline=window.setTimeout(()=>{
-      if(stopped)return;
+      if(stopped||authAttemptRef.current!==attempt)return;
       stopped=true;setAuthError('Could not connect to your saved account. Sign in again or retry. Your local data is unchanged.');finish();
     },18_000);
     void (async()=>{
       const user=await restoreOwnedUser();
-      if(stopped)return;
+      if(stopped||authAttemptRef.current!==attempt)return;
       if(user){ownedUserRef.current=user;setFirebaseUser(user);}
       finish();
-    })().catch(()=>{if(!stopped){setAuthError('Unable to open the account service. Try again.');finish();}});
+    })().catch(()=>{if(!stopped&&authAttemptRef.current===attempt){setAuthError('Unable to connect to your saved account. Try again when online. Local data is unchanged.');finish();}});
     return()=>{stopped=true;clearTimeout(deadline);};
   }, []);
 
@@ -1813,14 +1815,16 @@ export function usePaksapEngine() {
 
   // --- Actions ---
   const signInOwned = async (input:{username:string;password:string;displayName?:string}, register:boolean) => {
-    setAuthError('');setSigningIn(true);
+    const attempt=++authAttemptRef.current;
+    setAuthReady(true);setAuthError('');setSigningIn(true);
     try {
       const user=await authenticateOwned(input,register);
+      if(authAttemptRef.current!==attempt)return false;
       ownedUserRef.current=user;
       setProfile(null); setPrivateSettings(null);setIdentityBundle(null);setPeerProfiles({});setContacts([]);setBlockedList([]);setCallHistory([]);setMessages([]);setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});ownedWorkspaceRef.current=null;
       setFirebaseUser(user);setRecoveryOwnerId(undefined);return true;
-    }catch(error){setAuthError(error instanceof Error?error.message:'PAKSAP sign-in failed.');return false;}
-    finally{setSigningIn(false);}
+    }catch(error){if(authAttemptRef.current===attempt)setAuthError(error instanceof Error?error.message:'PAKSAP sign-in failed.');return false;}
+    finally{if(authAttemptRef.current===attempt)setSigningIn(false);}
   };
 
   const recoverPrimaryBrowser=async(password?:string):Promise<void>=>{

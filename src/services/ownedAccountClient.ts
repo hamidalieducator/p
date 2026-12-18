@@ -21,6 +21,10 @@ export class OwnedUser {
   constructor(private session: Session) {
     this.uid=session.account.uid;this.displayName=session.account.displayName;this.username=session.account.username;this.signInMethod=session.account.signInMethod||(/^(google_)[a-f0-9]{20}$/.test(this.username)?'google':'password');
   }
+  updateSession(session:Session):void {
+    if(session.account.uid!==this.uid||session.token!==this.session.token)throw new Error('Unexpected account session.');
+    this.session=session;
+  }
   async getIdToken(): Promise<string> {
     if (Date.now() >= this.session.expiresAt) throw new Error('Your PAKSAP session expired. Sign in again.');
     return this.session.token;
@@ -43,7 +47,13 @@ export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGo
   }catch{return {enabled:false,legacyGoogle:false};}
 }
 export async function restoreOwnedUser():Promise<OwnedUser|null>{
-  try{return new OwnedUser(await request<Session>('/session'));}catch{return null;}
+  // A missing session is different from temporary connectivity failure.
+  // Retry a transient failure once, still within the startup deadline.
+  for(let attempt=0;attempt<2;attempt++){
+    try{return new OwnedUser(await request<Session>('/session',{signal:AbortSignal.timeout(7000)}));}
+    catch(error){if(error instanceof AccountHttpError&&error.status===401)return null;if(attempt===1)throw error;}
+  }
+  return null;
 }
 export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
   return new OwnedUser(await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)}));
@@ -58,7 +68,7 @@ async function authorized<T>(user:OwnedUser,path:string,options:RequestInit={}):
 }
 export interface AccountLogin {id:string;label:string;createdAt:number;expiresAt:number;current:boolean}
 export async function checkOwnedSession(user:OwnedUser):Promise<boolean>{
-  try {await authorized<Session>(user,'/session');return true;}
+  try {user.updateSession(await authorized<Session>(user,'/session'));return true;}
   catch(error){if(error instanceof AccountHttpError&&error.status===401)return false;if(error instanceof Error&&error.message.includes('session expired'))return false;throw error;}
 }
 export async function listOwnedSessions(user:OwnedUser):Promise<AccountLogin[]>{

@@ -67,3 +67,41 @@ standalone WebView client supports first-party sign-in and QR linking; embedded
 Google authentication is not enabled.
 The old Firebase SDK remains in the bundle for compatibility; owned-only mode
 disables legacy server authentication, not every legacy code dependency.
+
+## Current username-only sessions and device-owned recovery
+
+The current public app accepts PAKSAP usernames and passphrases only; the
+older Google provider endpoint is intentionally disabled. There is no fixed
+per-account session or total account-count quota. A new login on a different
+browser/device does not evict older logins. One browser profile has one current
+account cookie, and switching accounts preserves each account's separate
+encrypted vault. Sessions are independently revocable and are renewed on
+active devices, with a maximum 30-day lease. Passphrases are never saved by
+PAKSAP in browser storage or included in a backup. The service stores salted
+password hashes and token hashes; the browser retains the secure session cookie.
+Temporary per-IP burst limits, failed-login throttling and a bounded KDF queue
+still protect the service from abuse and overload.
+
+An encrypted .paksap file carries the device's saved chats, available
+attachments, local workspace, identity and wallpaper. Restore that file using
+its original recovery passphrase, then sign into the original account using its
+username/passphrase. Existing users may choose their account passphrase as
+the backup passphrase, although a separate strong passphrase is recommended.
+On a clean device the archive restores the saved snapshot; replacing a
+different existing local snapshot requires signing into the account and
+explicit confirmation. It never restores expired or after-seen messages, active
+session tokens, or unrelated accounts. Older backups that omitted wallpaper
+cannot recover wallpaper they never contained. The current backup format has
+a 256 MiB limit (32 MiB native Android export); it fails rather than silently
+discarding files to fit. Account recovery does not replace the central account
+directory or password verification.
+
+The persistent single-node SQLite deployment is not a five-billion-user
+capacity guarantee. Local-first storage removes server message/attachment
+storage growth, not the need for a durable account directory, hashed
+credentials/session records, authenticated signaling capacity and relay
+bandwidth. Before scaling to very large populations, use a sharded or
+distributed transactional account directory, indexed/paginated sessions,
+distributed abuse controls, stateless authentication nodes and regional
+signaling/TURN capacity, with tested backups, disaster recovery and staged load
+tests. Do not provision or claim that capacity based on removal of a quota.

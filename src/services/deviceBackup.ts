@@ -1,5 +1,5 @@
-import {wallpaperRecordId} from './chatWallpaper';
-import { readLocalOwnerRecords, saveLocalMessage, type LocalHistoryRecord } from './localEncryptedHistory';
+import {wallpaperRecordId,isChatWallpaper} from './chatWallpaper';
+import { readLocalOwnerRecords, restoreLocalOwnerSnapshot, type LocalHistoryRecord } from './localEncryptedHistory';
 import { loadOwnedIdentity } from './ownedAccountClient';
 import { getDeterministicConvId } from './paksapPrivacy';
 import { isValidFileManifest, readEncryptedFileChunk, encodeEncryptedChunk, verifyEncryptedFileChunk, storeEncryptedFileChunk, type PaksapFileManifest } from './paksapFileTransfer';
@@ -14,7 +14,7 @@ const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
 type Attachment={manifest:PaksapFileManifest;conversationId:string;chunks:{index:number;data:string}[]};
 type Archive={version:1;ownerId:string;records:LocalHistoryRecord[];attachments:Attachment[]};
 function buffer(bytes:Uint8Array){return Uint8Array.from(bytes).buffer;}
-function secret(passphrase:string){if([...passphrase].length<15||new TextEncoder().encode(passphrase).length>256)throw new Error('Use a separate backup passphrase of 15–256 characters.');return new TextEncoder().encode(passphrase);}
+function secret(passphrase:string){if([...passphrase].length<15||new TextEncoder().encode(passphrase).length>256)throw new Error('Use a backup passphrase of 15–256 characters.');return new TextEncoder().encode(passphrase);}
 async function derive(passphrase:string,salt:Uint8Array){const key=await crypto.subtle.importKey('raw',secret(passphrase),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',iterations:ITERATIONS,salt:buffer(salt)},key,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
 async function verifyIdentity(bundle:StoredIdentityBundle){
   if(!bundle?.identitySignPub||!bundle.ecdhPub||!bundle.identitySignPrivJwk||!bundle.ecdhPrivJwk)throw new Error('Backup identity is missing.');
@@ -38,7 +38,14 @@ function messageManifest(row:LocalHistoryRecord,owner:string){
 }
 function validRecord(row:LocalHistoryRecord,owner:string){
   if(!row||row.ownerId!==owner||typeof row.id!=='string'||typeof row.conversationId!=='string'||typeof row.createdAt!=='number')throw new Error('Backup record owner mismatch.');
-  if(['identity','workspace','echo'].some(k=>row.id===`owned-vault:${k}:${owner}`&&row.conversationId===row.id))return;
+  if(row.id===wallpaperRecordId(owner)&&row.conversationId===row.id){if(!isChatWallpaper(row.payload))throw new Error('Invalid backup wallpaper.');return;}
+  if(row.id===`owned-vault:workspace:${owner}`&&row.conversationId===row.id){
+    const w=row.payload as import('./ownedAccountClient').OwnedWorkspace;
+    if(w?.settings?.ownerId!==owner||!Array.isArray(w.contacts)||!Array.isArray(w.blocked)||!Array.isArray(w.calls)||[...w.contacts,...w.blocked,...w.calls].some(r=>r?.ownerId!==owner))throw new Error('Backup workspace owner mismatch.');
+    return;
+  }
+  if(row.id===`owned-vault:echo:${owner}`&&row.conversationId===row.id){if(!Array.isArray(row.payload))throw new Error('Invalid backup Echo history.');return;}
+  if(row.id===`owned-vault:identity:${owner}`&&row.conversationId===row.id)return;
   if(row.conversationId==='local-groups:'+owner){
     const g=row.payload as {id?:unknown;name?:unknown};
     if(g&&typeof g.id==='string'&&GROUP_ROOM_ID.test(g.id)&&row.id===row.conversationId+':'+g.id&&typeof g.name==='string'&&g.name.length>0&&g.name.length<=64)return;
@@ -69,7 +76,7 @@ export async function openBackup(file:Blob,passphrase:string):Promise<Archive>{
 }
 export async function createDeviceBackup(ownerId:string,passphrase:string,progress?:(message:string)=>void):Promise<Blob>{
   secret(passphrase);
-  const records=(await readLocalOwnerRecords(ownerId)).filter(row=>row.id!==`owned-vault:recovery:${ownerId}`&&row.id!==wallpaperRecordId(ownerId)).filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.burned&&p?.envelope?.retention!=='seen'&&(!p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now());});
+  const records=(await readLocalOwnerRecords(ownerId)).filter(row=>row.id!==`owned-vault:recovery:${ownerId}`).filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.burned&&p?.envelope?.retention!=='seen'&&(!p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now());});
   const echo=records.find(r=>r.id===`owned-vault:echo:${ownerId}`);if(echo&&Array.isArray(echo.payload))echo.payload=echo.payload.filter((m:{expiresAtMs?:number})=>!m.expiresAtMs||m.expiresAtMs>Date.now());
   const identity=records.find(r=>r.id===`owned-vault:identity:${ownerId}`)?.payload as StoredIdentityBundle|undefined;
   if(!identity)throw new Error('Open this account on its primary device before creating a backup.');
@@ -86,8 +93,10 @@ export async function createDeviceBackup(ownerId:string,passphrase:string,progre
   }
   progress?.('Encrypting backup on this device…');return sealBackup({version:1,ownerId,records,attachments},passphrase);
 }
-export async function restoreDeviceBackup(file:Blob,passphrase:string,expectedOwner?:string,progress?:(message:string)=>void){
+export async function restoreDeviceBackup(file:Blob,passphrase:string,expectedOwner?:string,progress?:(message:string)=>void,replaceExisting=false){
   const archive=await openBackup(file,passphrase),owner=archive.ownerId;
+  if(expectedOwner&&expectedOwner!==owner)throw new Error('This backup belongs to a different PAKSAP account.');
+  if(replaceExisting&&!expectedOwner)throw new Error('Sign in to the original account before replacing local data.');
   // After-seen content and its attachments must never be revived by a backup.
   const excluded=new Set<string>();
   archive.records=archive.records.filter(row=>{
@@ -97,7 +106,6 @@ export async function restoreDeviceBackup(file:Blob,passphrase:string,expectedOw
     return false;
   });
   archive.attachments=archive.attachments.filter(item=>!excluded.has(item.manifest?.fileId));
-  if(expectedOwner&&expectedOwner!==owner)throw new Error('This backup belongs to a different PAKSAP account.');
   const ids=new Set<string>();const manifests=new Map<string,{manifest:PaksapFileManifest;conversationId:string;complete:boolean;expired:boolean}>();
   for(const row of archive.records){validRecord(row,owner);if(ids.has(row.id))throw new Error('Duplicate backup record.');ids.add(row.id);const manifest=messageManifest(row,owner);if(manifest){const p=row.payload as PaksapLocalMessage;manifests.set(manifest.fileId,{manifest,conversationId:row.conversationId,complete:p.fileTransferComplete===true||p.envelope.senderUid===owner,expired:!!p.envelope.expiresAtMs&&p.envelope.expiresAtMs<=Date.now()});}}
   const identity=archive.records.find(r=>r.id===`owned-vault:identity:${owner}`)?.payload as StoredIdentityBundle;
@@ -108,9 +116,18 @@ export async function restoreDeviceBackup(file:Blob,passphrase:string,expectedOw
   const filesSeen=new Set<string>();
   for(const item of archive.attachments){const target=manifests.get(item.manifest?.fileId);if(!target||filesSeen.has(item.manifest.fileId)||JSON.stringify(target.manifest)!==JSON.stringify(item.manifest)||target.conversationId!==item.conversationId||!Array.isArray(item.chunks))throw new Error('Backup attachment mismatch.');filesSeen.add(item.manifest.fileId);const indices=new Set<number>();for(const chunk of item.chunks){if(indices.has(chunk.index))throw new Error('Duplicate attachment chunk.');indices.add(chunk.index);await verifyEncryptedFileChunk(item.manifest,chunk.index,chunk.data);let existing:Uint8Array|undefined;try{existing=await readEncryptedFileChunk(item.conversationId,item.manifest.fileId,chunk.index);}catch{/* Chunk not present. */}if(existing&&encodeEncryptedChunk(existing)!==chunk.data)throw new Error("An existing attachment has different bytes. No records were overwritten.");}if(target.complete&&indices.size!==item.manifest.chunkCount)throw new Error("Complete attachment is missing chunks in backup.");}
   if(filesSeen.size!==manifests.size)throw new Error('Backup is missing an attachment descriptor.');
+  const records=archive.records.filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now();});
+  const echo=records.find(r=>r.id===`owned-vault:echo:${owner}`);
+  if(echo&&Array.isArray(echo.payload))echo.payload=echo.payload.filter((m:{expiresAtMs?:number})=>!m.expiresAtMs||m.expiresAtMs>Date.now());
+  // Fail on existing divergent records before writing any attachment chunks.
+  const existingRecords=await readLocalOwnerRecords(owner),incoming=new Map(records.map(r=>[r.id,r]));
+  if(!replaceExisting&&existingRecords.some(r=>{const next=incoming.get(r.id);return !next||next.conversationId!==r.conversationId||next.createdAt!==r.createdAt||JSON.stringify(next.payload)!==JSON.stringify(r.payload);}))throw new Error('This device has other local data. Sign in to the original account, save a fresh backup, and confirm replacement to restore the saved snapshot.');
+  // Existing deletion tombstones must not be overwritten by an earlier backup.
+  const burnedIds=new Set(existingRecords.filter(r=>(r.payload as PaksapLocalMessage)?.burned).map(r=>r.id));
+  if(records.some(r=>burnedIds.has(r.id)))throw new Error('This backup contains messages already deleted by disappearing-message rules on this device. Restore a newer backup.');
   progress?.('Restoring encrypted attachments…');
   for(const item of archive.attachments)if(!manifests.get(item.manifest.fileId)?.expired)for(const chunk of item.chunks)await storeEncryptedFileChunk({conversationId:item.conversationId,fileId:item.manifest.fileId,index:chunk.index,chunkCount:item.manifest.chunkCount,data:chunk.data});
   progress?.('Restoring local records…');
-  for(const row of archive.records){const p=row.payload as PaksapLocalMessage;if(p?.envelope?.expiresAtMs&&p.envelope.expiresAtMs<=Date.now())continue;await saveLocalMessage(row,true);}
-  return {ownerId:owner,records:archive.records.length,attachments:archive.attachments.length};
+  await restoreLocalOwnerSnapshot(owner,records,replaceExisting);
+  return {ownerId:owner,records:records.length,attachments:archive.attachments.filter(a=>!manifests.get(a.manifest.fileId)?.expired).length};
 }

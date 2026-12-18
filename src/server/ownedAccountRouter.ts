@@ -31,7 +31,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
     res.json(session);
   };
   const errorResponse = (res: Response, error: unknown) => {
-    if (error instanceof AccountError) res.status(error.status).json({ error: error.message });
+    if (error instanceof AccountError) {if(error.status===429)res.setHeader('Retry-After','60');res.status(error.status).json({ error: error.message });}
     else res.status(503).json({ error: 'Account service is temporarily unavailable.' });
   };
   router.use((_req, res, next) => { res.setHeader('Cache-Control','no-store'); next(); });
@@ -39,7 +39,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
   router.post('/register', async (req, res) => {
     if (!safeRequest(req) || !req.is('application/json')) { res.status(403).json({error:'Same-origin JSON requests required.'}); return; }
     try {
-      if (!store.rateLimit('register-ip',req.ip || req.socket.remoteAddress || 'unknown',4,60*60_000)) throw new AccountError(429,'Too many account registrations. Try again later.');
+      if (!store.rateLimit('register-ip',req.ip || req.socket.remoteAddress || 'unknown',120,60*60_000)) throw new AccountError(429,'Too many account registrations. Try again later.');
       const session = await store.register(req.body || {},req.get('user-agent')||'');
       store.revoke(sessionCookie(req));
       onSessionsChanged?.(session.account.uid);
@@ -49,7 +49,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
   router.post('/login', async (req, res) => {
     if (!safeRequest(req) || !req.is('application/json')) { res.status(403).json({error:'Same-origin JSON requests required.'}); return; }
     try {
-      if (!store.rateLimit('login-ip',req.ip || req.socket.remoteAddress || 'unknown',20,15*60_000)) throw new AccountError(429,'Too many sign-in attempts. Try again later.');
+      if (!store.rateLimit('login-ip',req.ip || req.socket.remoteAddress || 'unknown',300,15*60_000)) throw new AccountError(429,'Too many sign-in attempts. Try again later.');
       const previous = sessionCookie(req);
       const session = await store.login(req.body || {},req.get('user-agent')||'');
       store.revoke(previous);
@@ -62,9 +62,13 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
   router.get('/session', (req,res) => {
     if (!safeRequest(req)) { res.status(403).json({error:'Same-origin request required.'}); return; }
     try {
-      const session = store.verify(bearer(req) || sessionCookie(req));
+      const cookie=sessionCookie(req),token=bearer(req)||cookie;
+      const previous=store.verify(token);
+      const session=previous?store.refresh(token):null;
       if (!session) { res.status(401).json({error:'Sign in required.'}); return; }
-      res.json(session);
+      // A stale tab must not overwrite the cookie for a different account.
+      if(cookie===token&&session.expiresAt!==previous?.expiresAt)issue(res,session);
+      else res.json(session);
     } catch(error) { errorResponse(res,error); }
   });
   router.post('/logout', (req,res) => {

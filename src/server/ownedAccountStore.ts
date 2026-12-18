@@ -13,8 +13,9 @@ import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'no
 
 const USERNAME = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
 const TOKEN = /^paksap_account\.[A-Za-z0-9_-]{43}$/;
-const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
-const MAX_SESSIONS = 10;
+const SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
+const RENEW_WITHIN = 29 * 24 * 60 * 60 * 1000;
+const FAILED_LOGIN_WINDOW = 15 * 60_000;
 const DUMMY_SALT = Buffer.alloc(24, 81);
 const SCRYPT_OPTIONS = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 
@@ -62,6 +63,7 @@ export class OwnedAccountStore {
   private callPush?:BackgroundCallPush;
   backgroundCallPush(){return this.callPush??=new BackgroundCallPush(this.db,this.now);}
   private kdfInFlight = 0;
+  private readonly kdfWaiters: (()=>void)[] = [];
   private lastCleanup = 0;
   constructor(filename: string, private readonly now: () => number = Date.now) {
     if (filename !== ':memory:') {
@@ -132,13 +134,24 @@ export class OwnedAccountStore {
   }
 
   private async hashPassword(password: string, salt: Uint8Array): Promise<Buffer> {
-    // Bound concurrent memory-hard operations to protect small hosting plans.
-    if (this.kdfInFlight >= 3) throw new AccountError(429, 'Sign-in is busy. Please retry shortly.');
-    this.kdfInFlight++;
+    // Bound memory use and queue short bursts instead of rejecting the fourth
+    // simultaneous visitor. These are throughput safeguards, not account quotas.
+    if (this.kdfInFlight >= 3) {
+      if (this.kdfWaiters.length >= 12) throw new AccountError(429, 'Sign-in is busy. Please retry shortly.');
+      await new Promise<void>((resolve,reject)=>{
+        const grant=()=>{clearTimeout(timer);resolve();};
+        const timer=setTimeout(()=>{
+          const index=this.kdfWaiters.indexOf(grant);
+          if(index>=0)this.kdfWaiters.splice(index,1);
+          reject(new AccountError(429,'Sign-in is busy. Please retry shortly.'));
+        },10_000);
+        this.kdfWaiters.push(grant);
+      });
+    } else this.kdfInFlight++;
     try {
       return await new Promise<Buffer>((resolve, reject) => scrypt(password, salt, 64, SCRYPT_OPTIONS,
         (error, key) => error ? reject(error) : resolve(key)));
-    } finally { this.kdfInFlight--; }
+    } finally { const next=this.kdfWaiters.shift();if(next)next();else this.kdfInFlight--; }
   }
 
   private findUsername(username: string): AccountRow | undefined {
@@ -153,8 +166,6 @@ export class OwnedAccountStore {
       this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND expires_at<=?').run(account.uid, now);
       this.db.prepare('INSERT INTO account_sessions(token_hash,owner,created_at,expires_at,session_id,device_label) VALUES(?,?,?,?,?,?)')
         .run(tokenHash(token), account.uid, now, expiresAt, randomBytes(16).toString('hex'), deviceLabel(ua));
-      this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND token_hash NOT IN (SELECT token_hash FROM account_sessions WHERE owner=? ORDER BY created_at DESC, rowid DESC LIMIT ?)')
-        .run(account.uid, account.uid, MAX_SESSIONS);
     });
     return { account:{...account,signInMethod:this.db.prepare('SELECT 1 FROM google_identities WHERE owner=?').get(account.uid)?'google':'password'}, token, expiresAt };
   }
@@ -206,11 +217,17 @@ export class OwnedAccountStore {
     const password = validPassword(input.password, false);
     // Limit by normalized username as well as the request IP (at router level).
     // Both existing/non-existing accounts take the same KDF path.
-    if (!this.rateLimit('login-user', username, 8, 15 * 60_000)) throw new AccountError(429, 'Too many sign-in attempts. Try again later.');
+    const bucket=tokenHash('login-failed-user\0'+username);
+    const failures=this.db.prepare('SELECT attempts,expires_at FROM account_limits WHERE bucket=?').get(bucket);
+    if(failures&&Number(failures.expires_at)>this.now()&&Number(failures.attempts)>=8)throw new AccountError(429,'Too many unsuccessful sign-in attempts. Try again later.');
     const row = this.findUsername(username);
     const actual = await this.hashPassword(password, row?.salt || DUMMY_SALT);
     const expected = row ? Buffer.from(row.password_hash) : Buffer.alloc(64);
-    if (!timingSafeEqual(actual, expected) || !row) throw new AccountError(401, 'Invalid username or passphrase.');
+    if (!timingSafeEqual(actual, expected) || !row) {
+      this.rateLimit('login-failed-user',username,8,FAILED_LOGIN_WINDOW);
+      throw new AccountError(401, 'Invalid username or passphrase.');
+    }
+    this.db.prepare('DELETE FROM account_limits WHERE bucket=?').run(bucket);
     return this.mintSession(publicAccount(row),ua);
   }
 
@@ -219,6 +236,16 @@ export class OwnedAccountStore {
     const row = this.db.prepare(`SELECT a.*, s.expires_at FROM account_sessions s JOIN accounts a ON a.uid=s.owner
       WHERE s.token_hash=? AND s.expires_at>?`).get(tokenHash(token), this.now()) as (AccountRow & {expires_at: number}) | undefined;
     return row ? { account: {...publicAccount(row),signInMethod:this.db.prepare('SELECT 1 FROM google_identities WHERE owner=?').get(row.uid)?'google':'password'}, token, expiresAt: row.expires_at } : null;
+  }
+
+  // Renew only a still-valid, explicitly presented session. Revoked or expired
+  // tokens can never be recreated here; no password is retained by the browser.
+  refresh(token:string):OwnedSession|null {
+    const current=this.verify(token);
+    if(!current||current.expiresAt-this.now()>RENEW_WITHIN)return current;
+    const expiresAt=this.now()+SESSION_TTL;
+    const updated=this.db.prepare('UPDATE account_sessions SET expires_at=? WHERE token_hash=? AND expires_at>?').run(expiresAt,tokenHash(token),this.now());
+    return updated.changes?{...current,expiresAt}:null;
   }
 
   listSessions(token: string): AccountLogin[] {

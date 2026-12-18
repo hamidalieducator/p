@@ -225,16 +225,22 @@ export async function clearLocalHistory(conversationId?: string, ownerId?: strin
 export async function readLocalOwnerRecords(ownerId:string):Promise<LocalHistoryRecord[]> {
   if(!ownerId)throw new Error('Choose an account first.');
   const db=await openDb();
-  let conversations:string[];
   try{
     const tx=db.transaction(MESSAGE_STORE,'readonly'),done=transactionDone(tx);
-    const rows=await requestResult(tx.objectStore(MESSAGE_STORE).getAll()) as CipherRecord[];
+    // Capture the complete encrypted row set in one read transaction. Reading
+    // conversations separately can mix records from different moments in time.
+    const rows=(await requestResult(tx.objectStore(MESSAGE_STORE).getAll()) as CipherRecord[]).filter(r=>r.ownerId===ownerId);
     await done;
-    conversations=[...new Set(rows.filter(row=>row.ownerId===ownerId).map(row=>row.conversationId))];
+    const keys=new Map<string,Promise<CryptoKey>>();
+    const records:LocalHistoryRecord[]=[];
+    for(const row of rows){
+      const keyId=row.keyId||LEGACY_KEY_ID;
+      if(!keys.has(keyId))keys.set(keyId,getExistingKey(db,keyId));
+      const plaintext=await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData:toArrayBuffer(aadFor(row.id,row.conversationId,row.createdAt))},await keys.get(keyId)!,row.ciphertext);
+      records.push({id:row.id,conversationId:row.conversationId,createdAt:row.createdAt,ownerId,payload:JSON.parse(new TextDecoder().decode(plaintext))});
+    }
+    return records;
   }finally{db.close();}
-  const records:LocalHistoryRecord[]=[];
-  for(const conversation of conversations)records.push(...await readLocalMessages(conversation,ownerId));
-  return records;
 }
 
 /** Compare-and-swap an encrypted row across tabs. Crypto runs outside the
@@ -266,5 +272,45 @@ export async function mutateLocalMessage<T>(id:string, ownerId:string, update:(p
       return {changed:true,payload:next};
     }
     throw new Error('The recording changed on another tab. Please try again.');
+  }finally{db.close();}
+}
+
+/** Commit a validated account snapshot in one IndexedDB transaction. Other
+ * accounts' rows and encryption keys are never replaced. Without explicit
+ * consent, only an empty or identical/subset vault may be restored. */
+export async function restoreLocalOwnerSnapshot(ownerId:string,records:LocalHistoryRecord[],replaceExisting=false):Promise<void>{
+  if(!ownerId||records.some(r=>r.ownerId!==ownerId)||new Set(records.map(r=>r.id)).size!==records.length)throw new Error('Backup record owner mismatch.');
+  const db=await openDb();
+  try{
+    const read=db.transaction(MESSAGE_STORE,'readonly'),readDone=transactionDone(read);
+    const before=(await requestResult(read.objectStore(MESSAGE_STORE).getAll()) as CipherRecord[]).filter(r=>r.ownerId===ownerId);
+    await readDone;
+    const incoming=new Map(records.map(r=>[r.id,r]));
+    if(!replaceExisting){
+      for(const row of before){
+        const next=incoming.get(row.id);
+        const key=await getExistingKey(db,row.keyId||LEGACY_KEY_ID);
+        const payload=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData:toArrayBuffer(aadFor(row.id,row.conversationId,row.createdAt))},key,row.ciphertext)));
+        if(!next||next.conversationId!==row.conversationId||next.createdAt!==row.createdAt||JSON.stringify(next.payload)!==JSON.stringify(payload))throw new Error('This device has other local data. Sign in to this account, save a backup of it first, and confirm replacement to restore the saved snapshot.');
+      }
+    }
+    const keyId=KEY_ID_PREFIX+ownerId,key=await getOrCreateKey(db,keyId);
+    const prepared:CipherRecord[]=[];
+    for(const record of records){
+      const iv=toArrayBuffer(crypto.getRandomValues(new Uint8Array(12)));
+      const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:toArrayBuffer(aadFor(record.id,record.conversationId,record.createdAt))},key,new TextEncoder().encode(JSON.stringify(record.payload)));
+      prepared.push({id:record.id,conversationId:record.conversationId,createdAt:record.createdAt,ownerId,keyId,iv,ciphertext});
+    }
+    const tx=db.transaction(MESSAGE_STORE,'readwrite'),done=transactionDone(tx),store=tx.objectStore(MESSAGE_STORE);
+    try{
+      const all=await requestResult(store.getAll()) as CipherRecord[],current=all.filter(r=>r.ownerId===ownerId);
+      // Stop if messages changed while cryptographic preparation was running.
+      const versions=new Map(before.map(r=>[r.id,new Uint8Array(r.iv)]));
+      if(current.length!==before.length||current.some(r=>{const prior=versions.get(r.id),iv=new Uint8Array(r.iv);return !prior||prior.length!==iv.length||iv.some((v,i)=>v!==prior[i]);}))throw new Error('Local data changed during restore. Close other PAKSAP tabs and retry.');
+      if(all.some(r=>r.ownerId!==ownerId&&incoming.has(r.id)))throw new Error('Backup record conflicts with another account.');
+      for(const row of current)if(!incoming.has(row.id))store.delete(row.id);
+      for(const row of prepared)store.put(row);
+      await done;
+    }catch(error){try{tx.abort();}catch{/* transaction already closed */}await done.catch(()=>{});throw error;}
   }finally{db.close();}
 }
