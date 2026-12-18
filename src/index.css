@@ -210,3 +210,42 @@ html[data-paksap-theme="light"] :is(.paksap-workspace,[data-installed-shell]) :i
 html[data-paksap-theme="light"] :is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"]:hover:enabled { background-color:#184e96; }
 .paksap-mobile-nav button { min-height: 64px; padding: 6px 2px; }
 .paksap-mobile-nav button > span:last-child { font-size: 11px; line-height: 1.2; overflow-wrap: anywhere; }
+
+/* First-open device permission check. The native dialog keeps background
+   controls inert, and its own scrolling keeps all actions reachable on phones. */
+.paksap-startup-permissions {
+  position: fixed; inset: 0; z-index: 300; margin: auto; width: min(460px, calc(100% - 24px));
+  max-width: none; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+  border: 1px solid #426590; border-radius: 22px; padding: clamp(14px,4vw,24px);
+  background:#111f35; color:#f3f8ff; box-shadow: 0 20px 70px #0009;
+  overflow: auto; overscroll-behavior: contain; box-sizing:border-box;
+}
+.paksap-startup-permissions::backdrop { background:#081322c9; backdrop-filter: blur(3px); }
+html:has(.paksap-startup-permissions[open]),body:has(.paksap-startup-permissions[open]) { overflow:hidden; }
+.paksap-permission-heading {display:flex; align-items:center; gap:12px; margin-bottom:18px;}
+.paksap-permission-heading img {flex:none; object-fit:contain;}
+.paksap-permission-heading h1 {font-size:clamp(17px,4.5vw,22px); font-weight:750; line-height:1.25; margin:0 0 4px;}
+.paksap-startup-permissions p {font-size:13px; color:#c8d8eb; line-height:1.5; overflow-wrap:anywhere;}
+.paksap-permission-list {display:grid; gap:8px;}
+.paksap-permission-row {display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px; border:1px solid #345172; background:#172b47; border-radius:12px;}
+.paksap-permission-icon {color:#91c9ff; flex:none;}
+.paksap-permission-description {flex:1; min-width:90px;}
+.paksap-permission-description h2 {font-weight:700; font-size:15px;}
+.paksap-permission-description p {margin-top:3px;}
+.paksap-permission-description .paksap-permission-ready {color:#a0f3ce; display:flex; align-items:center; gap:4px; font-weight:600;}
+.paksap-permission-description .paksap-permission-status {color:#c3dbff; font-weight:600;}
+.paksap-startup-permissions button {min-height:44px; min-width:56px; border-radius:9px; padding:8px 12px; font-size:14px; font-weight:700; cursor:pointer;}
+.paksap-permission-row button {border:1px solid #6da8e9; color:#e3f1ff; background:#22436f; flex:none;}
+.paksap-startup-permissions button:focus-visible {outline:3px solid #91c9ff; outline-offset:2px;}
+.paksap-startup-permissions button:disabled {opacity:.65; cursor:default;}
+.paksap-permission-note {margin:14px 0;}
+.paksap-permission-settings {display:flex; align-items:center; gap:8px; justify-content:center; width:100%; border:1px solid #6da8e9; color:#d9eeff; margin-bottom:10px;}
+.paksap-permission-continue {width:100%; background:#91c9ff; color:#0a1b35;}
+html[data-paksap-theme="light"] .paksap-startup-permissions {background:#f7faff; color:#142b48; border-color:#aac7e9;}
+html[data-paksap-theme="light"] .paksap-startup-permissions p {color:#36516e;}
+html[data-paksap-theme="light"] .paksap-permission-row {background:#eaf2fd; border-color:#c1d4ed;}
+html[data-paksap-theme="light"] .paksap-permission-icon,html[data-paksap-theme="light"] .paksap-permission-status {color:#164b98;}
+html[data-paksap-theme="light"] .paksap-permission-description .paksap-permission-ready {color:#15734e;}
+html[data-paksap-theme="light"] .paksap-permission-row button,html[data-paksap-theme="light"] .paksap-permission-settings {background:#d9eaff; color:#15478a; border-color:#84a9d5;}
+html[data-paksap-theme="light"] .paksap-permission-continue {background:#2164b5; color:#fff;}
+@media(max-width:359px){.paksap-permission-row{padding:10px;gap:8px}.paksap-permission-row button{padding:8px;min-width:52px}}

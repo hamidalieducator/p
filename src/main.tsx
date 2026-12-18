@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {StartupPermissions} from './components/StartupPermissions';
 import './index.css';
 
 // Recover once when a deployment replaces a lazy-loaded versioned chunk.
@@ -9,7 +10,7 @@ window.addEventListener('vite:preloadError',event=>{
   try{const last=Number(sessionStorage.getItem('paksap-chunk-reload')||0);if(Date.now()-last>120000){sessionStorage.setItem('paksap-chunk-reload',String(Date.now()));event.preventDefault();location.reload();}}catch{/* ErrorBoundary retains its manual reload control. */}
 });
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<><App /><StartupPermissions /></>);
 
 // Installability without caching user data or authenticated traffic.
 if (/PAKSAPAndroid\//.test(navigator.userAgent)&&'serviceWorker' in navigator) {

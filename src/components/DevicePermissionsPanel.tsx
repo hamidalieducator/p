@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import {Camera,Mic,Bell,HardDrive,FolderOpen,ShieldCheck,Settings2,RefreshCw} from 'lucide-react';
-import {mediaPermissionStatus,requestMediaPermission,localStorageInfo,requestStoragePersistence,openNativePermissionSettings,nativePermissionSettingsAvailable,type DevicePermissionKind,type PermissionLabel} from '../services/devicePermissions';
+import {mediaPermissionStatus,requestMediaPermission,localStorageInfo,requestStoragePersistence,storagePermissionStatus,openNativePermissionSettings,nativePermissionSettingsAvailable,type DevicePermissionKind,type PermissionLabel,type StoragePermissionLabel} from '../services/devicePermissions';
 import {notificationPermission,requestDeviceNotifications} from '../services/deviceNotifications';
 
 const statusColor=(status:string)=>status==='Granted'||status==='granted'?'text-[#42dbc0]':'text-[#AEBAC1]';
@@ -9,11 +9,12 @@ export function DevicePermissionsPanel(){
   const [media,setMedia]=useState<Record<DevicePermissionKind,PermissionLabel>>({camera:'Ask when needed',microphone:'Ask when needed'});
   const [notification,setNotification]=useState(()=>notificationPermission());
   const [storage,setStorage]=useState<Awaited<ReturnType<typeof localStorageInfo>>>({});
+  const [storageStatus,setStorageStatus]=useState<StoragePermissionLabel>('Managed by device');
   const [busy,setBusy]=useState('');
   const [notice,setNotice]=useState('');
   const refresh=async()=>{
-    const [camera,microphone,info]=await Promise.all([mediaPermissionStatus('camera'),mediaPermissionStatus('microphone'),localStorageInfo()]);
-    setMedia({camera,microphone});setStorage(info);setNotification(notificationPermission());
+    const [camera,microphone,info,storageMode]=await Promise.all([mediaPermissionStatus('camera'),mediaPermissionStatus('microphone'),localStorageInfo(),storagePermissionStatus()]);
+    setMedia({camera,microphone});setStorage(info);setStorageStatus(storageMode);setNotification(notificationPermission());
   };
   useEffect(()=>{
     void refresh();
@@ -38,7 +39,7 @@ export function DevicePermissionsPanel(){
       <button type="button" aria-label={'Allow '+kind} disabled={Boolean(busy)||status==='Unavailable'} onClick={()=>void run(kind,async()=> (await requestMediaPermission(kind)).message)} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm text-[#E9EDEF] font-semibold disabled:opacity-50">{busy===kind?'Checking…':status==='Granted'?'Test':'Allow'}</button>
     </div>)}
     <div className="flex flex-wrap gap-3 items-center border-t border-[#2A3942] pt-3"><div className="w-10 h-10 rounded-xl bg-[#202C33] grid place-items-center shrink-0"><Bell size={21}/></div><div className="min-w-[110px] flex-1"><p className="font-medium text-sm">Notifications</p><p className="text-xs text-[#AEBAC1]">Incoming messages while connected, plus background call and queued-file alerts from contacts on supported browsers. No message previews.</p><p className={'text-xs mt-1 '+statusColor(notification)}>{notification}</p></div><button type="button" disabled={Boolean(busy)} onClick={()=>void run('notifications',requestDeviceNotifications)} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm font-semibold disabled:opacity-50">Enable</button></div>
-    <div className="flex flex-wrap gap-3 items-center border-t border-[#2A3942] pt-3"><div className="w-10 h-10 rounded-xl bg-[#202C33] grid place-items-center shrink-0"><HardDrive size={21}/></div><div className="min-w-[110px] flex-1"><p className="font-medium text-sm">Local storage</p><p className="text-xs text-[#AEBAC1]">Keep encrypted chats on this device. {typeof storage.usage==='number'?'App storage used: '+formatBytes(storage.usage)+'.':''}</p><p className={'text-xs mt-1 '+statusColor(storage.persistent?'Granted':'')}>{storage.persistent?'Persistent storage granted':'Managed by your device or browser'}</p></div><button type="button" disabled={Boolean(busy)} onClick={()=>void run('storage',requestStoragePersistence)} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm font-semibold disabled:opacity-50">Keep data</button></div>
+    <div className="flex flex-wrap gap-3 items-center border-t border-[#2A3942] pt-3"><div className="w-10 h-10 rounded-xl bg-[#202C33] grid place-items-center shrink-0"><HardDrive size={21}/></div><div className="min-w-[110px] flex-1"><p className="font-medium text-sm">Local storage</p><p className="text-xs text-[#AEBAC1]">Keep encrypted chats on this device. {typeof storage.usage==='number'?'App storage used: '+formatBytes(storage.usage)+'.':''}</p><p className={'text-xs mt-1 '+statusColor(storageStatus)}>{storageStatus==='Granted'?'Persistent storage granted':storageStatus==='Ask when needed'?'Permission needed':'Managed by your device or browser'}</p></div>{storageStatus==='Ask when needed'&&<button type="button" disabled={Boolean(busy)} onClick={()=>void run('storage',requestStoragePersistence)} className="min-h-10 px-3 rounded-lg border border-[#34505b] text-sm font-semibold disabled:opacity-50">Keep data</button>}</div>
     <div className="flex gap-3 items-start border-t border-[#2A3942] pt-3"><div className="w-10 h-10 rounded-xl bg-[#202C33] grid place-items-center shrink-0"><FolderOpen size={21}/></div><div className="min-w-0"><p className="font-medium text-sm">Photos, files and backups</p><p className="text-xs text-[#AEBAC1]">Choose files or folders in your system's picker when attaching a file or saving a backup. PAKSAP does not need access to every file, your address book or your location.</p></div></div>
     {notice&&<p role="status" className="rounded-lg border border-[#34505b] bg-[#202C33] p-3 text-sm text-[#E9EDEF]">{notice}</p>}
     {nativePermissionSettingsAvailable()?<button type="button" onClick={openNativePermissionSettings} className="inline-flex items-center gap-2 px-3 py-2.5 rounded-lg border border-[#34505b] text-sm font-semibold"><Settings2 size={17}/> Open device app settings</button>:<p className="text-xs text-[#AEBAC1]">To revoke or retry a denied permission, open this site's permissions in your browser or your operating system's app privacy settings. Camera and microphone tests stop immediately without recording or sending anything.</p>}

@@ -74,6 +74,13 @@ try {
     if(response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description||response.exceptionDetails.text||'Browser exception');
     return response.result.value;
   }
+  async function dismissStartupPermissionSetup(){
+    const needed=await evaluate(`(async()=>{const service=await import('/src/services/devicePermissions.ts');return service.needsStartupPermissions(await service.readStartupPermissions());})()`);
+    if(!needed)return;
+    await waitUntil(()=>evaluate("!!document.querySelector('.paksap-startup-permissions[open]')"),'Startup permission check');
+    await evaluate("document.querySelector('.paksap-permission-continue').click()");
+    await waitUntil(()=>evaluate("!document.querySelector('.paksap-startup-permissions')"),'Permission setup dismissed');
+  }
   async function ready(previousBootId=null){
     return waitUntil(()=>evaluate('document.readyState==="complete" && typeof window.queueTest==="function" && window.fixtureBootId !== '+JSON.stringify(previousBootId)+' && window.fixtureBootId'),'browser fixture');
   }
@@ -106,7 +113,36 @@ try {
   console.log(await evaluate('backupTest()'));
   console.log(await evaluate('localStreamingDownloadTest()'));
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:false});
+  // Start with predictable permission states, without touching any real user
+  // media or storage. Chromium's fake devices exercise real track lifetimes.
+  const permissionProbe=await send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+    const states={camera:'prompt',microphone:'prompt'};let stored=false;
+    const checks=window.startupPermissionProbe={media:[],storage:0};
+    const query=navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query=({name})=>name in states?Promise.resolve({state:states[name]}):query({name});
+    const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia=async constraints=>{
+      const stream=await get(constraints);checks.media.push({constraints,tracks:stream.getTracks()});
+      if(constraints.video)states.camera='granted';if(constraints.audio)states.microphone='granted';
+      return stream;
+    };
+    navigator.storage.persisted=async()=>stored;
+    navigator.storage.persist=async()=>{checks.storage++;stored=true;return true};
+  })()`});
   await send('Page.navigate',{url:origin+'/'});
+  await waitUntil(()=>evaluate("!!document.querySelector('.paksap-startup-permissions[open]')"),'Startup permission dialog before sign-in');
+  const startupLayout=await evaluate(`(()=>{const dialog=document.querySelector('.paksap-startup-permissions'),r=dialog.getBoundingClientRect(),probe=window.startupPermissionProbe;return {fits:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&dialog.scrollWidth<=dialog.clientWidth+1,requested:probe.media.length+probe.storage,actions:dialog.querySelectorAll('button[aria-label^="Allow "]').length}})()`);
+  if(!startupLayout.fits||startupLayout.requested!==0||startupLayout.actions!==3)throw Error('Startup permission setup regression: '+JSON.stringify(startupLayout));
+  for(const kind of ['camera','microphone','storage']){
+    await evaluate(`document.querySelector('[aria-label="Allow ${kind} at startup"]').click()`);
+    await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Allow ${kind} at startup"]')`),'Granted startup '+kind);
+  }
+  const startupRequests=await evaluate(`(()=>{const {media,storage}=window.startupPermissionProbe;return media.length===2&&media[0].constraints.video===true&&media[0].constraints.audio===false&&media[1].constraints.audio===true&&media[1].constraints.video===false&&media.every(m=>m.tracks.every(t=>t.readyState==='ended'))&&storage===1})()`);
+  if(!startupRequests)throw Error('Startup permission requests were not explicit and scoped');
+  await evaluate("document.querySelector('.paksap-permission-continue').click()");
+  await waitUntil(()=>evaluate("!document.querySelector('.paksap-startup-permissions')"),'Startup setup completed');
+  await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:permissionProbe.identifier});
+  console.log('Startup permissions at 320px: no automatic capture, scoped prompts, stopped tracks, and storage request: PASS');
   await waitUntil(()=>evaluate("!!document.getElementById('paksap-account-form')"),'sign-up form');
   await evaluate("Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Create account').click()");
   await waitUntil(()=>evaluate("!!document.getElementById('account-confirmPassword')"),'registration fields');
@@ -121,6 +157,7 @@ try {
   await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent+' PAKSAPAndroid/3'});
   await send('Page.reload',{ignoreCache:true});
   await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
+  await dismissStartupPermissionSetup();
   const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore from Drive'),qr:page.textContent.includes('Link this device or join a room')}})()`);
   if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks||!nativeUi.restore||!nativeUi.qr)throw new Error('Installed app opened website-style landing: '+JSON.stringify(nativeUi));
   console.log('Installed-client sign-in shell (not website download screen): PASS');
@@ -149,6 +186,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))"),'signed-in workspace');
+  await dismissStartupPermissionSetup();
   await evaluate(`document.querySelector('[aria-label="Open My Profile"]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="My Profile"]')&&document.activeElement===document.querySelector('[aria-label="My Profile"]')`),'My Profile quick access');
   await evaluate(`Array.from(document.querySelectorAll('[data-nav="chats"]')).find(b=>b.getClientRects().length).click()`);
@@ -363,6 +401,7 @@ try {
   const lost=await evaluate(`(async()=>{const {authenticateOwned,publishOwnedProfile}=await import('/src/services/ownedAccountClient.ts');const {generateIdentityBundle}=await import('/src/crypto/paksapCrypto.ts');const user=await authenticateOwned({username:'recovery_fixture',displayName:'Recovery Fixture',password:'Recovery fixture passphrase 2026'},true);const p=await publishOwnedProfile(user,await generateIdentityBundle());return {uid:user.uid,code:p.paksapCode,fingerprint:p.keyFingerprint};})()`);
   await send('Page.reload',{ignoreCache:true});
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Activate this browser"]')`),'Signed-in browser without the original keys');
+  await dismissStartupPermissionSetup();
   await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Activate this browser').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Activate this browser"] input[type=password]')`),'Explicit identity recovery confirmation');
   const initiallyDisabled=await evaluate(`Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').disabled`);
