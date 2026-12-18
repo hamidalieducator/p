@@ -351,9 +351,7 @@ function PaksapWorkspace() {
     return (
       <>
         <Suspense fallback={<main className="min-h-[100dvh] bg-[var(--ps-canvas)] p-6"><AuthConnectionStatus phase={openingPhase||'startup'} onRetry={()=>window.location.reload()}/></main>}><AuthGate
-          onSignInGoogle={engine.signInWithGoogle}
-          onSignInOwned={engine.ownedEnabled||!engine.authReady ? engine.signInOwned : undefined}
-          legacyGoogle={engine.legacyGoogle}
+          onSignInOwned={engine.signInOwned}
           onJoinDirectRoom={(roomCode, name, mediaType) =>
             void engine.startDirectRoom(roomCode, mediaType, name)
           }

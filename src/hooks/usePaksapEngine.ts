@@ -9,39 +9,8 @@ import {
 } from '../crypto/paksapCallCrypto';
 import {PROFILE_MEDIA_PREFIX,parseProfileMedia,validProfilePicture,type ProfileMedia} from '../services/profileMedia';
 import { notifyDevice, clearCallNotification, configureBackgroundCalls, backgroundPushStatus, disableBackgroundCalls } from '../services/deviceNotifications';
-import { explainGoogleAuthError } from '../services/accountForm';
 import { HD_CAMERA, EMPTY_CALL_STATS, configureVideoQuality, summarizeCallStats, type CallStats, type CallStatsHistory } from '../services/callQuality';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
-import {
-  User,
-  onAuthStateChanged,
-  GoogleAuthProvider,
-  signInWithCredential,
-  signInWithPopup,
-  signOut as firebaseSignOut,
-} from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocFromServer,
-  getDocsFromServer,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-} from '../firebase';
 import {
   ActiveCallSession,
   BlockedEntry,
@@ -90,8 +59,8 @@ const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
-import { OwnedUser, isOwnedUser, ownedAccountCapability, restoreOwnedUser, authenticateOwned, authenticateGoogleOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
-  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, importLegacyWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
+import { OwnedUser, isOwnedUser, restoreOwnedUser, authenticateOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
+  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import {getConversationRetention,setConversationRetention,publishBurnNotice,getBurnNotices} from '../services/ownedAccountClient';
 import {GROUP_UPDATE_PREFIX,groupTicketPayload,receiveGroupUpdate,type ManagedGroup,type GroupUpdate} from '../services/managedGroups';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
@@ -119,29 +88,6 @@ function isP2PEnvelope(value: unknown): value is EncryptedMessageEnvelope {
     ['sent', 'delivered', 'read'].includes(String(v.status));
 }
 
-function readFirestoreTimestampMillis(value: unknown, fallbackMs: number): number {
-  if (value && typeof value === 'object') {
-    const timestamp = value as { toMillis?: () => number; seconds?: number; nanoseconds?: number };
-    if (typeof timestamp.toMillis === 'function') {
-      const millis = timestamp.toMillis();
-      if (Number.isFinite(millis) && millis > 0) return millis;
-    }
-    if (typeof timestamp.seconds === 'number' && Number.isFinite(timestamp.seconds)) {
-      const millis = timestamp.seconds * 1000 + (Number(timestamp.nanoseconds) || 0) / 1_000_000;
-      if (Number.isFinite(millis) && millis > 0) return millis;
-    }
-  }
-  if (value instanceof Date) {
-    const millis = value.getTime();
-    if (Number.isFinite(millis) && millis > 0) return millis;
-  }
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    // Accept either epoch milliseconds or epoch seconds from older/imported records.
-    return value < 100_000_000_000 ? value * 1000 : value;
-  }
-  return fallbackMs;
-}
-
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -150,9 +96,7 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 
 export function usePaksapEngine() {
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | OwnedUser | null>(null);
-  const [ownedEnabled, setOwnedEnabled] = useState(false);
-  const [legacyGoogle, setLegacyGoogle] = useState(true);
+  const [firebaseUser, setFirebaseUser] = useState<OwnedUser | null>(null);
   const ownedUserRef = useRef<OwnedUser | null>(null);
   const ownedWorkspaceRef = useRef<OwnedWorkspace | null>(null);
   const [authError, setAuthError] = useState('');
@@ -245,7 +189,6 @@ export function usePaksapEngine() {
   },[]);
   const groupIceServers=useCallback(()=>iceServersRef.current,[]);
   const registeredWsRef = useRef<WebSocket | null>(null);
-  const googleExchangeRef=useRef(false);
   const ownedSocketChallengeRef = useRef<{socket:WebSocket;nonce:string}|null>(null);
   const flushOutboxRef = useRef<() => void>(() => {});
   const deletedPeerRef = useRef(new Set<string>());
@@ -418,42 +361,22 @@ export function usePaksapEngine() {
     return()=>{stopped=true;clearInterval(timer);window.removeEventListener('online',check);document.removeEventListener('visibilitychange',visible);};
   },[firebaseUser,invalidateOwnedSession]);
 
-  // Prefer the first-party session when the opt-in account service is enabled.
-  // Legacy Google authentication remains available for existing accounts.
+  // Only PAKSAP credentials are accepted. Always expose the manual form,
+  // even when a saved session cannot be restored.
   useEffect(() => {
     let stopped=false;
-    let unsub: (()=>void)|undefined;
-    // Auth SDK initialization can be delayed indefinitely by privacy settings
-    // or a suspended network. Reveal a recoverable login screen instead.
     const finish=()=>{clearTimeout(deadline);setAuthReady(true);};
     const deadline=window.setTimeout(()=>{
-      if(stopped)return;stopped=true;unsub?.();
-      setOwnedEnabled(true);setAuthError('Could not connect to your saved account. Sign in again or reload PAKSAP. Your local data is unchanged.');finish();
-    },35_000);
-    void (async()=>{
-      const capability=await ownedAccountCapability();
       if(stopped)return;
-      setOwnedEnabled(capability.enabled);setLegacyGoogle(capability.legacyGoogle);
-      if(capability.enabled){
-        const user=await restoreOwnedUser();
-        if(stopped)return;
-        if(user){
-          ownedUserRef.current=user;
-          setFirebaseUser(user);
-          finish();
-          return;
-        }
-      }
-      if(!capability.legacyGoogle){finish();return;}
-      unsub=onAuthStateChanged(auth,user=>{
-        if(!stopped&&!ownedUserRef.current&&!googleExchangeRef.current){setFirebaseUser(user);finish();}
-      },()=>{
-        if(!stopped){setAuthError('Google could not initialize. Try again, or use your PAKSAP account.');finish();}
-      });
-    })().catch(()=>{
-      if(!stopped){setOwnedEnabled(true);setAuthError('Unable to open the sign-in service. Try again.');finish();}
-    });
-    return ()=>{stopped=true;clearTimeout(deadline);unsub?.();};
+      stopped=true;setAuthError('Could not connect to your saved account. Sign in again or retry. Your local data is unchanged.');finish();
+    },18_000);
+    void (async()=>{
+      const user=await restoreOwnedUser();
+      if(stopped)return;
+      if(user){ownedUserRef.current=user;setFirebaseUser(user);}
+      finish();
+    })().catch(()=>{if(!stopped){setAuthError('Unable to open the account service. Try again.');finish();}});
+    return()=>{stopped=true;clearTimeout(deadline);};
   }, []);
 
   useEffect(()=>{
@@ -519,78 +442,13 @@ export function usePaksapEngine() {
     return()=>{stopped=true;};
   },[authReady,firebaseUser]);
 
-  // Legacy Google accounts import private workspace once, then keep it on-device.
-  // Existing cloud records are left intact for recovery; only public directory metadata is written.
-  useEffect(() => {
-    if (!authReady) return;
-    if (!firebaseUser) {
-      if (!linkedPcSession) {
-        setProfile(null);setPrivateSettings(null);setIdentityBundle(null);setPrimaryDeviceId(null);setLinkedDevices([]);
-        setContacts([]);setBlockedList([]);setCallHistory([]);ownedWorkspaceRef.current=null;
-      }
-      return;
+  // Clear the displayed workspace when there is no authenticated session.
+  useEffect(()=>{
+    if(authReady&&!firebaseUser&&!linkedPcSession){
+      setProfile(null);setPrivateSettings(null);setIdentityBundle(null);setPrimaryDeviceId(null);setLinkedDevices([]);
+      setContacts([]);setBlockedList([]);setCallHistory([]);ownedWorkspaceRef.current=null;
     }
-    if (isOwnedUser(firebaseUser)) return;
-    const user=firebaseUser,uid=user.uid;
-    let cancelled=false, unsub:(()=>void)|undefined;
-    void (async()=>{
-      try{
-        const userDocRef=doc(db,'users',uid), paksapCode=generateDeterministicPaksapCode(uid);
-        const snap=await getDocFromServer(userDocRef);
-        // Preserve the registered key: a new browser must restore or QR-link, not rotate silently.
-        let bundle=await loadOwnedIdentity(uid);
-        const oldKey='paksap_vault_v1_'+uid;
-        if(!bundle){
-          const raw=localStorage.getItem(oldKey);
-          if(raw){const candidate=JSON.parse(raw) as StoredIdentityBundle;
-            if(!candidate.identitySignPub||!candidate.ecdhPub||!candidate.identitySignPrivJwk||!candidate.ecdhPrivJwk)throw new Error('The old local identity is damaged. Restore a backup or use the original device.');
-            bundle=candidate;
-          }else if(snap.exists())throw new Error('Your identity is on another device. Restore your backup or link this device by QR.');
-          else bundle=await generateIdentityBundle();
-        }
-        const mismatched=snap.exists()&&(snap.data().ecdhKeyPub!==bundle.ecdhPub||snap.data().identityKeyPub!==bundle.identitySignPub);
-        // Preserve the actual older local keys even if the directory key has changed.
-        // Never silently publish them, overwrite remote identity or delete history.
-        await saveOwnedIdentity(uid,bundle);
-        localStorage.removeItem(oldKey);
-        if(mismatched&&!cancelled)setRecoveryOwnerId(uid);
-        let remote=snap.exists()?snap.data() as UserPublicProfile:null;
-        if(!remote){
-          remote={uid,displayName:(user.displayName||'Paksap User').slice(0,64),paksapCode,about:'',photoUrl:'',identityKeyPub:bundle.identitySignPub,ecdhKeyPub:bundle.ecdhPub,keyFingerprint:bundle.keyFingerprint,privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true};
-          const batch=writeBatch(db);
-          batch.set(userDocRef,{...remote,lastSeenAt:serverTimestamp(),createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
-          batch.set(doc(db,'directory',paksapCode),{code:paksapCode,uid,displayName:remote.displayName,keyFingerprint:bundle.keyFingerprint,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
-          await batch.commit();
-        }
-        const workspace=await importLegacyWorkspace(user,async()=>{
-          const [settings,contacts,blocked,calls,asA,asB]=await Promise.all([
-            getDocFromServer(doc(db,'users',uid,'private','settings')),
-            getDocsFromServer(query(collection(db,'users',uid,'contacts'),where('ownerId','==',uid))),
-            getDocsFromServer(query(collection(db,'users',uid,'blocked'),where('ownerId','==',uid))),
-            getDocsFromServer(query(collection(db,'users',uid,'calls'),where('ownerId','==',uid))),
-            getDocsFromServer(query(collection(db,'conversations'),where('participantA','==',uid))),
-            getDocsFromServer(query(collection(db,'conversations'),where('participantB','==',uid))),
-          ]);
-          const old=settings.data() as Partial<UserPrivateSettings>|undefined;
-          const disappearing:Record<string,number>={};
-          for(const row of [...asA.docs,...asB.docs]){const value=row.data().disappearingSeconds;if(Number.isSafeInteger(value)&&value>=0)disappearing[row.id]=value;}
-          return {settings:{ownerId:uid,email:user.email||'',securityNotifications:old?.securityNotifications??true,defaultDisappearingSeconds:old?.defaultDisappearingSeconds??0,appLockEnabled:old?.appLockEnabled??false,appLockPinHash:old?.appLockPinHash??'',twoStepEnabled:old?.twoStepEnabled??false,twoStepPinHash:old?.twoStepPinHash??''},
-            contacts:contacts.docs.map(d=>({...(d.data() as Omit<ContactEntry,'id'>),id:d.id})),blocked:blocked.docs.map(d=>d.data() as BlockedEntry),
-            calls:calls.docs.map(d=>{const data=d.data();return {id:d.id,ownerId:String(data.ownerId),peerUid:String(data.peerUid||''),peerName:String(data.peerName||'Unknown'),mediaType:data.mediaType==='video'?'video' as const:'audio' as const,direction:data.direction==='incoming'?'incoming' as const:'outgoing' as const,outcome:data.outcome as CallRecord['outcome'],durationSeconds:Number(data.durationSeconds||0),sasCode:String(data.sasCode||''),createdAtMs:readFirestoreTimestampMillis(data.createdAt,readFirestoreTimestampMillis(data.createdAtMs,Date.now()))};}).sort((a,b)=>b.createdAtMs-a.createdAtMs),disappearing};
-        });
-        if(cancelled)return;
-        if(mismatched){
-          setRecoveryOwnerId(uid);
-          setAuthError('Your older Google account is authenticated, but this device has different encryption keys from the registered account. Your local data is preserved. Back it up now; restore the original matching backup on the original or a clean device, or use QR linking. No keys have been reset.');
-          return;
-        }
-        setIdentityBundle(bundle);setProfile(remote);applyOwnedWorkspace(workspace);
-        if(workspace.settings.appLockEnabled&&workspace.settings.appLockPinHash)setIsAppLocked(true);
-        unsub=onSnapshot(userDocRef,profileSnap=>{if(!cancelled&&profileSnap.exists())setProfile(profileSnap.data() as UserPublicProfile);},()=>{if(!cancelled)setAuthError('Older public profile is temporarily unavailable.');});
-      }catch(error){if(!cancelled)setAuthError(error instanceof Error?error.message:'Older account data could not be migrated. Your existing records have not been changed.');}
-    })();
-    return()=>{cancelled=true;unsub?.();};
-  },[authReady,firebaseUser]);
+  },[authReady,firebaseUser,linkedPcSession]);
 
   // Register primary device and sync the authoritative server device list.
   const refreshServerDevices = useCallback(async () => {
@@ -711,33 +569,6 @@ export function usePaksapEngine() {
       window.clearInterval(heartbeatTimer);
     };
   }, [linkedPcSession, cleanupCallMedia]);
-
-  // Fetch public key bundles & privacy profiles for contacts
-  useEffect(() => {
-    if (!authReady || !firebaseUser || isOwnedUser(firebaseUser) || contacts.length === 0) return;
-    let cancelled = false;
-    const loadPeers = async () => {
-      const next: Record<string, UserPublicProfile> = {};
-      for (const c of contacts) {
-        if (c.contactUid === ECHO_BOT_UID) continue;
-        try {
-          const pSnap = await getDoc(doc(db, 'users', c.contactUid));
-          if (pSnap.exists()) {
-            next[c.contactUid] = pSnap.data() as UserPublicProfile;
-          }
-        } catch {
-          // Ignore single peer lookup failure
-        }
-      }
-      if (!cancelled) {
-        setPeerProfiles(next);
-      }
-    };
-    void loadPeers();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, firebaseUser, contacts]);
 
   useEffect(()=>{
     if(!isOwnedUser(firebaseUser)||activePeerUid===ECHO_BOT_UID)return;
@@ -1150,11 +981,6 @@ export function usePaksapEngine() {
     if((!senderKey||!knownContact)&&ownedUser&&ownedUser.uid===ownerUid&&peerUid.startsWith('pk_')){
       try{incomingProfile=await lookupOwnedPeer(ownedUser,'uid',peerUid);senderKey=incomingProfile.identityKeyPub;}catch{return;}
     }
-    // Legacy authenticated accounts also accept the first message from a
-    // real directory identity. The signed envelope is verified before adding it.
-    if((!senderKey||!knownContact)&&firebaseUser&&!isOwnedUser(firebaseUser)&&firebaseUser.uid===ownerUid){
-      try{const snap=await getDoc(doc(db,'users',peerUid));if(snap.exists()){incomingProfile=snap.data() as UserPublicProfile;if(incomingProfile.uid!==peerUid)return;senderKey=incomingProfile.identityKeyPub;}}catch{return;}
-    }
     if (!senderKey) return;
 
     try {
@@ -1366,7 +1192,7 @@ export function usePaksapEngine() {
         const liveUid=activeUidRef.current, liveProfile=profileRef.current, liveIdentity=activeIdentityRef.current;
         if (liveUid && liveProfile && liveIdentity) {
           try {
-            const idToken = firebaseUser ? await firebaseUser.getIdToken() : '';
+            const idToken = '';
             if (ws.readyState !== WebSocket.OPEN) return;
             ws.send(
               JSON.stringify({
@@ -1845,7 +1671,7 @@ export function usePaksapEngine() {
     if(isOwnedUser(firebaseUser)){void registerOwnedSocket(ws,firebaseUser);return;}
     void (async () => {
       try {
-        const idToken = firebaseUser ? await firebaseUser.getIdToken() : '';
+        const idToken = '';
         if (ws.readyState !== WebSocket.OPEN) return;
         ws.send(
           JSON.stringify({
@@ -1997,48 +1823,13 @@ export function usePaksapEngine() {
     finally{setSigningIn(false);}
   };
 
-  const signInWithGoogle = async (useLegacy=false) => {
-    if(!legacyGoogle){setAuthError('Use your PAKSAP account to sign in.');return;}
-    if(/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent)){setAuthError('Google sign-in requires a supported browser. Use a PAKSAP username or link this app by QR from your signed-in browser.');return;}
-    setAuthError('');setSigningIn(true);
-    const exchange=ownedEnabled&&!useLegacy;
-    googleExchangeRef.current=exchange;
-    try {
-      if(ownedUserRef.current){await logoutOwned(ownedUserRef.current);ownedUserRef.current=null;setFirebaseUser(null);}
-      let signed:User;
-      if (Capacitor.isNativePlatform()) {
-        const result = await FirebaseAuthentication.signInWithGoogle({skipNativeAuth:true});
-        const idToken=result.credential?.idToken;
-        if(!idToken)throw new Error('Google did not return a sign-in credential.');
-        signed=(await signInWithCredential(auth,GoogleAuthProvider.credential(idToken))).user;
-      } else {
-        signed=(await signInWithPopup(auth,googleProvider)).user;
-      }
-      if(exchange){
-        const owned=await authenticateGoogleOwned(await signed.getIdToken());
-        ownedUserRef.current=owned;ownedWorkspaceRef.current=null;
-        setProfile(null);setPrivateSettings(null);setIdentityBundle(null);setContacts([]);setBlockedList([]);setMessages([]);setPeerProfiles({});setCallHistory([]);setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setPresenceMap({});
-        await firebaseSignOut(auth).catch(()=>{});
-        setFirebaseUser(owned);
-      }else setFirebaseUser(signed);
-    } catch(err) {
-      if(exchange&&!ownedUserRef.current){await firebaseSignOut(auth).catch(()=>{});setFirebaseUser(null);}
-      setAuthError(explainGoogleAuthError(err));
-    } finally {googleExchangeRef.current=false;setSigningIn(false);}
-  };
-
   const recoverPrimaryBrowser=async(password?:string):Promise<void>=>{
     const user=ownedUserRef.current;
     if(!user||!recoveryFingerprint){setAuthError('Sign in again before activating this browser.');return;}
     setSigningIn(true);
-    googleExchangeRef.current=true;
     try{
-      // Open the Google chooser directly from the user action, not after an async fetch.
-      let credential:{googleIdToken:string}|{password:string};
-      if(user.signInMethod==='google'){
-        const result=await signInWithPopup(auth,googleProvider);
-        credential={googleIdToken:await result.user.getIdToken(true)};
-      }else{if(!password)throw new Error('Enter your PAKSAP passphrase.');credential={password};}
+      if(!password||user.signInMethod!=='password')throw new Error('Enter your PAKSAP passphrase.');
+      const credential={password};
       if(ownedUserRef.current!==user)throw new Error('The account changed; sign in again.');
       // Reuse an existing local identity if possible. Never overwrite one with
       // an unrelated key; use a separate pending record for a brand-new device.
@@ -2047,10 +1838,9 @@ export function usePaksapEngine() {
       const recovered=await recoverOwnedIdentity(user,bundle,recoveryFingerprint,credential);
       if(recovered.identityKeyPub!==bundle.identitySignPub||recovered.ecdhKeyPub!==bundle.ecdhPub)throw new Error('Recovered keys could not be verified.');
       await saveOwnedIdentity(user.uid,bundle);await clearPendingRecovery(user.uid);
-      await firebaseSignOut(auth).catch(()=>{});
       if(ownedUserRef.current===user)location.reload();
     }catch(error){setAuthError(error instanceof Error?error.message:'Browser activation failed.');}
-    finally{if(user.signInMethod==='google')await firebaseSignOut(auth).catch(()=>{});googleExchangeRef.current=false;setSigningIn(false);}
+    finally{setSigningIn(false);}
   };
 
   const signOut = async () => {
@@ -2067,7 +1857,6 @@ export function usePaksapEngine() {
       ownedUserRef.current=null;ownedWorkspaceRef.current=null;setRecoveryOwnerId(undefined);setAuthError('');setFirebaseUser(null);setMessages([]);setContacts([]);setBlockedList([]);setCallHistory([]);setPeerProfiles({});setProfile(null);setIdentityBundle(null);setPrivateSettings(null);setPrimaryDeviceId(null);setLinkedDevices([]);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});
       return;
     }
-    await firebaseSignOut(auth);
     setFirebaseUser(null);
   };
 
@@ -2081,7 +1870,7 @@ export function usePaksapEngine() {
       return { ok: false, error: 'You cannot add your own Paksap code.' };
     }
     try {
-      if(isOwnedUser(firebaseUser)){
+      {
         const user=firebaseUser;
         const peer=await lookupOwnedPeer(user,'code',cleanCode);
         if(peer.uid===user.uid)throw new Error('Cannot add your own account.');
@@ -2096,20 +1885,6 @@ export function usePaksapEngine() {
         if(media?.shared&&profileRef.current?.privacyPhoto!=='nobody')void sendMessage(PROFILE_MEDIA_PREFIX+JSON.stringify(media),'profile_media',peer.uid);
         return {ok:true};
       }
-      const dirSnap = await getDoc(doc(db, 'directory', cleanCode));
-      if (!dirSnap.exists()) {
-        return { ok: false, error: `No user registered with code ${cleanCode}.` };
-      }
-      const dir = dirSnap.data() as { uid: string; displayName: string; keyFingerprint: string };
-      const peerSnap = await getDoc(doc(db, 'users', dir.uid));
-      const peerData = peerSnap.exists() ? (peerSnap.data() as UserPublicProfile) : null;
-
-      const user=firebaseUser;
-      const contact:ContactEntry={id:dir.uid,ownerId:user.uid,contactUid:dir.uid,alias:(alias||peerData?.displayName||dir.displayName).slice(0,64),outboundUnconfirmed:true,paksapCode:cleanCode,verifiedFingerprint:dir.keyFingerprint,isVerified:false,isMuted:false};
-      await updateOwnedWorkspace(user,w=>({...w,contacts:[...w.contacts.filter(c=>c.contactUid!==dir.uid),contact],removedContacts:(w.removedContacts||[]).filter(uid=>uid!==dir.uid),ignoredContacts:(w.ignoredContacts||[]).filter(uid=>uid!==dir.uid)}));
-      deletedPeerRef.current.delete(dir.uid);
-      setActivePeerUid(dir.uid);
-      return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Failed to add contact.' };
     }
@@ -2230,9 +2005,6 @@ export function usePaksapEngine() {
       return { ok: true };
     }
 
-    if (firebaseUser && !isOwnedUser(firebaseUser) && !firebaseUser.emailVerified) {
-      return { ok: false, error: 'Verify your account before sending.' };
-    }
     if (!firebaseUser && !linkedPcSession) return { ok: false, error: 'An authenticated device session is required.' };
     const peerUid = contact.contactUid;
 
@@ -2430,7 +2202,6 @@ export function usePaksapEngine() {
     if (selectedContact.contactUid === ECHO_BOT_UID) return { ok: false, error: 'Files can be sent to real Paksap contacts, not Echo Vault.' };
     if (blockedUidSetRef.current.has(selectedContact.contactUid)||isPendingContact(selectedContact)) return { ok: false, error: 'This contact is blocked.' };
     if (!selectedContact.ecdhKeyPub) return { ok: false, error: 'The contact encryption key is missing. Refresh the contact profile and try again.' };
-    if (!isOwnedUser(firebaseUser) && !firebaseUser.emailVerified) return { ok: false, error: 'Verify your account email before sending files.' };
 
     const peerUid = selectedContact.contactUid;
     const conversationId = getDeterministicConvId(firebaseUser.uid, peerUid);
@@ -3278,8 +3049,7 @@ export function usePaksapEngine() {
       if(!validProfilePicture(next.photoUrl,15000)||!validProfilePicture(next.coverUrl,35000))throw new Error('Invalid profile photo.');
       await updateOwnedWorkspace(firebaseUser,w=>({...w,profileMedia:next}));
       if(next.shared&&profile.privacyPhoto==='nobody'){
-        if(isOwnedUser(firebaseUser))setProfile(await updateOwnedProfile(firebaseUser,{privacyPhoto:'contacts'}));
-        else await updateDoc(doc(db,'users',firebaseUser.uid),{privacyPhoto:'contacts'});
+        setProfile(await updateOwnedProfile(firebaseUser,{privacyPhoto:'contacts'}));
       }
       const packet=next.shared?next:{...next,photoUrl:'',coverUrl:''};
       let failed=0;
@@ -3293,22 +3063,7 @@ export function usePaksapEngine() {
 
   const updateProfileInfo = async (updates: { displayName: string; about: string }) => {
     if (!firebaseUser || !profile) return;
-    try {
-      if(isOwnedUser(firebaseUser)){setProfile(await updateOwnedProfile(firebaseUser,updates));return;}
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        displayName: updates.displayName,
-        about: updates.about,
-        photoUrl: profile.photoUrl,
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'directory', profile.paksapCode), {
-        displayName: updates.displayName,
-        keyFingerprint: profile.keyFingerprint,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
-    }
+    setProfile(await updateOwnedProfile(firebaseUser,updates));
   };
 
   const updatePrivacy = async (updates: {
@@ -3319,15 +3074,8 @@ export function usePaksapEngine() {
     readReceipts: boolean;
   }) => {
     if (!firebaseUser) return;
-    try {
-      if(isOwnedUser(firebaseUser)){setProfile(await updateOwnedProfile(firebaseUser,updates));if(updates.privacyPhoto==='nobody'&&ownedWorkspaceRef.current?.profileMedia?.shared)await updateProfileMedia({shared:false});return;}
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        ...updates,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
-    }
+    setProfile(await updateOwnedProfile(firebaseUser,updates));
+    if(updates.privacyPhoto==='nobody'&&ownedWorkspaceRef.current?.profileMedia?.shared)await updateProfileMedia({shared:false});
   };
 
   const updatePrivateSettings = async (updates:Partial<UserPrivateSettings>) => {
@@ -3695,8 +3443,6 @@ export function usePaksapEngine() {
   return {
     authReady,
     firebaseUser,
-    ownedEnabled,
-    legacyGoogle,
     firstPartyAccount: isOwnedUser(firebaseUser),
     signInOwned,
     activeUid,
@@ -3727,7 +3473,6 @@ export function usePaksapEngine() {
     localStream,
     remoteStream,
     callStats,
-    signInWithGoogle,
     signOut,
     addContactByCode,
     sendMessage,reactToMessage,editTextMessage,

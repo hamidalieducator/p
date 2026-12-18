@@ -27,7 +27,7 @@ jobs:
           node-version: 24.12.0
           cache: npm
 
-      - name: Set up Java for Android and Firebase Emulator
+      - name: Set up Java for Android
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -97,11 +97,6 @@ jobs:
 
       - name: Pairing storage tests
         run: npm run test:pairing-storage
-
-      - name: Firestore security and persistence tests
-        env:
-          FIREBASE_PROJECT_ID: demo-paksap
-        run: npx firebase emulators:exec --only firestore --project demo-paksap "npm run test:firestore"
 
       - name: P2P messaging bridge tests
         run: npm run test:p2p-bridge

@@ -1,9 +1,7 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import type { Request, Response, Router } from 'express';
 import express from 'express';
-import { createFirebaseUserVerifier } from './firebaseUserVerification.ts';
 import type { PairingStorage, StorageResult } from './pairingStorage.ts';
 import { InMemoryPairingStorage } from './inMemoryPairingStorage.ts';
 import { SqlitePairingStorage } from './sqlitePairingStorage.ts';
@@ -98,14 +96,6 @@ function safeCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function defaultVerifyFirebaseIdToken() {
-  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId: string; apiKey: string };
-  const projectId = process.env.FIREBASE_PROJECT_ID || config.projectId;
-  if (projectId !== config.projectId) throw new Error('Firebase project does not match the client configuration.');
-  return createFirebaseUserVerifier(projectId, process.env.FIREBASE_WEB_API_KEY || config.apiKey);
-}
-
 export class PairingEngine {
   readonly pairingTtlMs: number;
   readonly sessionTtlMs: number;
@@ -131,7 +121,7 @@ export class PairingEngine {
       !path.resolve(dbPath!).startsWith(path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) + path.sep)
     )) throw new Error('Production Railway pairing database must reside inside the mounted volume.');
     this.sessionSecret = configuredSecret || crypto.randomBytes(32).toString('hex');
-    this.verifyFirebaseToken = options.verifyFirebaseIdToken ?? defaultVerifyFirebaseIdToken();
+    this.verifyFirebaseToken = options.verifyFirebaseIdToken ?? (async()=>{throw new Error('External authentication is disabled.');});
     this.options = options;
     this.storage = options.storage ?? (dbPath ? new SqlitePairingStorage(dbPath) : new InMemoryPairingStorage());
     if (production && !(this.storage instanceof SqlitePairingStorage)) {

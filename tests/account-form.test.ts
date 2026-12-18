@@ -38,7 +38,7 @@ test('pending sign-in, startup, and workspace loaders become recoverable without
     assert.equal(openingCopy(phase,OPENING_STOP_MS).busy,false);
     assert.match(openingCopy(phase,OPENING_STOP_MS).detail,/try again|Retry/);
   }
-  assert.match(openingCopy('sign-in',OPENING_HINT_MS).detail,/Google/);
+  assert.match(openingCopy('sign-in',OPENING_HINT_MS).detail,/PAKSAP credentials/);
 });
 
 test('auth connection feedback is stationary, inline and immediately offers a retry',()=>{

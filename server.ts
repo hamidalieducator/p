@@ -57,8 +57,7 @@ interface RoomPeer {
 }
 
 export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptions> = {}, configuredAccountStore?: OwnedAccountStore) {
-  // Load .env before importing Firebase Admin modules: those modules resolve
-  // credentials/project configuration during initialization.
+  // Load local environment configuration before initializing storage.
   dotenv.config();
   const { PairingEngine } = await import('./src/server/pairingEngine.ts');
   const app = express();
@@ -154,9 +153,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
   const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
   const callPush=accountStore?.backgroundCallPush();
-  const ownOnly = process.env.PAKSAP_OWNED_ONLY === '1';
-  if (ownOnly && !accountStore) throw new Error('PAKSAP_OWNED_ONLY requires PAKSAP_ACCOUNT_DB.');
-  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, !ownOnly, token=>pairingEngine.verifyFirebaseIdToken(token), (uid,recovered)=>{
+  // Only explicit isolated legacy protocol fixtures can inject a verifier.
+  const ownOnly = !(process.env.NODE_ENV !== 'production' && pairingOptions.verifyFirebaseIdToken && process.env.PAKSAP_OWNED_ONLY !== '1');
+  if (ownOnly && !accountStore && process.env.NODE_ENV === 'production') throw new Error('Production requires PAKSAP_ACCOUNT_DB.');
+  if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, (uid,recovered)=>{
     const sockets=users.get(uid)?.sockets;
     if(!sockets)return;
     for(const sock of sockets){
@@ -168,12 +168,12 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       }
     }
   }));
-  else app.get('/api/account/capability', (_req,res) => res.json({enabled:false,version:1,legacyGoogle:true}));
+  else app.get('/api/account/capability', (_req,res) => res.json({enabled:false,version:1,legacyGoogle:false}));
 
   const pairingEngine = new PairingEngine({
     ...pairingOptions,
     ...(ownOnly ? { verifyFirebaseIdToken: async () => { throw new Error('Legacy Firebase sessions are disabled.'); } } : {}),
-    ...(accountStore ? {allowLinkedSession:(uid:string,issuedAt:number)=>accountStore.linkedSessionAllowed(uid,issuedAt),verifyOwnedAccountToken: async (token: string) => {
+    ...(accountStore ? {allowLinkedSession:(uid:string,issuedAt:number)=>(!ownOnly||/^pk_[a-f0-9]{32}$/.test(uid))&&accountStore.linkedSessionAllowed(uid,issuedAt),verifyOwnedAccountToken: async (token: string) => {
       const session = accountStore.verify(token);
       return session ? {uid:session.account.uid} : null;
     }} : {}),
@@ -909,6 +909,10 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 }
 
 async function startServer() {
+  if(process.env.NODE_ENV!=='production'){
+    process.env.PAKSAP_ACCOUNT_DB ||= path.resolve('.paksap-data/accounts.sqlite');
+    process.env.PAKSAP_PAIRING_DB ||= path.resolve('.paksap-data/pairing.sqlite');
+  }
   const { app, server } = await createPaksapApp();
 
   if (process.env.NODE_ENV !== 'production') {

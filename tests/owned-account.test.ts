@@ -234,31 +234,27 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
 });
 
 
-test('Google-provider identity creates a first-party account without Firestore, pins mapping and rejects impostors',async()=>{
+test('manual-only server rejects every provider token without invoking an external verifier',async()=>{
   const store=new OwnedAccountStore(':memory:');
-  const old=process.env.PAKSAP_OWNED_ONLY;delete process.env.PAKSAP_OWNED_ONLY;
-  const {server,wss}=await createPaksapApp({verifyFirebaseIdToken:async(token)=>{
-    if(token==='verified-google')return {uid:'firebase-google-uid',emailVerified:true,provider:'google.com',displayName:'Google Tester'};
-    if(token==='verified-other')return {uid:'other-provider',emailVerified:true,provider:'password'};
-    throw Error('invalid token');
-  }},store);
+  let calls=0;
+  const {server,wss}=await createPaksapApp({verifyFirebaseIdToken:async()=>{calls++;throw Error('External verifier must not run');}},store);
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/account';
   try{
-    const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/account/google';
-    const login=(idToken:string)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken,uid:'forged'})});
-    assert.equal((await login('forged')).status,401);
-    assert.equal((await login('verified-other')).status,401);
-    const one=await login('verified-google');assert.equal(one.status,200);
-    const first=await one.json(),second=await(await login('verified-google')).json();
-    assert.match(first.account.uid,/^pk_[a-f0-9]{32}$/);assert.equal(first.account.uid,second.account.uid);
-    assert.notEqual(first.token,second.token);assert.equal(store.verify(first.token)?.account.displayName,'Google Tester');
-    const accountURL=url.replace('/google','');
-    const sessions=await(await fetch(accountURL+'/sessions',{headers:{Authorization:'Bearer '+second.token}})).json();
-    assert.equal(sessions.sessions.length,2);assert.ok(sessions.sessions[0].current);
-    const response=await fetch(accountURL+'/sessions/revoke',{method:'POST',headers:{Authorization:'Bearer '+second.token,'Content-Type':'application/json'},body:JSON.stringify({allOther:true})});
-    assert.equal(response.status,200);assert.equal(store.verify(first.token),null);assert.ok(store.verify(second.token));
-    const third=await(await login('verified-google')).json();assert.equal(third.account.uid,second.account.uid);assert.ok(store.verify(third.token));
-  }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();if(old!==undefined)process.env.PAKSAP_OWNED_ONLY=old;}
+    const post=(path:string,body:unknown)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.equal((await(await fetch(base+'/capability')).json()).legacyGoogle,false);
+    for(const idToken of ['forged','verified-google','verified-other'])assert.equal((await post('/google',{idToken})).status,410);
+    assert.equal(calls,0);
+    const created=await post('/register',credentials);assert.equal(created.status,200);
+    const first=await created.json();
+    for(let i=0;i<3;i++){
+      const response=await post('/login',credentials);assert.equal(response.status,200);
+      const next=await response.json();assert.equal(next.account.uid,first.account.uid);
+      assert.equal((await fetch(base+'/session',{headers:{Authorization:'Bearer '+next.token}})).status,200);
+      assert.equal((await fetch(base+'/logout',{method:'POST',headers:{Authorization:'Bearer '+next.token,'Content-Type':'application/json'},body:'{}'})).status,200);
+      assert.equal((await fetch(base+'/session',{headers:{Authorization:'Bearer '+next.token}})).status,401);
+    }
+  }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();}
 });
 
 test('preexisting account database gains public session identifiers without losing active credentials',async()=>{
@@ -282,39 +278,32 @@ test('preexisting account database gains public session identifiers without losi
 
 test('explicit primary recovery requires fresh credentials, preserves account code and invalidates old logins',async()=>{
   const store=new OwnedAccountStore(':memory:');
-  const old=process.env.PAKSAP_OWNED_ONLY;process.env.PAKSAP_OWNED_ONLY='0';
-  const now=Math.floor(Date.now()/1000);
-  const {server,wss}=await createPaksapApp({verifyFirebaseIdToken:async token=>{
-    if(token==='same-fresh')return {uid:'recovery-google',emailVerified:true,provider:'google.com',authTime:now};
-    if(token==='same-stale')return {uid:'recovery-google',emailVerified:true,provider:'google.com',authTime:now-700};
-    if(token==='other-fresh')return {uid:'different-google',emailVerified:true,provider:'google.com',authTime:now};
-    throw Error('Invalid Google token');
-  }},store);
+  const {server,wss}=await createPaksapApp({},store);
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/account';
   const request=(path:string,token:string,body:any)=>fetch(url+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
   try{
-    const first=store.loginGoogle('recovery-google','Test recovery'),current=store.loginGoogle('recovery-google','Test recovery');
+    const first=await store.register(credentials),current=await store.login(credentials);
     const uid=first.account.uid,keys=generateKeys(uid),profile=store.profiles.publish(uid,'Test recovery',keys.publicFields);
     const nowBefore=Date.now()-100;
     const replace=generateKeys(uid);
     const body={confirm:'replace-primary',expectedFingerprint:profile.keyFingerprint,...replace.publicFields};
-    assert.equal((await request('/profile/recover',current.token,{...body,confirm:false,googleIdToken:'same-fresh'})).status,400);
-    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'same-stale'})).status,403);
-    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'other-fresh'})).status,403);
-    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'same-fresh',proof:'wrong'})).status,403);
+    assert.equal((await request('/profile/recover',current.token,{...body,confirm:false,password:credentials.password})).status,400);
+    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'legacy-token'})).status,403);
+    assert.equal((await request('/profile/recover',current.token,{...body,password:'incorrect'})).status,403);
+    assert.equal((await request('/profile/recover',current.token,{...body,password:credentials.password,proof:'wrong'})).status,403);
     assert.equal(store.profiles.own(uid)?.keyFingerprint,profile.keyFingerprint);assert.ok(store.verify(first.token));
-    const recovered=await request('/profile/recover',current.token,{...body,googleIdToken:'same-fresh'});
+    const recovered=await request('/profile/recover',current.token,{...body,password:credentials.password});
     assert.equal(recovered.status,200);
     const {profile:newProfile}=await recovered.json();
     assert.equal(newProfile.paksapCode,profile.paksapCode);assert.equal(newProfile.uid,uid);assert.notEqual(newProfile.keyFingerprint,profile.keyFingerprint);
     assert.ok(store.verify(current.token));assert.equal(store.verify(first.token),null);
     assert.equal(store.linkedSessionAllowed(uid,nowBefore),false);assert.equal(store.linkedSessionAllowed(uid,Date.now()+1),true);
-    assert.equal((await request('/profile/recover',current.token,{...body,googleIdToken:'same-fresh'})).status,409);
+    assert.equal((await request('/profile/recover',current.token,{...body,password:credentials.password})).status,409);
     const passwordAccount=await store.register({...credentials,username:'recovery_password'});
     const pUid=passwordAccount.account.uid,pKeys=generateKeys(pUid),pProfile=store.profiles.publish(pUid,'Password',pKeys.publicFields);
     const pNew=generateKeys(pUid);
     assert.equal((await request('/profile/recover',passwordAccount.token,{confirm:'replace-primary',expectedFingerprint:pProfile.keyFingerprint,...pNew.publicFields,password:'incorrect'})).status,403);
     assert.equal((await request('/profile/recover',passwordAccount.token,{confirm:'replace-primary',expectedFingerprint:pProfile.keyFingerprint,...pNew.publicFields,password:credentials.password})).status,200);
-  }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();if(old===undefined)delete process.env.PAKSAP_OWNED_ONLY;else process.env.PAKSAP_OWNED_ONLY=old;}
+  }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();}
 });

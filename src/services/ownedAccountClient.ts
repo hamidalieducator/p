@@ -39,17 +39,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGoogle:boolean}>{
   try{
     const capability=await request<{enabled:boolean;legacyGoogle?:boolean}>('/capability');
-    return {enabled:capability.enabled===true,legacyGoogle:capability.legacyGoogle!==false};
-  }catch{return {enabled:false,legacyGoogle:true};}
+    return {enabled:capability.enabled===true,legacyGoogle:false};
+  }catch{return {enabled:false,legacyGoogle:false};}
 }
 export async function restoreOwnedUser():Promise<OwnedUser|null>{
   try{return new OwnedUser(await request<Session>('/session'));}catch{return null;}
 }
 export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
   return new OwnedUser(await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)}));
-}
-export async function authenticateGoogleOwned(idToken:string):Promise<OwnedUser>{
-  return new OwnedUser(await request<Session>('/google',{method:'POST',body:JSON.stringify({idToken})}));
 }
 export async function logoutOwned(user:OwnedUser):Promise<void>{
   // An expired token must not prevent the server from clearing the session cookie.
@@ -80,7 +77,7 @@ export async function publishOwnedProfile(user:OwnedUser,bundle:StoredIdentityBu
   const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(proofPayload))));
   return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'POST',body:JSON.stringify({identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof})})).profile;
 }
-export async function recoverOwnedIdentity(user:OwnedUser,bundle:StoredIdentityBundle,expectedFingerprint:string,credential:{googleIdToken:string}|{password:string}):Promise<UserPublicProfile>{
+export async function recoverOwnedIdentity(user:OwnedUser,bundle:StoredIdentityBundle,expectedFingerprint:string,credential:{password:string}):Promise<UserPublicProfile>{
   const {identitySignPub,ecdhPub}=bundle,sign=await importEcdsaPrivate(bundle.identitySignPrivJwk);
   const payload=JSON.stringify(['paksap-directory-key-v1',user.uid,identitySignPub,ecdhPub]);
   const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(payload))));

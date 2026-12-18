@@ -43,9 +43,7 @@ export interface PcPairedPollPayload {
 }
 
 interface AuthGateProps {
-  onSignInGoogle: (useLegacy?:boolean) => Promise<void>;
   onSignInOwned?: (input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<boolean>;
-  legacyGoogle?: boolean;
   onJoinDirectRoom: (roomCode: string, displayName: string, mediaType: 'audio' | 'video') => void;
   onPcPaired: (
     payload: PcPairedPollPayload,
@@ -65,9 +63,7 @@ interface AuthGateProps {
 type QrPairingStatus = 'loading' | 'pending' | 'scanned' | 'approved' | 'rejected' | 'expired' | 'error';
 
 export const AuthGate: React.FC<AuthGateProps> = ({
-  onSignInGoogle,
   onSignInOwned,
-  legacyGoogle=true,
   onJoinDirectRoom,
   onPcPaired,
   initialRoomCode,
@@ -82,7 +78,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const embedded=/PAKSAPAndroid\/|PAKSAPDesktop\//.test(navigator.userAgent);
   const installed=embedded||window.matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone===true;
   const [showCompanion,setShowCompanion]=useState(!installed||!!initialRoomCode);
-  const companionVisible=showCompanion&&!openingPhase;
+  const companionVisible=showCompanion&&!!accountUser&&!openingPhase;
   const [rightTab, setRightTab] = useState<'qr' | 'room'>(initialRoomCode ? 'room' : 'qr');
   useAppBackLayer(true,20,()=>{
     if(showPrimaryRecovery){if(!signingIn){setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}return true;}
@@ -393,7 +389,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </nav>}
 
         <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore backup</button><button
-          onClick={() => accountUser?document.getElementById('account-logins')?.scrollIntoView({behavior:'smooth'}): onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
+          onClick={() => accountUser?document.getElementById('account-logins')?.scrollIntoView({behavior:'smooth'}): document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'})}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
         >
@@ -402,9 +398,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </header>
       {showBackup&&<BackupPanel ownerId={accountUser?.uid||recoveryOwnerId} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
 
-      <main className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-6 py-8 grid grid-cols-1 gap-8 items-start ${installed?(companionVisible?"max-w-5xl lg:grid-cols-12":"max-w-lg"):"max-w-6xl lg:py-14 lg:grid-cols-12"}`}>
+      <main className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-6 py-8 grid grid-cols-1 gap-8 items-start ${installed?(companionVisible?"max-w-5xl lg:grid-cols-12":"max-w-lg"):(companionVisible?"max-w-6xl lg:py-14 lg:grid-cols-12":"max-w-2xl lg:py-12")}`}>
         {/* Left Hero Column */}
-        <div className={`min-w-0 flex flex-col justify-between space-y-8 ${!installed||companionVisible?"lg:col-span-7":""}`}>
+        <div className={`min-w-0 flex flex-col justify-between space-y-8 ${companionVisible?"lg:col-span-7":""}`}>
           <div className="space-y-5">
             {!installed&&<div className="flex flex-wrap items-center gap-2 text-xs text-[#00A884] font-medium">
               <Lock className="w-3.5 h-3.5" />
@@ -419,34 +415,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </h1>
 
             <p className="text-base text-[#8696A0] max-w-xl leading-relaxed">
-              {onSignInOwned ? 'Sign in with a Paksap account. Link your other devices with a one-time QR code.' : 'Sign in with Google on a phone or desktop, or approve a one-time QR code from an authenticated device.'}
+              Sign in with your PAKSAP username and passphrase, or create an account.
             </p>
 
             {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
             {openingPhase&&<AuthConnectionStatus key={openingPhase} phase={openingPhase} onRetry={()=>window.location.reload()}/>}
             {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore chat history</button></div>}<button className="mt-2 mr-3 underline" onClick={()=>window.location.reload()}>Retry connection</button>{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
-            {accountUser&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
+            {accountUser?.signInMethod==='password'&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
               <h2 className="font-semibold text-[#E9EDEF]">Use PAKSAP in this browser</h2>
               {!showPrimaryRecovery?<><p className="text-sm text-[#AEBAC1]">Don't have the original device or backup? You can activate this browser as your primary device.</p><button type="button" className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold w-full sm:w-auto" onClick={()=>setShowPrimaryRecovery(true)}>Activate this browser</button></>:<>
                 <p className="text-sm text-[#ffce9c]">This changes your account's encryption keys and signs out your other account logins and QR-linked devices. Your PAKSAP ID stays the same. Old chats remain on their original devices; they do not automatically transfer. Contacts may need to verify your new safety code.</p>
                 <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmPrimaryRecovery} onChange={e=>setConfirmPrimaryRecovery(e.target.checked)} className="mt-1"/>I understand and want to activate this browser instead of restoring the original keys.</label>
                 {accountUser.signInMethod==='password'&&<label className="block text-sm">Confirm your PAKSAP passphrase<input type="password" autoComplete="current-password" className="w-full mt-1 p-3 rounded-lg bg-[#0B141A] border border-[#34505b]" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)}/></label>}
-                <div className="flex flex-wrap gap-2"><button disabled={signingIn||!confirmPrimaryRecovery||(accountUser.signInMethod==='password'&&!recoveryPassword)||(embedded&&accountUser.signInMethod==='google')} className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40" onClick={()=>void onRecoverPrimary(recoveryPassword)}>{signingIn?'Verifying…':accountUser.signInMethod==='google'?'Verify with Google and activate':'Verify and activate'}</button><button disabled={signingIn} className="px-4 py-3 border border-[#34505b] rounded-lg" onClick={()=>{setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}}>Cancel</button></div>
+                <div className="flex flex-wrap gap-2"><button disabled={signingIn||!confirmPrimaryRecovery||!recoveryPassword} className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40" onClick={()=>void onRecoverPrimary(recoveryPassword)}>{signingIn?'Verifying…':'Verify and activate'}</button><button disabled={signingIn} className="px-4 py-3 border border-[#34505b] rounded-lg" onClick={()=>{setShowPrimaryRecovery(false);setConfirmPrimaryRecovery(false);setRecoveryPassword('');}}>Cancel</button></div>
               </>}
             </section>}
             {accountUser&&!openingPhase&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
             {!accountUser&&onSignInOwned&&<AccountForm onSubmit={onSignInOwned} busy={signingIn}/>}
-            {!accountUser && legacyGoogle && !embedded && (
-              <div className="flex flex-wrap items-center gap-4 pt-2">
-                <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
-                  <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
-                </button>
-                {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Choose your Google account to continue.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
-              </div>
-            )}
-            {!legacyGoogle&&<p className="text-sm text-[#AEBAC1]">Google sign-in is unavailable for this deployment. Create or sign in to your PAKSAP account instead.</p>}
-            {legacyGoogle && embedded && <p className="text-xs text-[#AEBAC1]">Google sign-in is not available inside this installed app. Create a PAKSAP username and passphrase above, or link this device by QR from a signed-in browser. To use your Google account, open PAKSAP in your regular browser.</p>}
-
             {!installed&&<><div className="grid sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#E9EDEF]">
@@ -486,7 +471,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             <div className="grid sm:grid-cols-2 gap-3"><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Windows PC</div><a className="text-xs font-semibold text-[#42dbc0]" href="https://github.com/hamidalieducator/p/releases/download/downloads/paksap-windows.zip">Download desktop app</a></div><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Mac & Linux</div><a className="text-xs font-semibold text-[#42dbc0]" href="/downloads.html#desktop">Install web app</a></div></div>
             <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Android, Windows, iPhone, Mac, Linux and web <ArrowRight className="w-4 h-4" /></a></>}
-            {installed&&<button disabled={Boolean(openingPhase)} onClick={()=>setShowCompanion(v=>!v)} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#202C33] border border-[#34505b] text-sm font-semibold text-[#59e1c4]"><QrCode size={18}/>{showCompanion?"Hide device linking":"Link this device or join a room"}</button>}
+            {installed&&accountUser&&<button disabled={Boolean(openingPhase)} onClick={()=>setShowCompanion(v=>!v)} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#202C33] border border-[#34505b] text-sm font-semibold text-[#59e1c4]"><QrCode size={18}/>{showCompanion?"Hide device linking":"Link this device"}</button>}
 
 
           </div>

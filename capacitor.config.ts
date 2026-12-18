@@ -4,12 +4,7 @@ const config: CapacitorConfig = {
   appId: 'com.paksap.app',
   appName: 'PAKSAP',
   webDir: 'dist',
-  plugins: {
-    FirebaseAuthentication: {
-      skipNativeAuth: true,
-      providers: ['google.com']
-    }
-  },
+  includePlugins: [],
   android: {
     allowMixedContent: false
   }

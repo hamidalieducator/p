@@ -152,6 +152,7 @@ try {
   if(!authUi?.example||!authUi.fits||!authUi.icons)throw new Error('Sign-up guidance or layout regression');
   await evaluate("Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Suggest a strong passphrase').click()");
   await waitUntil(()=>evaluate("document.getElementById('account-password').value.length===24&&document.getElementById('account-password').value===document.getElementById('account-confirmPassword').value"),'local password suggestion');
+  if(await evaluate(`/Continue with Google|Open older Google account|Link this device or join a room|Connect directly to Google Drive/.test(document.body.textContent)`))throw Error('Alternative authentication appeared on the manual sign-in screen');
   console.log('Sign-up examples, four inline errors with icons, 320px layout and local passphrase suggestion: PASS');
   // Exercise the real registration form and the same account's login/logout
   // repeatedly against a disposable local database. Simulate a slow service so
@@ -160,7 +161,7 @@ try {
     const original=window.fetch.bind(window);
     window.fetch=(input,options)=>{
       const url=new URL(typeof input==='string'?input:input.url,location.href);
-      const wait=url.origin===location.origin&&['/api/account/capability','/api/account/register','/api/account/login'].includes(url.pathname)?3000:0;
+      const wait=url.origin===location.origin&&['/api/account/session','/api/account/register','/api/account/login'].includes(url.pathname)?3000:0;
       return wait?new Promise(resolve=>setTimeout(resolve,wait)).then(()=>original(input,options)):original(input,options);
     };
   })()`});
@@ -218,8 +219,8 @@ try {
   await send('Page.reload',{ignoreCache:true});
   await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
   await dismissStartupPermissionSetup();
-  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore backup'),qr:page.textContent.includes('Link this device or join a room')}})()`);
-  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks||!nativeUi.restore||!nativeUi.qr)throw new Error('Installed app opened website-style landing: '+JSON.stringify(nativeUi));
+  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore backup'),qr:/Link this device|Continue with Google|Open older Google account/.test(page.textContent)}})()`);
+  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks||!nativeUi.restore||nativeUi.qr)throw new Error('Installed app opened website-style landing: '+JSON.stringify(nativeUi));
   console.log('Installed-client sign-in shell (not website download screen): PASS');
   await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Restore backup').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Choose backup from this device"]')&&!!document.querySelector('[aria-label="Choose encrypted backup file"]')`),'Local backup restore available in native shell');
