@@ -42,6 +42,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       if (!store.rateLimit('register-ip',req.ip || req.socket.remoteAddress || 'unknown',4,60*60_000)) throw new AccountError(429,'Too many account registrations. Try again later.');
       const session = await store.register(req.body || {},req.get('user-agent')||'');
       store.revoke(sessionCookie(req));
+      onSessionsChanged?.(session.account.uid);
       issue(res,session);
     } catch(error) { errorResponse(res,error); }
   });
@@ -52,6 +53,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       const previous = sessionCookie(req);
       const session = await store.login(req.body || {},req.get('user-agent')||'');
       store.revoke(previous);
+      onSessionsChanged?.(session.account.uid);
       issue(res,session);
     } catch(error) { errorResponse(res,error); }
   });
@@ -66,7 +68,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       try{user=await verifyGoogle(token);}catch{throw new AccountError(401,'Google authentication could not be verified. Try again or use a PAKSAP account.');}
       if(user.emailVerified!==true||user.provider!=='google.com')throw new AccountError(401,'A verified Google account is required.');
       const session=store.loginGoogle(user.uid,user.displayName||'Paksap User',req.get('user-agent')||'');
-      store.revoke(sessionCookie(req));issue(res,session);
+      store.revoke(sessionCookie(req));onSessionsChanged?.(session.account.uid);issue(res,session);
     }catch(error){errorResponse(res,error);}
   });
   router.get('/session', (req,res) => {
@@ -101,6 +103,42 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, legacyGoogle=
       const revoked=store.revokeOtherSessions(token,all?undefined:target);
       onSessionsChanged?.(current.account.uid);
       res.json({revoked,sessions:store.listSessions(token)});
+    }catch(error){errorResponse(res,error);}
+  });
+  // Participants alone can read/write a conversation preference. Only the
+  // authenticated recipient can create a deletion marker for their copy.
+  router.get('/retention/:peer',(req,res)=>{
+    try {
+      const session=store.verify(bearer(req)||sessionCookie(req));
+      if(!session)throw new AccountError(401,'Sign in required.');
+      res.json({seconds:store.retention.policy(session.account.uid,req.params.peer)});
+    }catch(error){errorResponse(res,error);}
+  });
+  router.post('/retention/:peer/policy',(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON required.'});return;}
+    try{
+      const session=store.verify(bearer(req)||sessionCookie(req));
+      if(!session)throw new AccountError(401,'Sign in required.');
+      if(!store.rateLimit('retention-policy',session.account.uid,30,60000))throw new AccountError(429,'Please retry shortly.');
+      res.json({seconds:store.retention.setPolicy(session.account.uid,req.params.peer,req.body?.seconds)});
+    }catch(error){errorResponse(res,error);}
+  });
+  router.post('/retention/:peer/burn',(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON required.'});return;}
+    try{
+      const session=store.verify(bearer(req)||sessionCookie(req));
+      if(!session)throw new AccountError(401,'Sign in required.');
+      if(!store.rateLimit('retention-burn',session.account.uid,600,60000))throw new AccountError(429,'Please retry shortly.');
+      store.retention.burn(session.account.uid,req.params.peer,req.body?.messageId,req.body?.signature);res.json({ok:true});
+    }catch(error){errorResponse(res,error);}
+  });
+  router.post('/retention/:peer/check',(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON required.'});return;}
+    try{
+      const session=store.verify(bearer(req)||sessionCookie(req));
+      if(!session)throw new AccountError(401,'Sign in required.');
+      if(!store.rateLimit('retention-check',session.account.uid,300,60000))throw new AccountError(429,'Please retry shortly.');
+      res.json({notices:store.retention.check(session.account.uid,req.params.peer,req.body?.ids)});
     }catch(error){errorResponse(res,error);}
   });
   // Directory operations require a live owned session, not user-provided UIDs.

@@ -405,11 +405,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="space-y-5">
             {!installed&&<div className="flex flex-wrap items-center gap-2 text-xs text-[#00A884] font-medium">
               <Lock className="w-3.5 h-3.5" />
-              <span>ECDH P-256</span>
+              <span>Private messages</span>
               <span aria-hidden="true">·</span>
-              <span>AES-256-GCM</span>
-              <span aria-hidden="true">·</span>
-              <span>DTLS-SRTP Media</span>
+              <span>Secure calls</span>
+
             </div>}
 
             <h1 className="text-3xl lg:text-5xl font-bold tracking-tight text-[#E9EDEF] leading-tight text-balance">
@@ -421,7 +420,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </p>
 
             {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
-            {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in · encrypted chat recovery":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore original keys</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
+            {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore chat history</button></div>}{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
             {accountUser&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
               <h2 className="font-semibold text-[#E9EDEF]">Use PAKSAP in this browser</h2>
               {!showPrimaryRecovery?<><p className="text-sm text-[#AEBAC1]">Don't have the original device or backup? You can activate this browser as your primary device.</p><button type="button" className="px-4 py-3 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold w-full sm:w-auto" onClick={()=>setShowPrimaryRecovery(true)}>Activate this browser</button></>:<>
@@ -438,7 +437,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <button onClick={() => void onSignInGoogle()} disabled={signingIn} className="inline-flex items-center gap-2.5 px-6 py-3 bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] font-semibold text-sm rounded-lg hover:bg-[#2A3942] disabled:opacity-60">
                   <KeyRound className="w-4 h-4" />{signingIn ? 'Connecting…' : 'Continue with Google'}<ArrowRight className="w-4 h-4" />
                 </button>
-                {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Choose any Google account already signed in to your browser. The same Google account opens the same PAKSAP account. Restore encrypted chats separately on a new device. Older Firebase contacts and keys are not automatically transferred.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
+                {onSignInOwned && <><p className="text-xs text-[#AEBAC1]">Choose your Google account to continue.</p><button disabled={signingIn} onClick={()=>void onSignInGoogle(true)} className="text-xs text-[#8696A0] underline">Open older Google account data</button></>}
               </div>
             )}
             {!legacyGoogle&&<p className="text-sm text-[#AEBAC1]">Google sign-in is unavailable for this deployment. Create or sign in to your PAKSAP account instead.</p>}

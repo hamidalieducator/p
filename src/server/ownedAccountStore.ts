@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { BackgroundCallPush } from './backgroundCallPush.ts';
+import { OwnedRetentionStore } from './ownedRetentionStore.ts';
 import { OwnedProfileStore } from './ownedProfileStore.ts';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 
@@ -57,6 +58,7 @@ function tokenHash(token: string) { return createHash('sha256').update(token).di
 export class OwnedAccountStore {
   private readonly db: DatabaseSync;
   readonly profiles: OwnedProfileStore;
+  readonly retention: OwnedRetentionStore;
   private callPush?:BackgroundCallPush;
   backgroundCallPush(){return this.callPush??=new BackgroundCallPush(this.db,this.now);}
   private kdfInFlight = 0;
@@ -101,6 +103,7 @@ export class OwnedAccountStore {
       this.db.exec("UPDATE account_sessions SET session_id=lower(hex(randomblob(16))) WHERE session_id IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS account_sessions_public_id ON account_sessions(session_id);");
     });
     this.profiles = new OwnedProfileStore(this.db);
+    this.retention = new OwnedRetentionStore(this.db,this.now);
   }
 
   close() { this.db.close(); }

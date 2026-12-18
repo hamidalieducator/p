@@ -237,7 +237,8 @@ function PaksapWorkspace() {
   useEffect(()=>{const query=matchMedia('(min-width: 960px)');const update=()=>setWideLayout(query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update);},[]);
   useEffect(()=>{
     const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
-    update();document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);
+    const leave=()=>engine.setViewedPeer('');
+    update();document.addEventListener('visibilitychange',update);window.addEventListener('pagehide',leave);return()=>{document.removeEventListener('visibilitychange',update);window.removeEventListener('pagehide',leave);};
   },[engine.activePeerUid,engine.isAppLocked,navTab,wideLayout,mobileShowChat,engine.setViewedPeer]);
   useEffect(()=>{if(!engine.lastAlert)return;const timer=window.setTimeout(engine.dismissAlert,6500);return()=>clearTimeout(timer);},[engine.lastAlert,engine.dismissAlert]);
   const unreadTotal=engine.contacts.filter(c=>!isPendingContact(c)).reduce((sum,c)=>sum+Math.max(engine.unreadByPeer[c.contactUid]||0,c.manuallyUnread?1:0),0);
@@ -335,13 +336,10 @@ function PaksapWorkspace() {
     {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" data-paksap-action="exit" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Exit PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div></section></div>}
   </>;
 
-  if (!engine.authReady) {
+  if (!engine.authReady || engine.signingIn || (engine.firebaseUser && !engine.profile && !engine.authError)) {
     return (
       <div className="min-h-screen bg-[#0B141A] flex items-center justify-center">
-        <div className="w-64 space-y-3">
-          <div className="h-3 bg-[#202C33] rounded animate-pulse" />
-          <div className="h-3 w-2/3 bg-[#202C33] rounded animate-pulse" />
-        </div>
+        <div role="status" aria-label="Opening PAKSAP" className="flex flex-col items-center gap-4"><div className="w-14 h-14 rounded-full border-[3px] border-[var(--ps-line)] border-t-[var(--ps-accent)] animate-spin"/><span className="text-sm text-[#AEBAC1]">Opening PAKSAP…</span></div>
       </div>
     );
   }
@@ -1269,9 +1267,9 @@ function PaksapWorkspace() {
                     <button type="button" aria-label="Open contact info" aria-controls="paksap-contact-info" aria-expanded={showInfoDrawer} onClick={()=>setShowInfoDrawer(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Users size={16} className="text-[#42dbc0]"/> Contact</button>
                   </div>
                   {selectingMessages&&<div role="group" aria-label="Selected messages" className="flex flex-wrap items-center gap-2 p-2 text-xs">
-                    <span>{selectedMessageIds.length} selected</span><button type="button" onClick={()=>setSelectedMessageIds(visibleMessages.filter(m=>m.msgType==='text'&&m.expiresAtMs===0).map(m=>m.id))} className="min-h-9 px-2 border border-[#34505b] rounded">Select all text</button>
-                    <button type="button" disabled={!selectedMessageIds.length} onClick={()=>void copyMessage(currentMessages.filter(m=>selectedMessageIds.includes(m.id)&&m.msgType==='text'&&m.expiresAtMs===0).map(m=>m.plaintext).join('\n\n'))} className="min-h-9 px-2 border border-[#34505b] rounded">Copy selected</button>
-                    <button type="button" disabled={!selectedMessageIds.length||isPending||isBlockedByMe} onClick={()=>{setForwardTexts(currentMessages.filter(m=>selectedMessageIds.includes(m.id)&&m.msgType==='text'&&m.expiresAtMs===0).map(m=>m.plaintext));setForwardTargets([]);}} className="min-h-9 px-2 border border-[#34505b] rounded">Forward selected</button>
+                    <span>{selectedMessageIds.length} selected</span><button type="button" onClick={()=>setSelectedMessageIds(visibleMessages.filter(m=>m.msgType==='text'&&m.expiresAtMs===0&&!m.retention).map(m=>m.id))} className="min-h-9 px-2 border border-[#34505b] rounded">Select all text</button>
+                    <button type="button" disabled={!selectedMessageIds.length} onClick={()=>void copyMessage(currentMessages.filter(m=>selectedMessageIds.includes(m.id)&&m.msgType==='text'&&m.expiresAtMs===0&&!m.retention).map(m=>m.plaintext).join('\n\n'))} className="min-h-9 px-2 border border-[#34505b] rounded">Copy selected</button>
+                    <button type="button" disabled={!selectedMessageIds.length||isPending||isBlockedByMe} onClick={()=>{setForwardTexts(currentMessages.filter(m=>selectedMessageIds.includes(m.id)&&m.msgType==='text'&&m.expiresAtMs===0&&!m.retention).map(m=>m.plaintext));setForwardTargets([]);}} className="min-h-9 px-2 border border-[#34505b] rounded">Forward selected</button>
                     <button type="button" onClick={()=>{setSelectingMessages(false);setSelectedMessageIds([]);}} className="min-h-9 px-2">Cancel</button>
                   </div>}
                   {chatSearchOpen&&<div className="flex items-center gap-2 p-1"><input ref={chatSearchRef} aria-label="Find messages in this chat" value={chatSearch} onChange={e=>setChatSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setChatSearchOpen(false);setChatSearch('');}}} placeholder="Find messages in this chat" className="min-w-0 flex-1 min-h-10 rounded-lg px-3 bg-[#0B141A] border border-[#34505b] text-base"/><span role="status" className="shrink-0 text-xs">{visibleMessages.length} found</span><button className="p-2" aria-label="Clear chat search" onClick={()=>{setChatSearch('');setChatSearchOpen(false);}}><X size={18}/></button></div>}
@@ -1350,7 +1348,7 @@ function PaksapWorkspace() {
                               : 'bg-[#202C33] border-[#2A3942] text-[#E9EDEF]'
                           }`}
                         >
-                          {selectingMessages&&m.msgType==='text'&&m.expiresAtMs===0&&<label className="flex items-center gap-2 mb-2 text-xs"><input type="checkbox" checked={selectedMessageIds.includes(m.id)} onChange={()=>toggleMessage(m.id)} className="w-5 h-5 accent-[#00A884]"/> Select message</label>}
+                          {selectingMessages&&m.msgType==='text'&&m.expiresAtMs===0&&!m.retention&&<label className="flex items-center gap-2 mb-2 text-xs"><input type="checkbox" checked={selectedMessageIds.includes(m.id)} onChange={()=>toggleMessage(m.id)} className="w-5 h-5 accent-[#00A884]"/> Select message</label>}
                           {m.msgType === 'file' ? (
                             (() => {
                               const attachment = parseFileMessagePayload(m.plaintext);
@@ -1401,7 +1399,7 @@ function PaksapWorkspace() {
                           {reactionMessage===m.id&&!isMine&&<div role="group" aria-label="Choose reaction" className="flex flex-wrap gap-1 mt-2 rounded-md bg-[#111B21] p-1 max-w-full">{[...MESSAGE_REACTIONS,''].map(emoji=><button key={emoji||'remove'} className="min-w-9 min-h-9 rounded hover:bg-[#2A3942] text-lg disabled:opacity-40" type="button" aria-label={emoji?'React '+emoji:'Remove reaction'} disabled={messageActionBusy} onClick={async()=>{setMessageActionBusy(true);try{const r=await engine.reactToMessage(m.id,emoji);if(r.ok)setReactionMessage('');else setComposerError(r.error||'Reaction failed.');}finally{setMessageActionBusy(false);}}}>{emoji||'×'}</button>)}</div>}
                           {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='requested'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal requested · awaiting recipient confirmation</p>}
                           {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='not-confirmed'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal not confirmed · recording may still be available</p>}
-                          {m.msgType==='voice_note'&&isMine&&m.status!=='read'&&!m.voiceRecallState&&<button type="button" onClick={async()=>{
+                          {m.msgType==='voice_note'&&!m.retention&&isMine&&m.status!=='read'&&!m.voiceRecallState&&<button type="button" onClick={async()=>{
                             if(!window.confirm('Cancel delivery or request withdrawal of this voice note? A recipient may already have a copy.'))return;
                             const result=await engine.withdrawVoiceNote(m.id);
                             if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
@@ -1409,9 +1407,9 @@ function PaksapWorkspace() {
                           <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
                             {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&!isMine&&<button type="button" aria-label="React to message" title="React to message" onClick={()=>setReactionMessage(reactionMessage===m.id?'':m.id)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Smile size={18}/></button>}
                             {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&isMine&&m.status!=='read'&&m.editState!=='requested'&&editingMessage?.id!==m.id&&<button type="button" aria-label="Edit message before read" title="Edit message before read" onClick={()=>setEditingMessage({id:m.id,text:m.plaintext})} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Pencil size={17}/></button>}
-                            {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={16} strokeWidth={2.25}/><span className="text-[11px] ml-1">Copy</span></button>}
+                            {m.msgType==='text'&&m.expiresAtMs===0&&!m.retention&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={16} strokeWidth={2.25}/><span className="text-[11px] ml-1">Copy</span></button>}
                             <button type="button" aria-label="Message actions" aria-expanded={quickAction===m.id} onClick={()=>setQuickAction(v=>v===m.id?'':m.id)} className="min-w-9 min-h-9 grid place-items-center rounded-md text-[#E9EDEF] hover:bg-black/20"><MoreHorizontal size={19}/></button>
-                            {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
+                            {(m.expiresAtMs > 0 || m.retention==='seen') && <span>· {m.retention==='seen'?'After seen':'Ephemeral'}</span>}
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
                             {isMine && (
                               <span className="inline-flex items-center">
@@ -1428,7 +1426,7 @@ function PaksapWorkspace() {
                             )}
                           </div>
                           {quickAction===m.id&&<div role="group" aria-label="Quick message actions" className="mt-2 flex flex-wrap gap-1 p-2 rounded-lg bg-[#111B21] border border-[#34505b]">
-                            {m.msgType==='text'&&m.expiresAtMs===0&&<>
+                            {m.msgType==='text'&&m.expiresAtMs===0&&!m.retention&&<>
                               <button type="button" onClick={()=>{void copyMessage(m.plaintext);setQuickAction('');}} className="min-h-10 px-2 flex items-center gap-1 text-xs"><Copy size={16}/> Copy</button>
                               {!isPending&&!isBlockedByMe&&<><button type="button" onClick={()=>{setComposerText('> '+m.plaintext.split('\n').join('\n> ')+'\n\n');setQuickAction('');composerInputRef.current?.focus();}} className="min-h-10 px-2 flex gap-1 items-center text-xs"><Reply size={16}/> Reply with quote</button><button type="button" onClick={()=>{setForwardTexts([m.plaintext]);setForwardTargets([]);setQuickAction('');}} className="min-h-10 px-2 flex gap-1 items-center text-xs"><Send size={16}/> Forward</button></>}
                               <button type="button" onClick={()=>{setSelectingMessages(true);toggleMessage(m.id);setQuickAction('');}} className="min-h-10 px-2 flex items-center gap-1 text-xs"><Check size={16}/> Select</button>
@@ -1634,7 +1632,7 @@ function PaksapWorkspace() {
         </nav>
       )}
 
-      {previewMessage&&previewMessage.verifiedSignature&&activeContact&&!engine.isAppLocked&&!isPending&&!isBlockedByMe&&(previewMessage.senderUid===activeContact.contactUid||previewMessage.recipientUid===activeContact.contactUid)&&<AttachmentViewer key={previewMessage.id} descriptor={previewMessage.plaintext} sender={previewMessage.senderUid} recipient={previewMessage.recipientUid} name={parseFileMessagePayload(previewMessage.plaintext)?.name||'Attachment'} onClose={()=>setPreviewMessage(null)} onDownload={()=>void handleFileDownload(previewMessage.plaintext)}/>}
+      {previewMessage&&engine.messages.some(m=>m.id===previewMessage.id)&&previewMessage.verifiedSignature&&activeContact&&!engine.isAppLocked&&!isPending&&!isBlockedByMe&&(previewMessage.senderUid===activeContact.contactUid||previewMessage.recipientUid===activeContact.contactUid)&&<AttachmentViewer key={previewMessage.id} descriptor={previewMessage.plaintext} sender={previewMessage.senderUid} recipient={previewMessage.recipientUid} name={parseFileMessagePayload(previewMessage.plaintext)?.name||'Attachment'} onClose={()=>setPreviewMessage(null)} onDownload={()=>void handleFileDownload(previewMessage.plaintext)}/>}
       {forwardTexts&&<div className="fixed inset-0 z-[93] bg-black/70 flex items-center justify-center p-4"><section role="dialog" aria-modal="true" aria-label="Forward messages" className="w-full max-w-md max-h-[85dvh] overflow-auto bg-[#111B21] border border-[#34505b] rounded-xl p-4">
         <header className="flex justify-between gap-2 items-center"><h2 className="font-semibold">Forward {forwardTexts.length} text messages</h2><button type="button" disabled={forwardBusy} aria-label="Close forward messages" onClick={()=>setForwardTexts(null)} className="p-2"><X/></button></header>
         <p className="text-xs text-[#AEBAC1] my-2">New encrypted messages will be sent to the selected contacts.</p>

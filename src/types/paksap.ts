@@ -100,6 +100,7 @@ export interface EncryptedMessageEnvelope {
   msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control';
   status: 'sent' | 'delivered' | 'read';
   expiresAtMs: number;
+  retention?: 'seen' | 'timer';
   createdAtMs: number;
 }
 
@@ -113,6 +114,7 @@ export interface DecryptedMessage {
   verifiedSignature: boolean;
   ratchetCounter: number;
   expiresAtMs: number;
+  retention?: 'seen' | 'timer';
   createdAtMs: number;
   fileTransferComplete?: boolean;
   edited?: boolean;
@@ -160,6 +162,7 @@ export interface ActiveCallSession {
 
 export const DISAPPEARING_OPTIONS = [
   { label: 'Off', seconds: 0 },
+  { label: 'After being seen', seconds: -1 },
   { label: '24 hours', seconds: 86400 },
   { label: '7 days', seconds: 604800 },
   { label: '90 days', seconds: 7776000 },

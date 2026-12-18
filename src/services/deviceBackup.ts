@@ -69,7 +69,7 @@ export async function openBackup(file:Blob,passphrase:string):Promise<Archive>{
 }
 export async function createDeviceBackup(ownerId:string,passphrase:string,progress?:(message:string)=>void):Promise<Blob>{
   secret(passphrase);
-  const records=(await readLocalOwnerRecords(ownerId)).filter(row=>row.id!==`owned-vault:recovery:${ownerId}`&&row.id!==wallpaperRecordId(ownerId)).filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now();});
+  const records=(await readLocalOwnerRecords(ownerId)).filter(row=>row.id!==`owned-vault:recovery:${ownerId}`&&row.id!==wallpaperRecordId(ownerId)).filter(row=>{const p=row.payload as PaksapLocalMessage;return !p?.burned&&p?.envelope?.retention!=='seen'&&(!p?.envelope?.expiresAtMs||p.envelope.expiresAtMs>Date.now());});
   const echo=records.find(r=>r.id===`owned-vault:echo:${ownerId}`);if(echo&&Array.isArray(echo.payload))echo.payload=echo.payload.filter((m:{expiresAtMs?:number})=>!m.expiresAtMs||m.expiresAtMs>Date.now());
   const identity=records.find(r=>r.id===`owned-vault:identity:${ownerId}`)?.payload as StoredIdentityBundle|undefined;
   if(!identity)throw new Error('Open this account on its primary device before creating a backup.');
@@ -88,6 +88,15 @@ export async function createDeviceBackup(ownerId:string,passphrase:string,progre
 }
 export async function restoreDeviceBackup(file:Blob,passphrase:string,expectedOwner?:string,progress?:(message:string)=>void){
   const archive=await openBackup(file,passphrase),owner=archive.ownerId;
+  // After-seen content and its attachments must never be revived by a backup.
+  const excluded=new Set<string>();
+  archive.records=archive.records.filter(row=>{
+    const p=row.payload as PaksapLocalMessage;
+    if(!p?.burned&&p?.envelope?.retention!=='seen')return true;
+    if(!p.burned&&p.envelope.msgType==='file'){const m=messageManifest(row,owner);if(m)excluded.add(m.fileId);}
+    return false;
+  });
+  archive.attachments=archive.attachments.filter(item=>!excluded.has(item.manifest?.fileId));
   if(expectedOwner&&expectedOwner!==owner)throw new Error('This backup belongs to a different PAKSAP account.');
   const ids=new Set<string>();const manifests=new Map<string,{manifest:PaksapFileManifest;conversationId:string;complete:boolean;expired:boolean}>();
   for(const row of archive.records){validRecord(row,owner);if(ids.has(row.id))throw new Error('Duplicate backup record.');ids.add(row.id);const manifest=messageManifest(row,owner);if(manifest){const p=row.payload as PaksapLocalMessage;manifests.set(manifest.fileId,{manifest,conversationId:row.conversationId,complete:p.fileTransferComplete===true||p.envelope.senderUid===owner,expired:!!p.envelope.expiresAtMs&&p.envelope.expiresAtMs<=Date.now()});}}
