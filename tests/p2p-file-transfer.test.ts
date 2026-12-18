@@ -144,13 +144,14 @@ test('DataChannel transport fragments and reassembles large application packets'
 });
 
 test('5 GB boundary is accepted without enlarging the 1 MiB message transport or changing the legacy format',async()=>{
-  const { MAX_FILE_BYTES,LEGACY_MAX_FILE_BYTES,FILE_CHUNK_BYTES,LARGE_FILE_CHUNK_BYTES,MAX_FILE_CHUNKS,fileChunkSize,isValidFileManifest,freezeFileManifest,encryptFileChunk,verifyEncryptedFileChunk,encodeEncryptedChunk,createEncryptedFileManifest,downloadEncryptedFile }=await import('../src/services/paksapFileTransfer.ts');
+  const { HASHED_MANIFEST_MAX_BYTES:MAX_FILE_BYTES,LEGACY_MAX_FILE_BYTES,FILE_CHUNK_BYTES,LARGE_FILE_CHUNK_BYTES,fileChunkSize,isValidFileManifest,freezeFileManifest,encryptFileChunk,verifyEncryptedFileChunk,encodeEncryptedChunk,createEncryptedFileManifest,downloadEncryptedFile }=await import('../src/services/paksapFileTransfer.ts');
   const {generateIdentityBundle,encryptMessageForPeer,decryptMessageEnvelope}=await import('../src/crypto/paksapCrypto.ts');
   const {sha256Hex}=await import('../src/crypto/cryptoPrimitives.ts');
+  const MAX_FILE_CHUNKS=MAX_FILE_BYTES/LARGE_FILE_CHUNK_BYTES;
   assert.equal(MAX_FILE_BYTES,5*1024**3);
   assert.equal(fileChunkSize(LEGACY_MAX_FILE_BYTES),FILE_CHUNK_BYTES);
   assert.equal(fileChunkSize(LEGACY_MAX_FILE_BYTES+1),LARGE_FILE_CHUNK_BYTES);
-  assert.throws(()=>fileChunkSize(MAX_FILE_BYTES+1),/5 GB/);
+  assert.equal(fileChunkSize(MAX_FILE_BYTES+1),LARGE_FILE_CHUNK_BYTES);
   // Simulate a 5 GiB source without allocating or reading 5 GiB during CI.
   // The final real 512 KiB chunk is encrypted and authenticated at its exact offset.
   const data=new Uint8Array(LARGE_FILE_CHUNK_BYTES).fill(91);
@@ -180,6 +181,25 @@ test('5 GB boundary is accepted without enlarging the 1 MiB message transport or
   const opened=await decryptMessageEnvelope({senderUid:'alice',recipientUid:'bob',...encrypted,myIdentity:recipient,senderIdentitySignPub:sender.identitySignPub});
   assert.equal(opened.verifiedSignature,true);assert.equal(opened.plaintext,plaintext);
   await assert.rejects(()=>downloadEncryptedFile(manifest),/streaming download/);
-  const oversize={size:MAX_FILE_BYTES+1,slice(){throw Error('Oversized file was read');}} as unknown as File;
-  await assert.rejects(()=>createEncryptedFileManifest({file:oversize,conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob'}),/5 GB/);
+  const oversize={size:1024**4+1,slice(){throw Error('Oversized file was read');}} as unknown as File;
+  await assert.rejects(()=>createEncryptedFileManifest({file:oversize,conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob'}),/1 TB/);
+});
+
+test('10 GiB and 1 TiB descriptors stay compact; authenticated final chunk rejects tampering and wrong addresses',async()=>{
+  const {createEncryptedFileManifest,encryptFileChunk,verifyEncryptedFileChunk,encodeEncryptedChunk,isValidFileManifest,MAX_FILE_BYTES,LARGE_FILE_CHUNK_BYTES,fileChunkSize}=await import('../src/services/paksapFileTransfer');
+  for(const size of [10*1024**3,MAX_FILE_BYTES]){
+    let reads=0;
+    const bytes=new Uint8Array(LARGE_FILE_CHUNK_BYTES).fill(22);
+    const file={name:'huge.bin',type:'application/octet-stream',size,slice(a:number,b:number){reads++;assert.equal(a,size-LARGE_FILE_CHUNK_BYTES);assert.equal(b,size);return new Blob([bytes]);}} as unknown as File;
+    const m=await createEncryptedFileManifest({file,conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob'});
+    assert.equal(m.version,2);assert.equal(m.chunkHashes.length,0);assert.equal(reads,0);
+    assert.ok(JSON.stringify(m).length<1000);
+    const n=m.chunkCount-1,encrypted=await encryptFileChunk(file,m,n);
+    await verifyEncryptedFileChunk(m,n,encodeEncryptedChunk(encrypted));
+    await assert.rejects(()=>verifyEncryptedFileChunk(m,0,encodeEncryptedChunk(encrypted)));
+    encrypted[1]^=1;await assert.rejects(()=>verifyEncryptedFileChunk(m,n,encodeEncryptedChunk(encrypted)));
+    assert.equal(isValidFileManifest({...m,size:MAX_FILE_BYTES+1}),false);
+    assert.equal(isValidFileManifest({...m,version:1}),false);
+  }
+  assert.throws(()=>fileChunkSize(MAX_FILE_BYTES+1),/1 TB/);
 });

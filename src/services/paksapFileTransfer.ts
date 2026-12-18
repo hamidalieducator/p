@@ -8,7 +8,11 @@ export const FILE_CHUNK_BYTES = 128 * 1024;
 // Preserve the old format for smaller attachments. Larger files use 512 KiB
 // chunks so even a signed 5 GiB manifest fits within the 1 MiB P2P envelope.
 export const LEGACY_MAX_FILE_BYTES = 6000 * FILE_CHUNK_BYTES;
-export const MAX_FILE_BYTES = 5 * 1024 ** 3;
+export const HASHED_MANIFEST_MAX_BYTES = 5 * 1024 ** 3;
+// V2 uses AEAD-authenticated chunks without a per-chunk hash array, keeping
+// the signed descriptor small regardless of size. Device quota is the usual
+// limiting factor; a 1 TiB safety ceiling bounds abuse and counter use.
+export const MAX_FILE_BYTES = 1024 ** 4;
 export const LARGE_FILE_CHUNK_BYTES = 512 * 1024;
 export const MAX_FILE_CHUNKS = Math.ceil(MAX_FILE_BYTES / LARGE_FILE_CHUNK_BYTES);
 export const MAX_ENCRYPTED_CHUNK_BYTES = LARGE_FILE_CHUNK_BYTES + 16;
@@ -16,7 +20,7 @@ const MAX_ENCODED_CHUNK_CHARS = Math.ceil(MAX_ENCRYPTED_CHUNK_BYTES * 4 / 3);
 
 export function fileChunkSize(size: number): number {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error('The selected file is empty or invalid.');
-  if (size > MAX_FILE_BYTES) throw new Error('Maximum file size is 5 GB.');
+  if (size > MAX_FILE_BYTES) throw new Error('Maximum file size is 1 TB. Available device storage may be lower.');
   return size > LEGACY_MAX_FILE_BYTES ? LARGE_FILE_CHUNK_BYTES : FILE_CHUNK_BYTES;
 }
 const FILE_DB_NAME = 'paksap-p2p-files-v1';
@@ -24,7 +28,7 @@ const FILE_DB_VERSION = 1;
 const FILE_STORE = 'chunks';
 
 export interface PaksapFileManifest {
-  version: 1;
+  version: 1 | 2;
   fileId: string;
   name: string;
   mimeType: string;
@@ -114,7 +118,8 @@ export async function createEncryptedFileManifest(args: {
   const key = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const chunkCount = Math.ceil(file.size / chunkSize);
   const chunkHashes: string[] = [];
-  for (let index = 0; index < chunkCount; index++) {
+  const version = file.size <= HASHED_MANIFEST_MAX_BYTES ? 1 : 2;
+  for (let index = 0; version === 1 && index < chunkCount; index++) {
     const start = index * chunkSize;
     const bytes = await file.slice(start, Math.min(file.size, start + chunkSize)).arrayBuffer();
     if (bytes.byteLength !== Math.min(chunkSize, file.size-start)) throw new Error('The source file changed while it was being prepared.');
@@ -123,7 +128,7 @@ export async function createEncryptedFileManifest(args: {
     onProgress?.(Math.floor((index+1)*100/chunkCount));
   }
   return freezeFileManifest({
-    version: 1, fileId,
+    version, fileId,
     name: (file.name || 'attachment').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 255) || 'attachment',
     mimeType: (file.type || 'application/octet-stream').slice(0, 127),
     size: file.size, chunkSize, chunkCount, chunkHashes, key,
@@ -174,9 +179,11 @@ export async function verifyEncryptedFileChunk(
     key, encrypted,
   );
   if (plain.byteLength !== expectedPlainSize) throw new Error('The incoming file chunk failed its authenticated length check.');
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', plain));
-  const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for incoming file chunk ${index + 1}.`);
+  if(manifest.version===1){
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', plain));
+    const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for incoming file chunk ${index + 1}.`);
+  }
 }
 
 export async function storeEncryptedFileChunk(args: {
@@ -193,13 +200,30 @@ export async function storeEncryptedFileChunk(args: {
   try {
     const tx = db.transaction(FILE_STORE, 'readwrite');
     const done = txDone(tx);
-    await requestDone(tx.objectStore(FILE_STORE).put({
+    const store=tx.objectStore(FILE_STORE);
+    const progressId=fileChunkKey(args.conversationId,args.fileId,-1);
+    const progress=await requestDone(store.get(progressId)) as {next?:number;chunkCount?:number}|undefined;
+    // Only record contiguous verified chunks, atomically with their ciphertext.
+    // Existing old files without a checkpoint safely restart at zero.
+    let next=progress?.chunkCount===args.chunkCount?Number(progress.next)||0:0;
+    await requestDone(store.put({
       id: fileChunkKey(args.conversationId, args.fileId, args.index),
       conversationId: args.conversationId, fileId: args.fileId, index: args.index,
       chunkCount: args.chunkCount, ciphertext: bytes.buffer,
     }));
+    if(args.index===next){next++;await requestDone(store.put({id:progressId,chunkCount:args.chunkCount,next}));}
     await done;
   } finally { db.close(); }
+}
+
+export async function receivedFilePrefix(conversationId:string,fileId:string,chunkCount:number):Promise<number>{
+  const db=await openFileDb();
+  try{
+    const tx=db.transaction(FILE_STORE,'readonly'),done=txDone(tx);
+    const row=await requestDone(tx.objectStore(FILE_STORE).get(fileChunkKey(conversationId,fileId,-1))) as {next?:number;chunkCount?:number}|undefined;
+    await done;
+    return row?.chunkCount===chunkCount&&Number.isSafeInteger(row.next)&&row.next!>=0&&row.next!<=chunkCount?row.next!:0;
+  }finally{db.close();}
 }
 
 export async function readEncryptedFileChunk(conversationId: string, fileId: string, index: number): Promise<Uint8Array<ArrayBuffer>> {
@@ -250,7 +274,7 @@ export function freezeFileManifest(manifest:PaksapFileManifest):PaksapFileManife
 }
 export function isValidFileManifest(manifest: PaksapFileManifest): boolean {
   if(manifest && validatedManifests.has(manifest))return true;
-  if (!manifest || manifest.version !== 1 || typeof manifest.fileId !== 'string' ||
+  if (!manifest || (manifest.version !== 1 && manifest.version !== 2) || typeof manifest.fileId !== 'string' ||
       !/^[A-Za-z0-9_-]{20,32}$/.test(manifest.fileId) || typeof manifest.name !== 'string' ||
       !manifest.name.length || manifest.name.length > 255 || /[\\/\u0000-\u001f]/.test(manifest.name) ||
       typeof manifest.mimeType !== 'string' || manifest.mimeType.length > 127 ||
@@ -258,7 +282,7 @@ export function isValidFileManifest(manifest: PaksapFileManifest): boolean {
       manifest.chunkSize !== (manifest.size > LEGACY_MAX_FILE_BYTES ? LARGE_FILE_CHUNK_BYTES : FILE_CHUNK_BYTES) ||
       !Number.isSafeInteger(manifest.chunkCount) || manifest.chunkCount < 1 || manifest.chunkCount > MAX_FILE_CHUNKS ||
       manifest.chunkCount !== Math.ceil(manifest.size / manifest.chunkSize) ||
-      (!Array.isArray(manifest.chunkHashes) || manifest.chunkHashes.length !== manifest.chunkCount || manifest.chunkHashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) ||
+      (!Array.isArray(manifest.chunkHashes) || (manifest.version===1 ? (manifest.size>HASHED_MANIFEST_MAX_BYTES || manifest.chunkHashes.length !== manifest.chunkCount || manifest.chunkHashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) : (manifest.size<=HASHED_MANIFEST_MAX_BYTES || manifest.chunkHashes.length!==0))) ||
       typeof manifest.storagePath !== 'string' ||
       manifest.storagePath.length > 512 ||
       !/^conversations\/[A-Za-z0-9_-]{1,128}\/files\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{20,32}$/.test(manifest.storagePath) ||
@@ -285,9 +309,11 @@ export async function* decryptedFileChunks(manifest:PaksapFileManifest,onProgres
       key, encrypted,
     );
     if (decrypted.byteLength !== expectedPlainSize) throw new Error('An attachment chunk failed its integrity check.');
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', decrypted));
-    const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-    if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for file chunk ${index + 1}.`);
+    if(manifest.version===1){
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', decrypted));
+      const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+      if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for file chunk ${index + 1}.`);
+    }
     yield new Uint8Array(decrypted);
     completed += decrypted.byteLength;
     onProgress?.(Math.round((completed / manifest.size) * 100));

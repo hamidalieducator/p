@@ -29,6 +29,7 @@ import { LinkedDevicesSection } from './LinkedDevicesSection';
 import {BackupPanel} from './BackupPanel';
 import {AccountSessions} from './AccountSessions';
 import type {OwnedUser} from '../services/ownedAccountClient';
+import {prepareProfilePicture,type ProfileMedia} from '../services/profileMedia';
 import {DevicePermissionsPanel} from './DevicePermissionsPanel';
 
 interface SettingsViewProps {
@@ -43,6 +44,8 @@ interface SettingsViewProps {
   onOpenLinkScanner: () => void;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   onPcLogout: () => Promise<void>;
+  onUpdateProfileMedia:(updates:Partial<Pick<ProfileMedia,'photoUrl'|'coverUrl'|'shared'>>)=>Promise<{ok:boolean;error?:string}>;
+  profileMediaShared:boolean;
   onUpdateProfile: (updates: { displayName: string; about: string }) => Promise<void>;
   onUpdatePrivacy: (updates: {
     privacyLastSeen: PrivacyScope;
@@ -71,7 +74,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenLinkScanner,
   onRevokeDevice,
   onPcLogout,
-  onUpdateProfile,
+  onUpdateProfile,onUpdateProfileMedia,profileMediaShared,
   onUpdatePrivacy,
   onUpdatePrivateSettings,
   onUnblockUser,
@@ -84,6 +87,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [about, setAbout] = useState(profile.about);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [photoBusy,setPhotoBusy]=useState(false);
+  const savePhoto=async(kind:'photoUrl'|'coverUrl',file?:File)=>{
+    setPhotoBusy(true);
+    try{const data=file?await prepareProfilePicture(file,kind):'';const result=await onUpdateProfileMedia({[kind]:data});setStatusMessage(result.error||(result.ok?'Profile photo saved on this device.':'Could not save the photo.'));}catch(error){setStatusMessage(error instanceof Error?error.message:'Photo could not be prepared.');}finally{setPhotoBusy(false);}
+  };
+  const changeShared=async(shared:boolean)=>{setPhotoBusy(true);try{const r=await onUpdateProfileMedia({shared});setStatusMessage(r.error||(shared?'Profile photos queued for your contacts.':'Sharing disabled; removal updates queued.'));}finally{setPhotoBusy(false);}};
+
   const [copiedCode, setCopiedCode] = useState(false);
 
   const [newLockPin, setNewLockPin] = useState('');
@@ -199,6 +209,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Section 1: Identity & Paksap Code */}
         <section className="bg-[#111B21] border border-[#2A3942] rounded-xl p-4 sm:p-6 space-y-5">
+          <div className="relative aspect-[3/1] max-h-52 bg-[#183C37] border border-[#34505b] overflow-hidden rounded-xl">
+            {profile.coverUrl&&<img src={profile.coverUrl} alt="Your profile cover" className="w-full h-full object-cover"/>}
+            <div className="absolute bottom-2 right-2 flex gap-2"><label className="bg-[#111B21]/90 rounded-lg px-3 py-2 text-xs cursor-pointer">Change cover<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" aria-label="Upload profile cover" disabled={photoBusy||isLinkedPcSession} className="sr-only" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('coverUrl',f);}}/></label>{profile.coverUrl&&<button type="button" disabled={photoBusy||isLinkedPcSession} onClick={()=>void savePhoto('coverUrl')} className="bg-[#111B21]/90 rounded-lg px-3 py-2 text-xs">Remove</button>}</div>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-full bg-[#202C33] overflow-hidden flex items-center justify-center text-lg font-semibold text-[#E9EDEF]">
@@ -230,6 +244,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
+          {!isLinkedPcSession&&<div className="flex flex-wrap items-center gap-2"><label className="rounded-lg bg-[#202C33] px-3 py-2 text-xs font-semibold cursor-pointer">Upload profile photo<input type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" className="sr-only" aria-label="Upload profile photo" disabled={photoBusy} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void savePhoto('photoUrl',f);}}/></label>{profile.photoUrl&&<button type="button" onClick={()=>void savePhoto('photoUrl')} disabled={photoBusy} className="rounded-lg px-3 py-2 border border-[#34505b] text-xs">Remove photo</button>}
+          <button type="button" disabled={photoBusy} onClick={()=>void changeShared(!profileMediaShared)} className="rounded-lg bg-[#183C37] px-3 py-2 text-xs text-[#9AF0CF] font-semibold">{profileMediaShared?'Stop sharing photos':'Share photos with contacts'}</button>{photoBusy&&<span className="text-xs text-[#AEBAC1]">Saving…</span>}
+          <p className="w-full text-xs text-[#AEBAC1]">Photos stay on this device. Sharing sends an encrypted copy to your contacts when both devices connect.</p></div>}
           <form onSubmit={handleSaveProfile} className="grid sm:grid-cols-2 gap-4 pt-2 border-t border-[#2A3942]">
             <div>
               <label className="block text-xs text-[#8696A0] mb-1">Display Name</label>

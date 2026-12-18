@@ -11,7 +11,7 @@ self.addEventListener('message',e=>{
   const m=e.data;
   if(m?.type!=='paksap:local-download')return;
   const port=e.ports[0];
-  const ok=Boolean(port&&e.source?.id&&/^[a-f0-9]{32}$/.test(m.token)&&typeof m.name==='string'&&m.name.length>0&&m.name.length<=255&&Number.isSafeInteger(m.size)&&m.size>0&&m.size<=5*1024**3&&m.stream instanceof ReadableStream&&!localDownloads.has(m.token)&&localDownloads.size<8);
+  const ok=Boolean(port&&e.source?.id&&/^[a-f0-9]{32}$/.test(m.token)&&typeof m.name==='string'&&m.name.length>0&&m.name.length<=255&&Number.isSafeInteger(m.size)&&m.size>0&&m.size<=1024**4&&m.stream instanceof ReadableStream&&!localDownloads.has(m.token)&&localDownloads.size<8);
   if(!ok){if(m.stream instanceof ReadableStream)void m.stream.cancel().catch(()=>{});port?.postMessage({ok:false});return;}
   const timer=setTimeout(()=>{const d=localDownloads.get(m.token);if(d){localDownloads.delete(m.token);void d.stream.cancel().catch(()=>{});}},60000);
   localDownloads.set(m.token,{name:m.name,size:m.size,stream:m.stream,clientId:e.source.id,timer});
@@ -35,7 +35,21 @@ self.addEventListener('fetch',e=>{
   }
   if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(()=>caches.match('/offline.html')));
 });
-// Notification clicks focus the app; no message information is sent via push.
+// Generic call wake-up: no caller identity or private message data is received.
+self.addEventListener('push',e=>{
+  e.waitUntil((async()=>{
+    try{
+      const data=e.data?.json();
+      if(!['paksap-call','paksap-file'].includes(data?.kind)||!Number.isFinite(data.expiresAt)||data.expiresAt<=Date.now())return;
+      if(data.kind==='paksap-call'&&(typeof data.callId!=='string'||!/^call_[a-z0-9-]{1,128}$/i.test(data.callId)))return;
+      const tabs=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+      if(tabs.some(t=>t.visibilityState==='visible'))return;
+      const isCall=data.kind==='paksap-call';
+      await self.registration.showNotification(isCall?'PAKSAP — Incoming call':'PAKSAP — File waiting',{body:isCall?'Open PAKSAP to answer if the caller is still waiting.':'A contact has an encrypted file queued. Open PAKSAP to receive it while they are connected.',icon:'/paksap-icon-192.png',tag:isCall?'paksap-incoming-call':'paksap-files-waiting',renotify:true,data:{expiresAt:data.expiresAt}});
+    }catch{}
+  })());
+});
+// Notification clicks focus the app.
 self.addEventListener('notificationclick',e=>{
   e.notification.close();
   e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(async tabs=>{

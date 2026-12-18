@@ -6,6 +6,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
+import { BackgroundCallPush } from './backgroundCallPush.ts';
 import { OwnedProfileStore } from './ownedProfileStore.ts';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 
@@ -56,6 +57,8 @@ function tokenHash(token: string) { return createHash('sha256').update(token).di
 export class OwnedAccountStore {
   private readonly db: DatabaseSync;
   readonly profiles: OwnedProfileStore;
+  private callPush?:BackgroundCallPush;
+  backgroundCallPush(){return this.callPush??=new BackgroundCallPush(this.db,this.now);}
   private kdfInFlight = 0;
   private lastCleanup = 0;
   constructor(filename: string, private readonly now: () => number = Date.now) {

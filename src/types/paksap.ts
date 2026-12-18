@@ -7,6 +7,7 @@ export interface UserPublicProfile {
   paksapCode: string;
   about: string;
   photoUrl: string;
+  coverUrl?:string;
   identityKeyPub: string;
   ecdhKeyPub: string;
   keyFingerprint: string;
@@ -46,6 +47,8 @@ export interface ContactEntry {
   manuallyUnread?:boolean;
   isEchoBot?: boolean;
   photoUrl?: string;
+  coverUrl?:string;
+  profileMediaRevision?:number;
   about?: string;
   ecdhKeyPub?: string;
   identityKeyPub?: string;
@@ -88,7 +91,7 @@ export interface EncryptedMessageEnvelope {
   ephemeralPub: string;
   signature: string;
   ratchetCounter: number;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control';
   status: 'sent' | 'delivered' | 'read';
   expiresAtMs: number;
   createdAtMs: number;
@@ -99,13 +102,16 @@ export interface DecryptedMessage {
   senderUid: string;
   recipientUid: string;
   plaintext: string;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control';
   status: 'queued' | 'sent' | 'delivered' | 'read';
   verifiedSignature: boolean;
   ratchetCounter: number;
   expiresAtMs: number;
   createdAtMs: number;
   fileTransferComplete?: boolean;
+  edited?: boolean;
+  reaction?: string;
+  editState?: 'requested' | 'not-confirmed';
   voiceRecallState?: import('../services/voiceRecall').VoiceRecallState;
 }
 

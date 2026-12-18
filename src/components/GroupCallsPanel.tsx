@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X} from 'lucide-react';
+import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X,Trash2,Check} from 'lucide-react';
 import {GROUP_CALL_MAX_PARTICIPANTS,parseGroupInvite,validGroupSignal,type GroupPeer,type GroupSignal} from '../services/groupCallProtocol';
 import {deleteLocalMessage} from '../services/localEncryptedHistory';
 import {copyChatText} from '../services/chatExport';
@@ -26,6 +26,9 @@ function MediaTile({stream,name,status,local=false}:{stream:MediaStream|null;nam
 }
 export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,send,subscribe,iceServers,signTicket,queueUpdate,refreshIceServers}:Props){
   const [groups,setGroups]=useState<Group[]>([]);
+  const [groupSelection,setGroupSelection]=useState<string[]>([]);
+  const [selectingGroups,setSelectingGroups]=useState(false);
+  const [bulkGroupBusy,setBulkGroupBusy]=useState(false);
   const [name,setName]=useState('');
   const [invite,setInvite]=useState(initialInvite||'');
   const [error,setError]=useState('');
@@ -82,8 +85,8 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
   };
   const updateGroup=async(g:ManagedGroup,patch:Partial<ManagedGroup>,removed:string[]=[])=>
     publish({...g,...patch,revision:g.revision+1,...(removed.length?{roomId:newGroupRoomId(owner)}:{})},removed);
-  const leaveGroup=async(g:ManagedGroup)=>{
-    if(!confirm('Leave this group on this device?'))return;
+  const leaveGroup=async(g:ManagedGroup,confirmed=false)=>{
+    if(!confirmed&&!confirm('Leave this group on this device?'))return;
     setBusy(true);try{
       await remember({...g,left:true});
       const result=await queueUpdate(g.adminUid,{kind:'leave',id:g.id,adminUid:g.adminUid,memberUid:owner});
@@ -91,10 +94,23 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
       setSettingsId('');
     }catch{setError('Could not leave the group.');}finally{setBusy(false);}
   };
-  const deleteManaged=async(g:ManagedGroup)=>{
-    if(!confirm('Delete this group and queue removal notices for all members?'))return;
+  const deleteManaged=async(g:ManagedGroup,confirmed=false)=>{
+    if(!confirmed&&!confirm('Delete this group and queue removal notices for all members?'))return;
     if(await publish({...g,revision:g.revision+1,removed:true,ticket:''},g.members.filter(m=>m.uid!==owner).map(m=>m.uid)))setSettingsId('');
   };
+  const removeGroup=async(g:Group,confirmed=false)=>{
+    if(isManagedGroup(g)){if(g.adminUid===owner)await deleteManaged(g,confirmed);else await leaveGroup(g,confirmed);return;}
+    if(!confirmed&&!confirm('Remove this saved group call link?'))return;
+    try{await deleteLocalMessage(groupConversation+':'+g.id);setGroups(prev=>prev.filter(x=>x.id!==g.id));}catch{setError('Could not remove call link.');}
+  };
+  const bulkRemove=async()=>{
+    const chosen=groups.filter(g=>groupSelection.includes(g.id)&&!g.left&&!g.removed);
+    if(!chosen.length||!confirm('Remove '+chosen.length+' groups? Admin-owned groups will queue removal notices; other managed groups will be left.'))return;
+    setBulkGroupBusy(true);
+    try{for(const g of chosen)await removeGroup(g,true);setGroupSelection([]);setSelectingGroups(false);}
+    finally{setBulkGroupBusy(false);}
+  };
+  useEffect(()=>{if(!error)return;const t=window.setTimeout(()=>setError(''),5000);return()=>clearTimeout(t);},[error]);
   const reset=(notify=true)=>{
     generation.current++;
     if(timeout.current!==undefined)window.clearTimeout(timeout.current);
@@ -251,7 +267,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
       </header>
       <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
         {shareNotice&&<div role="status" className="rounded-lg bg-[#253C43] p-3 text-sm break-words">{shareNotice}{shareFallback&&<input aria-label="Group invite link" readOnly value={shareFallback} onFocus={e=>e.target.select()} className="mt-2 w-full min-w-0 rounded-md bg-[#202C33] p-2 text-sm"/>}</div>}
-        {error&&<p role="alert" className="rounded-lg border border-red-400/40 bg-[#3A2024] px-3 py-2 text-sm text-red-200">{error}</p>}
+        {error&&<div role="alert" className="rounded-lg border border-red-400/40 bg-[#3A2024] px-3 py-2 text-sm text-red-200 flex items-center gap-2"><span className="flex-1">{error}</span><button type="button" aria-label="Dismiss group alert" onClick={()=>setError('')}><X size={18}/></button></div>}
         {room?<><div className="flex items-center gap-2 flex-wrap">{isManagedGroup(room)?<span className="text-sm text-[#AEBAC1]">{room.members.length} group members · {room.adminUid===owner?'You are the admin':'Member'}</span>:<><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void copy(room)}><Copy size={16}/>{copied?'Invite copied':'Copy invite link'}</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void share(room)}><Share2 size={16}/> Share</button><button className="rounded-lg bg-[#253C43] px-3 py-2 text-sm inline-flex gap-2 items-center" onClick={()=>void rename(room)}><Pencil size={16}/> Rename</button></>}</div>
         {status==='joining'?<p className="text-sm text-[#AEBAC1]">Joining group…</p>:<div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 gap-3"><MediaTile stream={local} name="You" status={mic?'Mic on':'Muted'} local/>{peers.map(p=><MediaTile key={p.uid} stream={p.stream} name={p.name} status={p.status}/>)}</div>}
         {status==='joined'&&!peers.length&&<p className="text-sm text-[#AEBAC1]">Other members can join when their app is open and they are signed in.</p>}</>:<>
@@ -265,7 +281,7 @@ export function GroupCallsPanel({owner,ownerName,contacts,initialInvite,onClose,
           </section>}
           <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="new-group-name">Create a group</label><input id="new-group-name" value={name} maxLength={64} onChange={e=>setName(e.target.value)} placeholder="Group name" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!name.trim()||busy} onClick={()=>void create()} className="w-full flex items-center justify-center gap-2 bg-[#38D8A5] text-[#0A1B19] rounded-lg py-3 font-semibold disabled:opacity-40"><Plus size={19}/> Create group</button></div>
           <div className="rounded-xl bg-[#1D3038] p-4 space-y-3"><label className="text-sm font-medium block" htmlFor="group-invite">Join a group call</label><input id="group-invite" value={invite} onChange={e=>setInvite(e.target.value)} placeholder="Paste invite link or group code" className="w-full bg-[#101F25] rounded-lg border border-[#38525B] p-3 text-base outline-none focus:border-[#38D8A5]"/><button disabled={!invite.trim()||busy} onClick={joinInvite} className="w-full bg-[#253C43] border border-[#38525B] rounded-lg py-3 font-semibold disabled:opacity-40">Join call</button></div>
-          {groups.some(g=>!g.removed&&!g.left)&&<section><h3 className="text-sm font-medium mb-2">Saved groups</h3>{groups.filter(g=>!g.removed&&!g.left).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 border-b border-[#38525B] py-2"><div className="flex-1 min-w-0"><p className="truncate text-sm">{g.name}</p><p className="text-xs text-[#AEBAC1]">{isManagedGroup(g)?(g.adminUid===owner?'Admin':'Member')+' · '+g.members.length+' members':'Call link'}</p></div>{isManagedGroup(g)?<button aria-label={'Settings for '+g.name} onClick={()=>openSettings(g)} className="px-2 py-2 text-sm">Settings</button>:<><button aria-label={'Copy invite for '+g.name} onClick={()=>void copy(g)} className="p-2"><Copy size={18}/></button><button aria-label={'Share invite for '+g.name} onClick={()=>void share(g)} className="p-2"><Share2 size={18}/></button><button aria-label={'Rename '+g.name} onClick={()=>void rename(g)} className="p-2"><Pencil size={16}/></button><button aria-label={'Remove '+g.name} className="p-2" onClick={()=>void deleteLocalMessage(groupConversation+':'+g.id).then(()=>setGroups(prev=>prev.filter(x=>x.id!==g.id))).catch(()=>setError('Could not remove call link.'))}><X size={17}/></button></>}<button disabled={busy} onClick={()=>void join(g)} className="rounded-lg bg-[#253C43] px-3 py-2 text-sm">Call</button></div>)}</section>}
+          {groups.some(g=>!g.removed&&!g.left)&&<section><div className="flex gap-2 items-center flex-wrap mb-2"><h3 className="text-sm font-medium flex-1">Saved groups</h3>{selectingGroups?<><span className="text-xs">{groupSelection.length} selected</span><button type="button" className="p-2 text-xs" onClick={()=>setGroupSelection(groups.filter(g=>!g.removed&&!g.left).every(g=>groupSelection.includes(g.id))?[]:groups.filter(g=>!g.removed&&!g.left).map(g=>g.id))}>Select all</button><button type="button" disabled={bulkGroupBusy||busy||!groupSelection.length} onClick={()=>void bulkRemove()} className="p-2 text-red-200" aria-label="Delete selected groups"><Trash2 size={18}/></button><button type="button" onClick={()=>{setGroupSelection([]);setSelectingGroups(false);}} className="p-2" aria-label="Cancel group selection"><X size={18}/></button></>:<button type="button" onClick={()=>setSelectingGroups(true)} className="px-3 py-2 rounded-lg bg-[#253C43] text-xs">Select groups</button>}</div>{groups.filter(g=>!g.removed&&!g.left).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 border-b border-[#38525B] py-2">{selectingGroups&&<button type="button" aria-label={'Select '+g.name} aria-pressed={groupSelection.includes(g.id)} onClick={()=>setGroupSelection(prev=>prev.includes(g.id)?prev.filter(id=>id!==g.id):[...prev,g.id])} className="w-8 h-8 shrink-0 border border-[#38525B] rounded-lg grid place-items-center">{groupSelection.includes(g.id)&&<Check size={18}/>}</button>}<div className="flex-1 min-w-0"><p className="truncate text-sm">{g.name}</p><p className="text-xs text-[#AEBAC1]">{isManagedGroup(g)?(g.adminUid===owner?'Admin':'Member')+' · '+g.members.length+' members':'Call link'}</p></div>{isManagedGroup(g)?<><button aria-label={'Settings for '+g.name} onClick={()=>openSettings(g)} className="px-2 py-2 text-sm">Settings</button><button type="button" disabled={busy||bulkGroupBusy} onClick={()=>void removeGroup(g)} aria-label={'Remove group '+g.name} className="p-2 text-red-200"><Trash2 size={17}/></button></>:<><button aria-label={'Copy invite for '+g.name} onClick={()=>void copy(g)} className="p-2"><Copy size={18}/></button><button aria-label={'Share invite for '+g.name} onClick={()=>void share(g)} className="p-2"><Share2 size={18}/></button><button aria-label={'Rename '+g.name} onClick={()=>void rename(g)} className="p-2"><Pencil size={16}/></button><button aria-label={'Remove '+g.name} className="p-2" onClick={()=>void deleteLocalMessage(groupConversation+':'+g.id).then(()=>setGroups(prev=>prev.filter(x=>x.id!==g.id))).catch(()=>setError('Could not remove call link.'))}><X size={17}/></button></>}<button disabled={busy} onClick={()=>void join(g)} className="rounded-lg bg-[#253C43] px-3 py-2 text-sm">Call</button></div>)}</section>}
           {groups.filter(g=>isManagedGroup(g)&&g.adminUid===owner&&g.removed&&g.removedNotices?.length).map(g=><div key={g.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-[#253C43] p-3"><p className="flex-1 min-w-0 text-sm break-words">{g.name}: {g.removedNotices?.length} pending removal notices</p><button disabled={busy} onClick={()=>{if(isManagedGroup(g))void publish(g);}} className="p-2 text-sm">Retry notices</button></div>)}
           <p className="text-xs leading-relaxed text-[#AEBAC1]">Direct group calls support up to {GROUP_CALL_MAX_PARTICIPANTS} simultaneous participants. Calls use device-to-device encrypted media, with a relay when configured. Managed group data and pending updates are encrypted on member devices. Delivery requires both devices to be connected. Large live calls need conferencing infrastructure.</p>
         </>}

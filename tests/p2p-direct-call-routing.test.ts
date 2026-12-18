@@ -21,3 +21,23 @@ test('direct call belongs to first answering device; sibling responses and unrel
   assert.equal(events.at(-1)?.socket,'caller1');
   r.disconnect('callee1');assert.equal(events.at(-1)?.signal.type,'call:hangup');
 });
+
+test('offline wake-up retains a live offer and existing ICE for the newly authenticated recipient only',()=>{
+  const sent:Array<{socket:string;signal:Record<string,unknown>}>=[];let time=1000;
+  const r=new DirectCallRouter<string>((socket,signal)=>sent.push({socket,signal}),()=>true,()=>time);
+  const offer={type:'call:incoming',callId:'call_wake',sdp:{type:'offer',sdp:'offer'}};
+  assert.equal(r.offer('caller','alice','bob',[],offer),false);
+  assert.ok(r.offer('caller','alice','bob',[],offer,true));
+  r.route('caller','alice','bob',{type:'call:ice',callId:'call_wake',candidate:{candidate:'first'}});
+  r.attach('stranger','eve',()=>true);r.attach('blocked','bob',()=>false);
+  assert.equal(sent.length,0);
+  r.attach('recipient','bob',()=>true);
+  assert.deepEqual(sent.map(x=>[x.socket,x.signal.type]),[['recipient','call:incoming'],['recipient','call:ice']]);
+  r.attach('recipient','bob',()=>true);assert.equal(sent.length,2);
+  r.route('recipient','bob','alice',{type:'call:answer',callId:'call_wake',sdp:{type:'answer',sdp:'answer'}});
+  assert.equal(sent.at(-1)?.socket,'caller');
+  r.attach('other','bob',()=>true);assert.equal(sent.length,3);
+  assert.ok(r.offer('caller','alice','bob',[],{...offer,callId:'call_expire'},true));
+  time+=31_000;r.expire();r.attach('late','bob',()=>true);
+  assert.equal(sent.at(-1)?.signal.type,'call:unavailable');
+});

@@ -276,7 +276,7 @@ window.videoCallTest=async()=>{
   }finally{clearInterval(timer);local.getTracks().forEach(t=>t.stop());remote.getTracks().forEach(t=>t.stop());left.close();right.close();root.unmount();host.remove();}
 };
 window.localStreamingDownloadTest=async()=>{
-  const {createEncryptedFileManifest,encryptFileChunk,storeEncryptedFileChunk,encodeEncryptedChunk,clearLocalFiles,readEncryptedFileChunk,LARGE_FILE_CHUNK_BYTES,MAX_FILE_BYTES,MAX_FILE_CHUNKS,freezeFileManifest,verifyEncryptedFileChunk}=await import('../src/services/paksapFileTransfer.ts');
+  const {createEncryptedFileManifest,encryptFileChunk,storeEncryptedFileChunk,encodeEncryptedChunk,clearLocalFiles,readEncryptedFileChunk,receivedFilePrefix,LARGE_FILE_CHUNK_BYTES,HASHED_MANIFEST_MAX_BYTES:MAX_FILE_BYTES,freezeFileManifest,verifyEncryptedFileChunk}=await import('../src/services/paksapFileTransfer.ts');
   const {sha256Hex}=await import('../src/crypto/cryptoPrimitives.ts');
   const {prepareLocalFileDownload}=await import('../src/services/localFileDownload.ts');
   const owner='stream_alice',peer='stream_bob',conversationId=[owner,peer].sort().join('_');
@@ -286,6 +286,7 @@ window.localStreamingDownloadTest=async()=>{
   const manifest=await createEncryptedFileManifest({file,conversationId,senderUid:owner,recipientUid:peer});
   const fileId=encodeEncryptedChunk(crypto.getRandomValues(new Uint8Array(16))),key=encodeEncryptedChunk(crypto.getRandomValues(new Uint8Array(32)));
   const hash=await sha256Hex(bytes);
+  const MAX_FILE_CHUNKS=MAX_FILE_BYTES/LARGE_FILE_CHUNK_BYTES;
   const huge=freezeFileManifest({version:1,fileId,name:'max-5GB.bin',mimeType:'application/octet-stream',size:MAX_FILE_BYTES,chunkSize:LARGE_FILE_CHUNK_BYTES,chunkCount:MAX_FILE_CHUNKS,chunkHashes:Array(MAX_FILE_CHUNKS).fill(hash),key,storagePath:'conversations/'+conversationId+'/files/'+owner+'/'+peer+'/'+fileId});
   try{
     for(let i=0;i<manifest.chunkCount;i++){
@@ -293,12 +294,18 @@ window.localStreamingDownloadTest=async()=>{
       await storeEncryptedFileChunk({conversationId,fileId:manifest.fileId,index:i,chunkCount:manifest.chunkCount,data});
       if(i===0)await storeEncryptedFileChunk({conversationId:other,fileId:manifest.fileId,index:i,chunkCount:manifest.chunkCount,data});
     }
+    check(await receivedFilePrefix(conversationId,manifest.fileId,manifest.chunkCount)===manifest.chunkCount,'Completed file checkpoint was not persisted');
+    check(await receivedFilePrefix(other,manifest.fileId,manifest.chunkCount)===1,'The partial checkpoint did not persist independently');
     const fixture={size:MAX_FILE_BYTES,slice:(a,b)=>{check(a===MAX_FILE_BYTES-LARGE_FILE_CHUNK_BYTES&&b===MAX_FILE_BYTES,'Incorrect last chunk range');return new Blob([bytes]);}};
     const final=await encryptFileChunk(fixture,huge,MAX_FILE_CHUNKS-1),data=encodeEncryptedChunk(final);
     await verifyEncryptedFileChunk(huge,MAX_FILE_CHUNKS-1,data);
     await storeEncryptedFileChunk({conversationId,fileId,index:MAX_FILE_CHUNKS-1,chunkCount:MAX_FILE_CHUNKS,data});
     const saved=await readEncryptedFileChunk(conversationId,fileId,MAX_FILE_CHUNKS-1);
     check(saved.length===LARGE_FILE_CHUNK_BYTES+16,'Large encrypted chunk was not stored intact');
+    check(await receivedFilePrefix(conversationId,fileId,MAX_FILE_CHUNKS)===0,'Non-contiguous chunk incorrectly advanced resume checkpoint');
+    const hugeV2=await createEncryptedFileManifest({file:{name:'10GB.bin',type:'application/octet-stream',size:10*1024**3},conversationId,senderUid:owner,recipientUid:peer});
+    check(hugeV2.version===2&&JSON.stringify(hugeV2).length<1000,'Version 2 descriptor exceeds compact format');
+
     await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
     for(let i=0;i<50&&!navigator.serviceWorker.controller;i++)await new Promise(r=>setTimeout(r,100));

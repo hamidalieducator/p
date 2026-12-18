@@ -15,7 +15,6 @@ import {
   Square,
   Check,
   CheckCheck,
-  Clock,
   ShieldCheck,
   ArrowLeft,
   Copy,
@@ -31,10 +30,11 @@ import {
   CloudUpload,
   Image as ImageIcon,
   X,
-  Trash2,Pin,Archive,Smile,Share2,
+  Trash2,Pin,Archive,Smile,Share2,Menu,Pencil,
 } from 'lucide-react';
 import {isOwnedUser} from './services/ownedAccountClient';
 import {shareText} from './services/shareText';
+import {MESSAGE_REACTIONS} from './services/messageActions';
 import { ErrorBoundary } from './components/ErrorBoundary';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
 const AppLockScreen = lazy(() => import('./components/AppLockScreen').then(module => ({ default: module.AppLockScreen })));
@@ -66,7 +66,7 @@ function parseFileMessagePayload(plaintext: string): { name: string; size: numbe
   if (!plaintext.startsWith(prefix)) return null;
   try {
     const value = JSON.parse(plaintext.slice(prefix.length)) as { name?: unknown; size?: unknown; mimeType?: unknown; version?: unknown };
-    if (value.version === 1 && typeof value.name === 'string' && Number.isSafeInteger(value.size) && Number(value.size) > 0) {
+    if ((value.version === 1 || value.version === 2) && typeof value.name === 'string' && Number.isSafeInteger(value.size) && Number(value.size) > 0) {
       return { name: value.name, size: Number(value.size), mimeType: typeof value.mimeType === 'string' ? value.mimeType : 'application/octet-stream' };
     }
   } catch { /* invalid attachment manifest */ }
@@ -122,6 +122,29 @@ function PaksapWorkspace() {
   const [chatSearch,setChatSearch]=useState('');
   const [showChatExport,setShowChatExport]=useState(false);
   const [quickBackup,setQuickBackup]=useState<'backup'|'restore'|null>(null);
+  const [showWorkspaceMenu,setShowWorkspaceMenu]=useState(false);
+  const [selectingContacts,setSelectingContacts]=useState(false);
+  const [selectedContacts,setSelectedContacts]=useState<string[]>([]);
+  const [bulkBusy,setBulkBusy]=useState(false);
+  const [forwardContacts,setForwardContacts]=useState(false);
+  const [inviteCode,setInviteCode]=useState(()=>{const raw=new URLSearchParams(location.hash.slice(1)).get('connect')||'';return /^PK-[A-Z0-9]{6,24}$/.test(raw.toUpperCase())?raw.toUpperCase():'';});
+  const inviteAttempt=useRef('');
+  useEffect(()=>{const read=()=>{const raw=new URLSearchParams(location.hash.slice(1)).get('connect')||'';if(/^PK-[A-Z0-9]{6,24}$/.test(raw.toUpperCase())){inviteAttempt.current='';setInviteCode(raw.toUpperCase());}};window.addEventListener('hashchange',read);return()=>window.removeEventListener('hashchange',read);},[]);
+
+  useEffect(()=>{setSelectingContacts(false);setSelectedContacts([]);setShowWorkspaceMenu(false);setForwardContacts(false);},[navTab,engine.activeUid,engine.isAppLocked]);
+  useEffect(()=>{
+    if(!inviteCode||!engine.activeUid||!engine.profile||engine.isAppLocked||!engine.firebaseUser)return;
+    const key=engine.activeUid+':'+inviteCode;
+    if(inviteAttempt.current===key)return;
+    inviteAttempt.current=key;
+    const existing=engine.contacts.find(c=>c.paksapCode===inviteCode&&!c.isEchoBot);
+    const connect=existing?(engine.setActivePeerUid(existing.contactUid),Promise.resolve({ok:true,error:undefined})):engine.addContactByCode(inviteCode);
+    void connect.then(result=>{
+      if(result.ok){setNavTab('chats');setMobileShowChat(true);setInviteCode('');const hash=new URLSearchParams(location.hash.slice(1));hash.delete('connect');history.replaceState(null,'',location.pathname+location.search+(hash.size?'#'+hash.toString():''));}
+      else setActionStatus(result.error||'Invitation could not be opened. Use Connect to try again.');
+    }).catch(()=>setActionStatus('Invitation could not be opened.'));
+  },[inviteCode,engine.activeUid,engine.profile,engine.isAppLocked,engine.firebaseUser]);
+  useEffect(()=>{if(!engine.authError||!engine.activeUid)return;const timer=window.setTimeout(engine.dismissAuthError,5000);return()=>clearTimeout(timer);},[engine.authError,engine.activeUid]);
   const [actionStatus,setActionStatus]=useState('');
   const chatSearchRef=useRef<HTMLInputElement>(null);
   useEffect(()=>{setChatSearchOpen(false);setChatSearch('');setShowChatExport(false);setActionStatus('');},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
@@ -133,7 +156,12 @@ function PaksapWorkspace() {
   const composerText=drafts[draftKey]||'';
   const setComposerText=(text:string)=>setDrafts(previous=>({...previous,[draftKey]:text}));
   useEffect(()=>{setDrafts({});},[engine.activeUid,engine.isAppLocked]);
+  const [editingMessage,setEditingMessage]=useState<{id:string;text:string}|null>(null);
+  const [reactionMessage,setReactionMessage]=useState('');
+  const [messageActionBusy,setMessageActionBusy]=useState(false);
+  useEffect(()=>{setEditingMessage(null);setReactionMessage('');setMessageActionBusy(false);},[draftKey,engine.isAppLocked]);
   const [composerError, setComposerError] = useState('');
+  useEffect(()=>{if(!composerError)return;const timer=window.setTimeout(()=>setComposerError(''),5000);return()=>clearTimeout(timer);},[composerError]);
   const [isSending, setIsSending] = useState(false);
   const [fileProgress, setFileProgress] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -351,6 +379,25 @@ function PaksapWorkspace() {
       c.paksapCode.toLowerCase().includes(searchQuery.toLowerCase()))
   ).sort((a,b)=>Number(Boolean(b.isPinned))-Number(Boolean(a.isPinned)));
 
+  const selectable=filteredContacts.filter(c=>!c.isEchoBot);
+  const picked=engine.contacts.filter(c=>selectedContacts.includes(c.contactUid)&&!c.isEchoBot);
+  const toggleSelected=(uid:string)=>setSelectedContacts(prev=>prev.includes(uid)?prev.filter(x=>x!==uid):[...prev,uid]);
+  const sharedContactsText=()=>picked.map(c=>c.alias+' · '+c.paksapCode+'\n'+location.origin+'/#connect='+encodeURIComponent(c.paksapCode)).join('\n\n');
+  const bulkDelete=async()=>{
+    if(!picked.length||!confirm('Remove '+picked.length+' selected contact(s)? Local chat history stays saved.'))return;
+    setBulkBusy(true);let done=0;
+    try{for(const c of picked){const result=await engine.deleteContact(c);if(result.ok)done++;}setActionStatus(done+' of '+picked.length+' contacts removed.');setSelectedContacts([]);setSelectingContacts(false);}
+    finally{setBulkBusy(false);}
+  };
+  const bulkArchive=async()=>{
+    setBulkBusy(true);let done=0;try{for(const c of picked){const r=await engine.updateChatOrganization(c,{isArchived:!archivedOnly});if(r.ok)done++;}setActionStatus(done+' chats updated.');setSelectedContacts([]);setSelectingContacts(false);}finally{setBulkBusy(false);}
+  };
+  const bulkShare=async()=>{const result=await shareText({title:'PAKSAP contacts',text:sharedContactsText()});setActionStatus(result==='copied'?'Contact links copied.':result==='unavailable'?'Sharing unavailable.':'Choose an app to share contacts.');};
+  const forwardSelected=async(uid:string)=>{
+    // Each contact card is a bounded text message with an exact PAKSAP ID.
+    setBulkBusy(true);let sent=0;try{for(const c of picked){const r=await engine.sendMessage(c.alias+' · '+c.paksapCode+'\n'+location.origin+'/#connect='+encodeURIComponent(c.paksapCode),'text',uid);if(r.ok)sent++;}setActionStatus(sent+' contact links queued.');setForwardContacts(false);setSelectedContacts([]);setSelectingContacts(false);}finally{setBulkBusy(false);}
+  };
+
   const filteredCalls = engine.callHistory.filter(call=>callFilter==='all'||(callFilter==='missed'?['missed','declined','silenced'].includes(call.outcome):call.direction===callFilter)).filter((call) =>
     call.peerName.toLowerCase().includes(searchQuery.toLowerCase())
   );
@@ -557,7 +604,7 @@ function PaksapWorkspace() {
   };
 
   const handleShareMyCode=async()=>{
-    const text='Connect with me on PAKSAP. My ID: '+engine.profile!.paksapCode+'\n'+window.location.origin;
+    const text='Connect with me on PAKSAP. My ID: '+engine.profile!.paksapCode+'\n'+window.location.origin+'/#connect='+encodeURIComponent(engine.profile!.paksapCode);
     const result=await shareText({title:'Connect on PAKSAP',text});
     if(result==='copied')setActionStatus('Invitation copied. Paste it into any app.');
     else if(result==='opened')setActionStatus('Choose an app to share your invitation.');
@@ -576,7 +623,7 @@ function PaksapWorkspace() {
     <div className="paksap-workspace h-dvh w-full bg-[#0B141A] text-[#E9EDEF] flex flex-col min-[960px]:flex-row overflow-hidden">
       {actionStatus&&<div role="status" className="fixed bottom-[max(100px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[80] w-max max-w-[90vw] rounded-xl bg-[#17383d] text-[#f1fffd] border border-[#396169] px-4 py-3 text-sm shadow-lg">{actionStatus}</div>}
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
-      {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="underline shrink-0">Dismiss</button></div>}
+      {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
@@ -659,6 +706,7 @@ function PaksapWorkspace() {
           onRevokeDevice={engine.revokeLinkedDevice}
           onPcLogout={engine.logoutLinkedPc}
           onUpdateProfile={engine.updateProfileInfo}
+          onUpdateProfileMedia={engine.updateProfileMedia} profileMediaShared={Boolean(engine.profileMediaShared)}
           onUpdatePrivacy={engine.updatePrivacy}
           onUpdatePrivateSettings={engine.updatePrivateSettings}
           onUnblockUser={engine.unblockUser}
@@ -694,16 +742,25 @@ function PaksapWorkspace() {
                 </p>
               </div>
 
+              <div className="relative flex shrink-0 items-center gap-1">
+              <button type="button" aria-label="Workspace menu" aria-expanded={showWorkspaceMenu} onClick={()=>setShowWorkspaceMenu(v=>!v)} className="w-10 h-10 grid place-items-center rounded-lg hover:bg-[#2A3942]"><Menu size={22}/></button>
+              {showWorkspaceMenu&&<div role="menu" className="absolute z-50 top-full right-0 mt-2 w-52 p-1 bg-[#202C33] border border-[#34505b] rounded-xl shadow-2xl">
+                <button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);void handleCopyMyCode();}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Copy size={17}/> Copy my ID</button>
+                <button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);void handleShareMyCode();}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Share2 size={17}/> Share my ID</button>
+                {!engine.isLinkedPcSession&&<><button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setQuickBackup('backup');}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><CloudUpload size={17}/> Back up</button><button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setQuickBackup('restore');}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><CloudDownload size={17}/> Restore</button><button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setShowLinkScanner(true);}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Link2 size={17}/> Link device</button></>}
+                {(navTab==='contacts'||navTab==='chats')&&<button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setSelectingContacts(true);}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Check size={17}/> Select contacts</button>}
+                <button role="menuitem" type="button" onClick={()=>setShowWorkspaceMenu(false)} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><X size={17}/> Close</button>
+              </div>}
               <button
                 onClick={() => setShowAddModal(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] transition-colors whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 Connect
-              </button>
+              </button></div>
             </header>
 
-            {(navTab==='chats'||navTab==='calls')&&<div className="px-3 pt-3"><button disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="w-full min-h-11 flex items-center justify-center gap-2 bg-[#183C37] border border-[#327B69] rounded-lg text-sm font-semibold text-[#9AF0CF] disabled:opacity-40"><Users size={18}/> Group calls</button></div>}
+            {navTab==='calls'&&<div className="px-3 pt-3"><button disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="w-full min-h-11 flex items-center justify-center gap-2 bg-[#183C37] border border-[#327B69] rounded-lg text-sm font-semibold text-[#9AF0CF] disabled:opacity-40"><Users size={18}/> Group calls</button></div>}
             {/* Search Bar */}
             <div className="p-3 border-b border-[#2A3942]">
               <div className="flex items-center gap-2.5 px-3 py-2 bg-[#202C33] rounded-lg">
@@ -720,13 +777,15 @@ function PaksapWorkspace() {
             </div>
 
             {navTab==='chats'&&<div className="p-3 border-b border-[#2A3942] space-y-2">
-              <div className="grid grid-cols-2 gap-2">
-                <button onClick={()=>void handleCopyMyCode()} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5">{copiedCode?<Check size={16}/>:<Copy size={16}/>} {copiedCode?'Copied ID':'Copy my ID'}</button>
-                {!engine.isLinkedPcSession&&<button onClick={()=>setQuickBackup('restore')} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><CloudDownload size={16}/> Restore</button>}
-                {!engine.isLinkedPcSession&&<button onClick={()=>setQuickBackup('backup')} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><CloudUpload size={16}/> Back up</button>}
-                {!engine.isLinkedPcSession&&<button onClick={()=>setShowLinkScanner(true)} className="min-h-11 rounded-lg bg-[#202C33] text-xs font-semibold inline-flex items-center justify-center gap-1.5"><Link2 size={16}/> Link device</button>}
-              </div>
-              <div className="flex gap-2 flex-wrap" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={archivedOnly} onClick={()=>{setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archived</button></div>
+              <div className="flex gap-2 flex-wrap" aria-label="Chat filters"><button type="button" aria-pressed={!unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(false);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(!unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>All</button><button type="button" aria-pressed={unreadOnly&&!archivedOnly} onClick={()=>{setUnreadOnly(true);setArchivedOnly(false);}} className={'min-h-9 rounded-full px-4 text-xs font-medium '+(unreadOnly&&!archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Unread{unreadTotal>0?' ('+Math.min(unreadTotal,99)+')':''}</button><button type="button" aria-pressed={archivedOnly} onClick={()=>{setArchivedOnly(true);setUnreadOnly(false);}} className={'min-h-9 rounded-full px-3 text-xs font-medium '+(archivedOnly?'bg-[#42dbc0] text-[#0B141A]':'bg-[#202C33]')}>Archive</button><button type="button" disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="min-h-9 rounded-full px-3 text-xs font-medium bg-[#202C33] disabled:opacity-40">Group calls</button></div>
+            </div>}
+            {(navTab==='chats'||navTab==='contacts')&&<div className="px-3 py-2 flex flex-wrap items-center gap-2 border-b border-[#2A3942]">
+              {!selectingContacts?<button type="button" onClick={()=>setSelectingContacts(true)} className="px-3 py-2 rounded-lg bg-[#202C33] text-xs font-medium">Select contacts</button>:<>
+                <span className="text-xs font-semibold">{picked.length} selected</span>
+                <button type="button" onClick={()=>setSelectedContacts(selectable.every(c=>selectedContacts.includes(c.contactUid))?[]:selectable.map(c=>c.contactUid))} className="px-2 py-2 rounded-lg bg-[#202C33] text-xs">{selectable.length&&selectable.every(c=>selectedContacts.includes(c.contactUid))?'Deselect all':'Select all'}</button>
+                <button aria-label="Cancel contact selection" type="button" onClick={()=>{setSelectingContacts(false);setSelectedContacts([]);}} className="p-2"><X size={18}/></button>
+                {picked.length>0&&<><button disabled={bulkBusy||!engine.firebaseUser} type="button" onClick={()=>void bulkDelete()} className="p-2 rounded-lg text-red-200" aria-label="Delete selected contacts"><Trash2 size={18}/></button><button type="button" onClick={()=>void bulkShare()} className="p-2 rounded-lg" aria-label="Share selected contacts"><Share2 size={18}/></button><button type="button" onClick={()=>setForwardContacts(true)} className="p-2 rounded-lg" aria-label="Forward selected contacts"><Send size={18}/></button>{navTab==='chats'&&<button type="button" disabled={bulkBusy||!engine.firebaseUser} onClick={()=>void bulkArchive()} className="p-2 rounded-lg" aria-label="Archive selected chats"><Archive size={18}/></button>}</>}
+              </>}
             </div>}
             {/* List Body */}
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#2A3942]/60">
@@ -758,7 +817,9 @@ function PaksapWorkspace() {
                   return (
                     <button
                       key={c.contactUid}
+                      aria-pressed={selectingContacts?selectedContacts.includes(c.contactUid):undefined}
                       onClick={() => {
+                        if(selectingContacts){if(!c.isEchoBot)toggleSelected(c.contactUid);return;}
                         engine.setActivePeerUid(c.contactUid);
                         if(c.manuallyUnread)void engine.updateChatOrganization(c,{manuallyUnread:false});
                         setMobileShowChat(true);
@@ -767,6 +828,7 @@ function PaksapWorkspace() {
                         isSelected ? 'bg-[#2A3942]/70' : 'hover:bg-[#182229]'
                       }`}
                     >
+                      {selectingContacts&&!c.isEchoBot&&<span className={"w-5 h-5 shrink-0 border rounded grid place-items-center "+(selectedContacts.includes(c.contactUid)?'bg-[#00A884] text-[#0B141A]':'border-[#8696A0]')}>{selectedContacts.includes(c.contactUid)&&<Check size={14}/>}</span>}
                       <div className="w-11 h-11 rounded-full bg-[#202C33] border border-[#2A3942] overflow-hidden flex items-center justify-center text-sm font-semibold text-[#E9EDEF] shrink-0">
                         {masked.photoUrl ? (
                           <img
@@ -939,14 +1001,17 @@ function PaksapWorkspace() {
                     {filteredContacts.map((c) => (
                       <button
                         key={c.contactUid}
+                        aria-pressed={selectingContacts?selectedContacts.includes(c.contactUid):undefined}
                         onClick={() => {
+                          if(selectingContacts){if(!c.isEchoBot)toggleSelected(c.contactUid);return;}
                           engine.setActivePeerUid(c.contactUid);
                           setNavTab('chats');
                           setMobileShowChat(true);
                         }}
                         className="w-full py-3 flex items-center justify-between text-left hover:bg-[#182229] px-2 rounded-lg"
                       >
-                        <div>
+                        {selectingContacts&&!c.isEchoBot&&<span className={"w-5 h-5 shrink-0 mr-2 border rounded grid place-items-center "+(selectedContacts.includes(c.contactUid)?'bg-[#00A884] text-[#0B141A]':'border-[#8696A0]')}>{selectedContacts.includes(c.contactUid)&&<Check size={14}/>}</span>}
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium text-[#E9EDEF]">{c.alias}</p>
                           <p className="text-xs font-mono text-[#8696A0]">{c.paksapCode}</p>
                         </div>
@@ -1199,9 +1264,21 @@ function PaksapWorkspace() {
                             )
                           ) : (
                             <p className="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
-                              {m.plaintext}
+                              {m.msgType==='text'?m.plaintext.split(/(https?:\/\/[^\s]+)/g).map((part,i)=>{
+                                try{const url=new URL(part);if(url.origin===location.origin&&url.pathname==='/'&&/^PK-[A-Z0-9]{6,24}$/i.test(new URLSearchParams(url.hash.slice(1)).get('connect')||''))return <a key={i} href={url.href} className="underline text-[#9AF0CF]" onClick={e=>{e.preventDefault();inviteAttempt.current='';setInviteCode(new URLSearchParams(url.hash.slice(1)).get('connect')!.toUpperCase());}}>Open contact invitation</a>;}catch{}
+                                return <React.Fragment key={i}>{part}</React.Fragment>;
+                              }):m.plaintext}
                             </p>
                           )}
+                          {m.msgType==='text'&&m.reaction&&<span className="inline-flex px-2 py-1 rounded-full bg-[#202C33] text-base mt-1" aria-label={'Reaction '+m.reaction}>{m.reaction}</span>}
+                          {m.msgType==='text'&&m.edited&&<span className="text-[11px] block text-[#AEBAC1] mt-1">Edited</span>}
+                          {m.msgType==='text'&&isMine&&m.editState==='requested'&&<p className="text-xs text-[#AEBAC1] mt-1">Edit requested · awaiting recipient</p>}
+                          {m.msgType==='text'&&isMine&&m.editState==='not-confirmed'&&<p className="text-xs text-[#AEBAC1] mt-1">Edit not confirmed · original message kept</p>}
+                          {editingMessage?.id===m.id&&<form className="mt-2 flex flex-col gap-2 min-w-0" onSubmit={async e=>{e.preventDefault();if(messageActionBusy)return;setMessageActionBusy(true);try{const r=await engine.editTextMessage(m.id,editingMessage.text);if(r.ok)setEditingMessage(null);else setComposerError(r.error||'Edit could not be requested.');}finally{setMessageActionBusy(false);}}}>
+                            <textarea aria-label="Edit message text" autoFocus maxLength={2000} rows={3} value={editingMessage.text} onChange={e=>setEditingMessage({id:m.id,text:e.target.value})} className="min-w-0 w-full p-2 rounded-md bg-[#111B21] text-[#E9EDEF] outline-none border border-[#4B635F]"/>
+                            <div className="flex flex-wrap gap-2"><button disabled={messageActionBusy||!editingMessage.text.trim()} className="rounded-md px-3 py-2 bg-[#42dbc0] text-[#0B141A] text-xs disabled:opacity-40" type="submit">Save edit</button><button type="button" onClick={()=>setEditingMessage(null)} className="text-xs px-2 py-2">Cancel</button></div>
+                          </form>}
+                          {reactionMessage===m.id&&!isMine&&<div role="group" aria-label="Choose reaction" className="flex flex-wrap gap-1 mt-2 rounded-md bg-[#111B21] p-1 max-w-full">{[...MESSAGE_REACTIONS,''].map(emoji=><button key={emoji||'remove'} className="min-w-9 min-h-9 rounded hover:bg-[#2A3942] text-lg disabled:opacity-40" type="button" aria-label={emoji?'React '+emoji:'Remove reaction'} disabled={messageActionBusy} onClick={async()=>{setMessageActionBusy(true);try{const r=await engine.reactToMessage(m.id,emoji);if(r.ok)setReactionMessage('');else setComposerError(r.error||'Reaction failed.');}finally{setMessageActionBusy(false);}}}>{emoji||'×'}</button>)}</div>}
                           {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='requested'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal requested · awaiting recipient confirmation</p>}
                           {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='not-confirmed'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal not confirmed · recording may still be available</p>}
                           {m.msgType==='voice_note'&&isMine&&m.status!=='read'&&!m.voiceRecallState&&<button type="button" onClick={async()=>{
@@ -1210,13 +1287,15 @@ function PaksapWorkspace() {
                             if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
                           }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
                           <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
+                            {m.msgType==='text'&&!activeContact.isEchoBot&&!isMine&&<button type="button" aria-label="React to message" title="React to message" onClick={()=>setReactionMessage(reactionMessage===m.id?'':m.id)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Smile size={18}/></button>}
+                            {m.msgType==='text'&&!activeContact.isEchoBot&&isMine&&m.status!=='read'&&m.editState!=='requested'&&editingMessage?.id!==m.id&&<button type="button" aria-label="Edit message before read" title="Edit message before read" onClick={()=>setEditingMessage({id:m.id,text:m.plaintext})} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Pencil size={17}/></button>}
                             {m.msgType==='text'&&m.expiresAtMs===0&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={19} strokeWidth={2.25}/></button>}
                             {m.expiresAtMs > 0 && <span>· Ephemeral</span>}
                             <time dateTime={hasValidMessageTime ? messageDate.toISOString() : undefined} title={fullLocalTimestamp}>{timeStr}</time>
                             {isMine && (
                               <span className="inline-flex items-center">
                                 {m.voiceRecallState ? null : m.status === 'queued' ? (
-                                  <span title="Saved on this device; PAKSAP sends automatically when both devices can connect" className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 shrink-0" /> {pendingMessageLabel}</span>
+                                  <span title="Saved on this device; PAKSAP sends automatically when both devices can connect" className="inline-flex items-center gap-1"><Check className="w-3.5 h-3.5 shrink-0" /> {pendingMessageLabel}</span>
                                 ) : m.status === 'read' && engine.profile?.readReceipts ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />
                                 ) : m.status === 'delivered' || m.status === 'read' ? (
@@ -1271,7 +1350,7 @@ function PaksapWorkspace() {
                     )}
                     {composerError && (
                       <div role="alert" className="absolute bottom-full left-2 right-2 sm:left-4 sm:right-4 z-10 rounded-lg border border-red-500/40 bg-[#3A2024] px-3 py-2 text-xs text-red-200">
-                        {composerError}
+                        <div className="flex items-center gap-2"><span className="flex-1">{composerError}</span><button type="button" aria-label="Dismiss composer error" onClick={()=>setComposerError('')} className="p-1"><X size={17}/></button></div>
                       </div>
                     )}
                     {emojiOpen&&<section aria-label="Emoji picker" className="absolute bottom-full left-2 right-2 z-30 rounded-t-xl border border-[#2A3942] bg-[#202C33] p-2 shadow-xl">
@@ -1289,7 +1368,7 @@ function PaksapWorkspace() {
                       onClick={() => {setEmojiOpen(false);fileInputRef.current?.click();}}
                       disabled={isSending || isRecordingVoice}
                       aria-label="Attach file"
-                      title="Attach any file type (up to 5 GB)"
+                      title="Attach any file type (up to 1 TB, depending on free storage)"
                       className="paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
                     >
                       <Paperclip className="w-5 h-5" />
@@ -1360,6 +1439,7 @@ function PaksapWorkspace() {
               onClose={() => setShowInfoDrawer(false)}
               contact={activeContact}
               maskedPhotoUrl={maskedActive.photoUrl}
+              maskedCoverUrl={!isBlockedByMe&&activeContact.privacyPhoto!=='nobody'?activeContact.coverUrl||'':''}
               maskedAbout={maskedActive.about}
               isBlockedByMe={isBlockedByMe}
               disappearingSeconds={engine.disappearingSeconds}
@@ -1409,6 +1489,7 @@ function PaksapWorkspace() {
         </nav>
       )}
 
+      {forwardContacts&&<div className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"><section role="dialog" aria-label="Forward contacts" className="w-full max-w-md max-h-[85dvh] overflow-auto bg-[#111B21] border border-[#34505b] rounded-xl p-4"><header className="flex items-center justify-between mb-2"><h2 className="font-semibold">Forward {picked.length} contacts</h2><button type="button" aria-label="Close forward contacts" onClick={()=>setForwardContacts(false)} className="p-2"><X/></button></header>{engine.contacts.filter(c=>!c.isEchoBot&&!engine.blockedUidSet.has(c.contactUid)).map(c=><button type="button" disabled={bulkBusy} key={c.contactUid} onClick={()=>void forwardSelected(c.contactUid)} className="w-full p-3 text-left border-b border-[#34505b] rounded-lg hover:bg-[#202C33]">{c.alias}</button>)}</section></div>}
       {quickBackup&&!engine.isLinkedPcSession&&!engine.isAppLocked&&<Suspense fallback={null}><QuickBackupPanel ownerId={engine.profile.uid} initialMode={quickBackup} onClose={()=>setQuickBackup(null)}/></Suspense>}
       {showChatExport&&activeContact&&!engine.isAppLocked&&<Suspense fallback={null}><ChatExportDialog messages={currentMessages} me={engine.activeUid} peer={activeContact.contactUid} name={activeContact.alias} onClose={()=>setShowChatExport(false)}/></Suspense>}
       {/* Modals & Live Call Viewport */}
