@@ -1,3 +1,4 @@
+import {ChatWallpaperSettings} from './ChatWallpaperSettings';
 import type {ThemePreference} from '../services/themePreference';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -35,6 +36,9 @@ import {DevicePermissionsPanel} from './DevicePermissionsPanel';
 interface SettingsViewProps {
   profileFocus?:number;
   appearance:ThemePreference;
+  wallpaperImage:string;
+  wallpaperLoading:boolean;
+  onWallpaperChange:(file?:File)=>Promise<void>;
   onAppearanceChange:(value:ThemePreference)=>void;
   profile: UserPublicProfile;
   privateSettings: UserPrivateSettings;
@@ -66,7 +70,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   profileFocus,
-  appearance,onAppearanceChange,
+  appearance,onAppearanceChange,wallpaperImage,wallpaperLoading,onWallpaperChange,
   profile,
   privateSettings,
   blockedList,
@@ -199,6 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {(['system','light','dark'] as const).map(theme=><button type="button" key={theme} aria-pressed={appearance===theme} onClick={()=>onAppearanceChange(theme)} className={`min-h-12 px-2 rounded-xl border text-sm font-semibold capitalize ${appearance===theme?'bg-[#183C37] border-[#327B69] text-[#9AF0CF]':'bg-[#202C33] border-[#2A3942] text-[#E9EDEF]'}`}>{theme}</button>)}
           </div>
           <p className="text-sm text-[#AEBAC1]">Choose the appearance for this device.</p>
+          <ChatWallpaperSettings image={wallpaperImage} loading={wallpaperLoading} onChange={onWallpaperChange}/>
         </section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3"><h2 className="text-base font-semibold">Your device, your data</h2><p className="text-sm text-[#AEBAC1]">Chats, attachments, local contacts, block lists and private settings stay encrypted on your device. Backups are optional and encrypted before going to your own Drive.</p><div className="flex flex-wrap gap-2">{!isLinkedPcSession&&<><button onClick={()=>setBackupMode('backup')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#00A884] text-[#0B141A] font-semibold rounded-lg text-sm"><CloudUpload size={16}/> Back up to Drive</button><button onClick={()=>setBackupMode('restore')} className="px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold">Restore from Drive</button></>}<a href="/downloads.html" className="inline-flex gap-2 items-center px-4 py-2.5 border border-[#34505b] rounded-lg text-sm font-semibold text-[#42dbc0]"><Download size={16}/> All apps & downloads</a></div></section>
         <section className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 sm:p-6 space-y-3">

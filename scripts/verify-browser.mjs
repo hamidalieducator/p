@@ -259,6 +259,11 @@ try {
   // Contact details must never squeeze the conversation to zero width on
   // narrow screens or leave its controls visible through the drawer.
   for(const theme of ['light','dark']){
+    await evaluate(`document.documentElement.dataset.paksapTheme=${JSON.stringify(theme)}`);
+    const palette=await evaluate(`(()=>{const canvas=document.querySelector('.paksap-message-canvas'),banner=canvas?.querySelector('button');return canvas&&banner?{canvas:getComputedStyle(canvas).backgroundColor,art:getComputedStyle(canvas).backgroundImage,ink:getComputedStyle(banner).color,panel:getComputedStyle(banner).backgroundColor}:null})()`);
+    const expected=theme==='light'?'rgb(255, 255, 255)':'rgb(11, 20, 34)';
+    if(!palette||palette.canvas!==expected||!palette.art.includes('repeating-linear-gradient')||palette.ink===palette.panel)throw new Error('Chat theme canvas or contrast failed: '+JSON.stringify(palette));
+
     for(const [width,height] of [[280,620],[320,640],[360,740],[390,844],[768,1024],[960,720],[1280,900],[1440,900]]){
       await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
       await sleep(150);
@@ -324,6 +329,27 @@ try {
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Settings appearance');
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='light').click()`);
   await waitUntil(()=>evaluate(`document.documentElement.dataset.paksapTheme==='light'`),'Light appearance');
+  // Real wallpaper upload and account-local encrypted persistence.
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Upload chat background"]')&&!document.querySelector('[aria-label="Upload chat background"]').disabled`),'Wallpaper controls ready');
+  await evaluate(`(async()=>{const input=document.querySelector('[aria-label="Upload chat background"]'),canvas=document.createElement('canvas');canvas.width=64;canvas.height=48;const ctx=canvas.getContext('2d');ctx.fillStyle='#2459a1';ctx.fillRect(0,0,64,48);const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'wallpaper-fixture.png',{type:'image/png'}));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Chat wallpaper preview"]')?.dataset.custom==='true'&&document.querySelector('[aria-label="Chat wallpaper"]')?.textContent.includes('Chat wallpaper saved.')`),'Wallpaper preview updates');
+  const wallpaperStored=await evaluate(`(async()=>{const {restoreOwnedUser}=await import('/src/services/ownedAccountClient.ts');const {loadChatWallpaper}=await import('/src/services/chatWallpaper.ts');const user=await restoreOwnedUser();return !!user&&(await loadChatWallpaper(user.uid)).startsWith('data:image/jpeg;base64,')&&!(await loadChatWallpaper('other_account_fixture'));})()`);
+  if(!wallpaperStored)throw new Error('Wallpaper storage or account scoping failed');
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=chats]').click()`);
+  await waitUntil(()=>evaluate(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))`),'Chat list after changing wallpaper');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Paksap Echo Vault')).click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('.paksap-message-canvas')?.dataset.custom==='true'`),'Custom wallpaper applied to conversation');
+  const lightCanvas=await evaluate(`getComputedStyle(document.querySelector('.paksap-message-canvas')).backgroundColor`);
+  if(lightCanvas!=='rgb(255, 255, 255)')throw new Error('Light theme chat canvas is not white: '+lightCanvas);
+  await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
+  await waitUntil(()=>evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]')?.getClientRects().length>0`),'Return to navigation');
+  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Chat wallpaper preview"]')?.dataset.custom==='true'`),'Custom wallpaper retained in Settings');
+  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Chat wallpaper"] button')).find(b=>b.textContent==='Restore default').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Chat wallpaper preview"]')?.dataset.custom==='false'&&document.querySelector('[aria-label="Chat wallpaper"]')?.textContent.includes('Default PakSAP wallpaper restored.')`),'Default wallpaper restored');
+  const defaultCleared=await evaluate(`(async()=>{const {restoreOwnedUser}=await import('/src/services/ownedAccountClient.ts');const {loadChatWallpaper}=await import('/src/services/chatWallpaper.ts');return !(await loadChatWallpaper((await restoreOwnedUser()).uid));})()`);
+  if(!defaultCleared)throw new Error('Restore default did not remove the persisted wallpaper');
+  console.log('Wallpaper upload, canvas rendering, white theme, account-scoped storage and restore default: PASS');
   // A separate browser's credential gets a separate revocable session.
   const secondLogin=await accountStore.login({username:'browser_fixture',password:'Fixture-only passphrase 2026'},'Android Chrome');
   // Settings queries permission state without capturing media. Explicitly test individual requests.

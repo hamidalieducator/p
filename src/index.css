@@ -56,41 +56,6 @@ html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
   .paksap-composer > .paksap-composer-tool { width: 40px; }
 }
 
-/* Original PAKSAP palette: subtle color signals, strong contrast, and a
-   bright alternative to the existing dark workspace. */
-.paksap-workspace [data-nav="chats"] { --nav-tone: #2dd4a2; --nav-wash: #194438; }
-.paksap-workspace [data-nav="calls"] { --nav-tone: #75b9ff; --nav-wash: #203d58; }
-.paksap-workspace [data-nav="contacts"] { --nav-tone: #f5c568; --nav-wash: #453b23; }
-.paksap-workspace [data-nav="blocked"] { --nav-tone: #f59b9a; --nav-wash: #492e35; }
-.paksap-workspace [data-nav="settings"] { --nav-tone: #c2a7ff; --nav-wash: #38334c; }
-.paksap-workspace [data-nav][aria-current="page"] { color: var(--nav-tone); }
-.paksap-workspace [data-nav][aria-current="page"] svg { filter: drop-shadow(0 0 5px color-mix(in srgb,var(--nav-tone),transparent 60%)); }
-.paksap-workspace aside [data-nav][aria-current="page"] { background: var(--nav-wash); }
-.paksap-workspace button:focus-visible { outline: 2px solid #38bda1; outline-offset: 2px; }
-html[data-paksap-theme="light"] { color-scheme: light; background:#f3f7fa; }
-html[data-paksap-theme="dark"] { color-scheme: dark; background:#0b141a; }
-/* Scope overrides to the explicitly selected theme. Existing dark classes
-   remain intact; styles apply to lazily mounted dialogs as well. */
-html[data-paksap-theme="light"] :is([class~="bg-[#0B141A]" i],[class~="bg-[#101F25]" i]) { background-color:#f3f7fa; }
-html[data-paksap-theme="light"] :is([class~="bg-[#111B21]" i],[class~="bg-[#182229]" i]) { background-color:#fff; }
-html[data-paksap-theme="light"] :is([class~="bg-[#202C33]" i],[class~="bg-[#1D3038]" i],[class~="bg-[#253C43]" i],[class~="bg-[#2A3942]" i]) { background-color:#e7eef3; }
-html[data-paksap-theme="light"] [class~="bg-[#005C4B]" i] { background-color:#d5f4e6; }
-html[data-paksap-theme="light"] [class~="bg-[#183C37]" i] { background-color:#d5f4e6; }
-html[data-paksap-theme="light"] :is([class~="border-[#2A3942]" i],[class~="border-[#34505b]" i],[class~="border-[#38525B]" i],[class~="border-[#36515A]" i]){border-color:#d1dee5;}
-html[data-paksap-theme="light"] :is([class~="text-[#E9EDEF]" i],[class~="text-[#AEBAC1]" i]){color:#243a47;}
-html[data-paksap-theme="light"] [class~="text-[#8696A0]" i]{color:#536b7a;}
-html[data-paksap-theme="light"] :is([class~="text-[#00A884]" i],[class~="text-[#42dbc0]" i],[class~="text-[#9AF0CF]" i]){color:#086c54;}
-html[data-paksap-theme="light"] [class~="text-[#53BDEB]" i]{color:#1466ac;}
-html[data-paksap-theme="light"] [class~="text-[#EA4335]" i]{color:#ac3029;}
-html[data-paksap-theme="light"] :is([class~="placeholder:text-[#8696A0]" i])::placeholder{color:#647986;}
-html[data-paksap-theme="light"] :is([class~="hover:bg-[#2A3942]" i],[class~="hover:bg-[#182229]" i],[class~="hover:bg-[#354751]" i],[class~="hover:bg-[#202C33]" i]):hover {background:#dee8ee;}
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="chats"] {--nav-tone:#086c54;--nav-wash:#d5f4e6;}
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="calls"] {--nav-tone:#155baf;--nav-wash:#dceafc;}
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="contacts"] {--nav-tone:#936009;--nav-wash:#fff0c9;}
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="blocked"] {--nav-tone:#a42e43;--nav-wash:#fce4e9;}
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="settings"] {--nav-tone:#6748a9;--nav-wash:#eee6fc;}
-html[data-paksap-theme="light"] .paksap-workspace [data-nav][aria-current="page"] {color:var(--nav-tone);}
-html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current="page"] {background:var(--nav-wash);}
 @media(max-width:479px){
   .paksap-workspace [role="group"] button {min-height:36px;}
   .paksap-workspace nav[data-nav] {min-width:0;}
@@ -122,31 +87,31 @@ html[data-paksap-theme="light"] .paksap-workspace aside [data-nav][aria-current=
 
 /* Video call canvas: preserve the true video frame and keep both views tappable. */
 .paksap-video-stage{position:relative;width:100%;height:100%;min-height:0;min-width:0;padding:4px;display:grid;gap:6px;overflow:hidden}
-.paksap-video-tile{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;border:1px solid #28423e;border-radius:16px;background:#081b1a;color:#e8f8f3;cursor:pointer;isolation:isolate;padding:0}
-.paksap-video-tile:focus-visible{outline:3px solid #65e9bd;outline-offset:-3px}
-.paksap-call-video{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain;display:block;background:#071312;pointer-events:none}
+.paksap-video-tile{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;border:1px solid #304968;border-radius:16px;background:#0a1629;color:#eef5ff;cursor:pointer;isolation:isolate;padding:0}
+.paksap-video-tile:focus-visible{outline:3px solid #9bcaff;outline-offset:-3px}
+.paksap-call-video{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain;display:block;background:#081220;pointer-events:none}
 .paksap-video-stage[data-layout=focus] .paksap-video-tile{position:absolute;inset:4px}
 .paksap-video-stage[data-layout=focus][data-focus=remote] [data-video-tile=local],
-.paksap-video-stage[data-layout=focus][data-focus=local] [data-video-tile=remote]{inset:auto max(10px,env(safe-area-inset-right)) 10px auto;width:clamp(92px,27vw,190px);aspect-ratio:9/16;max-height:48%;z-index:2;border:2px solid #6cd2b2;box-shadow:0 6px 25px #0008;border-radius:14px}
+.paksap-video-stage[data-layout=focus][data-focus=local] [data-video-tile=remote]{inset:auto max(10px,env(safe-area-inset-right)) 10px auto;width:clamp(92px,27vw,190px);aspect-ratio:9/16;max-height:48%;z-index:2;border:2px solid #8ebfff;box-shadow:0 6px 25px #0008;border-radius:14px}
 .paksap-video-stage[data-layout=split]{grid-template-rows:minmax(0,1fr) minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
 @media (orientation:landscape) and (min-width:600px){
   .paksap-video-stage[data-layout=split]{grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .paksap-video-stage[data-layout=focus][data-focus=remote] [data-video-tile=local],
   .paksap-video-stage[data-layout=focus][data-focus=local] [data-video-tile=remote]{aspect-ratio:16/10;width:clamp(120px,24vw,260px);max-height:50%}
 }
-.paksap-video-label{position:absolute;bottom:7px;left:7px;right:auto;max-width:calc(100% - 14px);padding:4px 9px;border-radius:8px;background:#092321d9;color:#dff8ef;font-size:11px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
-.paksap-video-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;color:#a8c1b9;max-width:100%;padding:8px;text-align:center}
-.paksap-video-avatar{width:clamp(36px,12vw,96px);aspect-ratio:1;display:grid;place-items:center;border-radius:50%;background:#254940;color:#d9fff1;font-size:clamp(17px,4vw,32px);overflow:hidden}
+.paksap-video-label{position:absolute;bottom:7px;left:7px;right:auto;max-width:calc(100% - 14px);padding:4px 9px;border-radius:8px;background:#0a1b35e8;color:#eef5ff;font-size:11px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+.paksap-video-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;color:#b2c6de;max-width:100%;padding:8px;text-align:center}
+.paksap-video-avatar{width:clamp(36px,12vw,96px);aspect-ratio:1;display:grid;place-items:center;border-radius:50%;background:#234976;color:#ecf5ff;font-size:clamp(17px,4vw,32px);overflow:hidden}
 .paksap-video-avatar img{width:100%;height:100%;object-fit:cover}
-.paksap-call-network{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;width:100%;padding:7px 10px;border-radius:10px;background:#132b29;border:1px solid #3c5753;color:#b9cbc8;font-size:11px;line-height:1.3;text-align:left}
-.paksap-call-network[data-quality=good]{color:#91f4bc;border-color:#296447;background:#12362a}
+.paksap-call-network{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;width:100%;padding:7px 10px;border-radius:10px;background:#172c48;border:1px solid #416083;color:#c4d5e9;font-size:11px;line-height:1.3;text-align:left}
+.paksap-call-network[data-quality=good]{color:#aad5ff;border-color:#426d99;background:#1b3554}
 .paksap-call-network[data-quality=weak]{color:#ffadad;border-color:#9f4646;background:#492326}
 .paksap-call-network-status,.paksap-call-network-rates{display:flex;align-items:center;gap:6px;min-width:0}
 .paksap-call-network-status{font-weight:700}
 .paksap-call-network-rates{flex-wrap:wrap;font-variant-numeric:tabular-nums}
-.paksap-call-network-details{position:absolute;z-index:32;left:8px;right:8px;top:calc(100% - 3px);max-width:440px;background:#102522;border:1px solid #3a625a;color:#d6e9e3;border-radius:12px;box-shadow:0 12px 32px #0009;padding:10px 12px;display:grid;gap:6px;font-size:12px}
+.paksap-call-network-details{position:absolute;z-index:32;left:8px;right:8px;top:calc(100% - 3px);max-width:440px;background:#122640;border:1px solid #40668d;color:#dbeaff;border-radius:12px;box-shadow:0 12px 32px #0009;padding:10px 12px;display:grid;gap:6px;font-size:12px}
 .paksap-call-network-details span{display:flex;justify-content:space-between;gap:8px}
-.paksap-call-network-details p{font-size:10px;color:#a8c1b9;margin:3px 0 0}
+.paksap-call-network-details p{font-size:10px;color:#b2c6de;margin:3px 0 0}
 
 
 /* Contact details replace the conversation when its columns would be cramped.
@@ -193,21 +158,6 @@ html:has(.paksap-workspace), body:has(.paksap-workspace), #root:has(.paksap-work
 .paksap-settings-content { padding-bottom: 0; overflow-wrap: anywhere; }
 .paksap-settings-content > :last-child { margin-bottom: 0; }
 .paksap-brand-mark { display: block; object-fit: contain; flex-shrink: 0; }
-.paksap-workspace [data-nav="chats"] { --nav-tone: #91c9ff; --nav-wash: #203b61; }
-.paksap-workspace [data-nav="settings"] { --nav-tone: #a6d6ff; --nav-wash: #254467; }
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="chats"],
-html[data-paksap-theme="light"] .paksap-workspace [data-nav="settings"] { --nav-tone:#164b98; --nav-wash:#dbeaff; }
-:is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"] {
-  background-color: #85c6ff; color: #0a1b35;
-}
-:is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"]:hover:enabled { background-color: #b3dcff; }
-:is(.paksap-workspace,[data-installed-shell]) :is(button,a,input,select,textarea):focus-visible {
-  outline: 2px solid #75b9ff; outline-offset: 2px;
-}
-html:not([data-paksap-theme="light"]) :is(.paksap-workspace,[data-installed-shell]) [class~="text-[#8696A0]" i] { color:#b5c4d1; }
-html:not([data-paksap-theme="light"]) :is(.paksap-workspace,[data-installed-shell]) [class~="text-[#AEBAC1]" i] { color:#cbd8e3; }
-html[data-paksap-theme="light"] :is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"] { background-color:#2164b5; color:#fff; }
-html[data-paksap-theme="light"] :is(.paksap-workspace,[data-installed-shell]) :is(button,a)[class~="bg-[#00A884]"]:hover:enabled { background-color:#184e96; }
 .paksap-mobile-nav button { min-height: 64px; padding: 6px 2px; }
 .paksap-mobile-nav button > span:last-child { font-size: 11px; line-height: 1.2; overflow-wrap: anywhere; }
 
@@ -232,7 +182,7 @@ html:has(.paksap-startup-permissions[open]),body:has(.paksap-startup-permissions
 .paksap-permission-description {flex:1; min-width:90px;}
 .paksap-permission-description h2 {font-weight:700; font-size:15px;}
 .paksap-permission-description p {margin-top:3px;}
-.paksap-permission-description .paksap-permission-ready {color:#a0f3ce; display:flex; align-items:center; gap:4px; font-weight:600;}
+.paksap-permission-description .paksap-permission-ready {color:#abd6ff; display:flex; align-items:center; gap:4px; font-weight:600;}
 .paksap-permission-description .paksap-permission-status {color:#c3dbff; font-weight:600;}
 .paksap-startup-permissions button {min-height:44px; min-width:56px; border-radius:9px; padding:8px 12px; font-size:14px; font-weight:700; cursor:pointer;}
 .paksap-permission-row button {border:1px solid #6da8e9; color:#e3f1ff; background:#22436f; flex:none;}
@@ -245,7 +195,7 @@ html[data-paksap-theme="light"] .paksap-startup-permissions {background:#f7faff;
 html[data-paksap-theme="light"] .paksap-startup-permissions p {color:#36516e;}
 html[data-paksap-theme="light"] .paksap-permission-row {background:#eaf2fd; border-color:#c1d4ed;}
 html[data-paksap-theme="light"] .paksap-permission-icon,html[data-paksap-theme="light"] .paksap-permission-status {color:#164b98;}
-html[data-paksap-theme="light"] .paksap-permission-description .paksap-permission-ready {color:#15734e;}
+html[data-paksap-theme="light"] .paksap-permission-description .paksap-permission-ready {color:#185ba9;}
 html[data-paksap-theme="light"] .paksap-permission-row button,html[data-paksap-theme="light"] .paksap-permission-settings {background:#d9eaff; color:#15478a; border-color:#84a9d5;}
 html[data-paksap-theme="light"] .paksap-permission-continue {background:#2164b5; color:#fff;}
 @media(max-width:359px){.paksap-permission-row{padding:10px;gap:8px}.paksap-permission-row button{padding:8px;min-width:52px}}

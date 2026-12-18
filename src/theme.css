@@ -1,0 +1,173 @@
+/* One consistent blue palette across all routes, dialogs and utility states.
+   Legacy class names are compatibility hooks; opacity variants are covered too.
+   New components can consume the semantic custom properties directly. */
+:root {
+  color-scheme: dark;
+  --ps-canvas: #0b1422;
+  --ps-surface: #101d30;
+  --ps-control: #192b42;
+  --ps-raised: #233952;
+  --ps-primary: #89bfff;
+  --ps-primary-hover: #b0d5ff;
+  --ps-on-primary: #081b34;
+  --ps-selected: #203e67;
+  --ps-outgoing: #193b65;
+  --ps-text: #f0f5fd;
+  --ps-secondary: #d0dbea;
+  --ps-muted: #b2c3d7;
+  --ps-accent: #9acbff;
+  --ps-line: #36516e;
+  --ps-line-strong: #7490af;
+  --ps-accent-line: #82b6ef;
+  --ps-danger: #ffb1bc;
+  --ps-danger-fill: #b92d49;
+  --ps-danger-surface: #492437;
+  --ps-warning: #ffd0a0;
+  --ps-toast: #1b3960;
+  --ps-toast-text: #f4f8ff;
+  --ps-media: #081728;
+  --ps-media-text: #c8dcf5;
+  --ps-selection: #25548c;
+  --ps-selection-text: #fff;
+  --ps-chat-canvas: #0b1422;
+  --ps-chat-line: rgba(135,187,245,.078);
+  --ps-chat-line-cross: rgba(135,187,245,.045);
+  --ps-wallpaper-wash: rgba(8,18,33,.52);
+  --ps-logo-opacity: .095;
+}
+:root[data-paksap-theme="light"] {
+  color-scheme: light;
+  --ps-canvas: #fff;
+  --ps-surface: #fff;
+  --ps-control: #f0f5fb;
+  --ps-raised: #e6eef8;
+  --ps-primary: #1d5caf;
+  --ps-primary-hover: #174a91;
+  --ps-on-primary: #fff;
+  --ps-selected: #dceaff;
+  --ps-outgoing: #dfecff;
+  --ps-text: #142a43;
+  --ps-secondary: #354f6b;
+  --ps-muted: #4e647c;
+  --ps-accent: #18549f;
+  --ps-line: #c8d7e7;
+  --ps-line-strong: #7188a2;
+  --ps-accent-line: #447fca;
+  --ps-danger: #9c2038;
+  --ps-danger-fill: #b92d49;
+  --ps-danger-surface: #fce7eb;
+  --ps-warning: #8c480e;
+  --ps-toast: #e5efff;
+  --ps-toast-text: #173b70;
+  --ps-selection: #c4deff;
+  --ps-selection-text: #142a43;
+  --ps-chat-canvas: #fff;
+  --ps-chat-line: rgba(32,94,172,.075);
+  --ps-chat-line-cross: rgba(32,94,172,.043);
+  --ps-wallpaper-wash: rgba(255,255,255,.60);
+  --ps-logo-opacity: .065;
+}
+html, body { background-color:var(--ps-canvas); color:var(--ps-text); }
+:is([class~="accent-[#00a884]" i]) { accent-color: var(--ps-accent); }
+:is([class~="accent-[#ea4335]" i]) { accent-color: var(--ps-danger); }
+:is([class~="bg-[#0b141a]" i],[class~="bg-[#101f25]" i]) { background-color: var(--ps-canvas); }
+:is([class~="bg-[#0b141a]/80" i]) { background-color: color-mix(in srgb,var(--ps-canvas) 80%,transparent); }
+:is([class~="bg-[#0b141a]/90" i]) { background-color: color-mix(in srgb,var(--ps-canvas) 90%,transparent); }
+:is([class~="bg-[#15232b]" i],[class~="bg-[#1d3038]" i],[class~="bg-[#202c33]" i],[class~="bg-[#253c43]" i]) { background-color: var(--ps-control); }
+:is([class~="bg-[#202c33]/80" i]) { background-color: color-mix(in srgb,var(--ps-control) 80%,transparent); }
+:is([class~="bg-[#202c33]/90" i]) { background-color: color-mix(in srgb,var(--ps-control) 90%,transparent); }
+:is([class~="bg-[#ea4335]" i]) { background-color: var(--ps-danger-fill); }
+:is([class~="bg-[#3a2024]" i],[class~="bg-[#44232a]" i],[class~="bg-[#ea4335]/20" i]) { background-color: var(--ps-danger-surface); }
+:is([class~="bg-[#132529]" i]) { background-color: var(--ps-media); }
+:is([class~="bg-[#005c4b]" i]) { background-color: var(--ps-outgoing); }
+:is([class~="bg-[#00a884]" i],[class~="bg-[#38d8a5]" i],[class~="bg-[#42dbc0]" i]) { background-color: var(--ps-primary); }
+:is([class~="bg-[#2a3942]" i]) { background-color: var(--ps-raised); }
+:is([class~="bg-[#00a884]/15" i],[class~="bg-[#183c37]" i],[class~="bg-[#2a3942]/70" i]) { background-color: var(--ps-selected); }
+:is([class~="bg-[#111b21]" i],[class~="bg-[#182229]" i]) { background-color: var(--ps-surface); }
+:is([class~="bg-[#111b21]/95" i],[class~="bg-[#182229]/95" i]) { background-color: color-mix(in srgb,var(--ps-surface) 95%,transparent); }
+:is([class~="bg-[#17383d]" i]) { background-color: var(--ps-toast); }
+:is([class~="border-[#00a884]" i],[class~="border-[#327b69]" i],[class~="border-[#396169]" i],[class~="border-[#42dbc0]" i]) { border-color: var(--ps-accent-line); }
+:is([class~="border-[#00a884]/30" i]) { border-color: color-mix(in srgb,var(--ps-accent-line) 30%,transparent); }
+:is([class~="border-[#00a884]/40" i]) { border-color: color-mix(in srgb,var(--ps-accent-line) 40%,transparent); }
+:is([class~="border-[#00a884]/80" i]) { border-color: color-mix(in srgb,var(--ps-accent-line) 80%,transparent); }
+:is([class~="border-[#ea4335]" i],[class~="border-[#ff6f70]" i]) { border-color: var(--ps-danger); }
+:is([class~="border-[#ff8181]/50" i]) { border-color: color-mix(in srgb,var(--ps-danger) 50%,transparent); }
+:is([class~="border-[#ea4335]/60" i]) { border-color: color-mix(in srgb,var(--ps-danger) 60%,transparent); }
+:is([class~="border-[#2a3942]" i],[class~="border-[#34505b]" i],[class~="border-[#36515a]" i],[class~="border-[#38525b]" i],[class~="border-[#4b635f]" i]) { border-color: var(--ps-line); }
+:is([class~="border-[#8696a0]" i]) { border-color: var(--ps-line-strong); }
+:is([class~="border-[#d97706]/50" i]) { border-color: color-mix(in srgb,var(--ps-warning) 50%,transparent); }
+:is([class~="divide-[#2a3942]" i]) > :not(:last-child) { border-color: var(--ps-line); }
+:is([class~="divide-[#2a3942]/60" i]) > :not(:last-child) { border-color: color-mix(in srgb,var(--ps-line) 60%,transparent); }
+:is([class~="ring-[#00a884]" i]) { --tw-ring-color: var(--ps-accent-line); }
+:is([class~="text-[#00a884]" i],[class~="text-[#38d8a5]" i],[class~="text-[#42dbc0]" i],[class~="text-[#53bdeb]" i],[class~="text-[#59e1c4]" i],[class~="text-[#9af0cf]" i]) { color: var(--ps-accent); }
+:is([class~="text-[#ea4335]" i],[class~="text-[#ff8181]" i],[class~="text-[#ffb8b8]" i]) { color: var(--ps-danger); }
+:is([class~="text-[#759c9a]" i],[class~="text-[#c2d6d2]" i]) { color: var(--ps-media-text); }
+:is([class~="text-[#8696a0]" i]) { color: var(--ps-muted); }
+:is([class~="text-[#0a1b19]" i],[class~="text-[#0b141a]" i]) { color: var(--ps-on-primary); }
+:is([class~="text-[#aebac1]" i],[class~="text-[#c2d0d5]" i]) { color: var(--ps-secondary); }
+:is([class~="text-[#e9edef]" i]) { color: var(--ps-text); }
+:is([class~="text-[#f1fffd]" i]) { color: var(--ps-toast-text); }
+:is([class~="text-[#d97706]" i],[class~="text-[#ffce9c]" i]) { color: var(--ps-warning); }
+:is([class~="hover:bg-[#202c33]" i],[class~="hover:bg-[#253c43]" i]):hover { background-color: var(--ps-control); }
+:is([class~="hover:bg-[#06cf9c]" i]):hover { background-color: var(--ps-primary-hover); }
+:is([class~="hover:bg-[#2a3942]" i],[class~="hover:bg-[#354751]" i]):hover { background-color: var(--ps-raised); }
+:is([class~="hover:bg-[#2a3942]/60" i]):hover { background-color: color-mix(in srgb,var(--ps-raised) 60%,transparent); }
+:is([class~="selection:bg-[#00a884]/30" i])::selection { background-color: var(--ps-selection); }
+:is([class~="hover:bg-[#182229]" i]):hover { background-color: var(--ps-control); }
+:is([class~="focus:border-[#00a884]" i],[class~="focus:border-[#38d8a5]" i]):focus { border-color: var(--ps-accent-line); }
+:is([class~="hover:border-[#00a884]/50" i]):hover { border-color: color-mix(in srgb,var(--ps-accent-line) 50%,transparent); }
+:is([class~="focus-visible:ring-[#42dbc0]" i]):focus-visible { --tw-ring-color: var(--ps-accent-line); }
+:is([class~="focus-within:ring-[#42dbc0]" i]):focus-within { --tw-ring-color: var(--ps-accent-line); }
+:is([class~="focus:ring-[#00a884]" i]):focus { --tw-ring-color: var(--ps-accent-line); }
+:is([class~="focus:ring-[#ff6f70]" i]):focus { --tw-ring-color: var(--ps-danger); }
+:is([class~="hover:text-[#06cf9c]" i]):hover { color: var(--ps-accent); }
+:is([class~="hover:text-[#ea4335]" i]):hover { color: var(--ps-danger); }
+:is([class~="placeholder:text-[#8696a0]" i])::placeholder { color: var(--ps-muted); }
+:is([class~="hover:text-[#e9edef]" i]):hover { color: var(--ps-text); }
+/* Contrast exceptions for red alerts, opaque media overlays, and selected controls. */
+[class~="text-red-200"] { color:var(--ps-danger); }
+body::selection,body *::selection { background:var(--ps-selection);color:var(--ps-selection-text); }
+[class~="bg-black/60"] { color:#f7faff; }
+.paksap-workspace [data-nav][aria-current="page"] {color:var(--ps-accent);}
+.paksap-workspace aside [data-nav][aria-current="page"] {background:var(--ps-selected);}
+.paksap-workspace [data-nav][aria-current="page"] svg {filter:drop-shadow(0 0 4px color-mix(in srgb,var(--ps-accent),transparent 75%));}
+:is(button,a,input,select,textarea):focus-visible {outline:2px solid var(--ps-accent-line);outline-offset:2px;}
+.paksap-workspace [aria-pressed="true"][class~="bg-[#42dbc0]" i] {box-shadow:0 1px 5px #205eaa24;}
+.paksap-message-bubble {box-shadow:0 2px 10px #10264110;}
+/* A quiet geometric fine-line canvas with our own kite-shaped logo as a
+   centred watermark. Theme colour never comes from the uploaded image. */
+.paksap-chat-wallpaper {
+  position:relative;
+  isolation:isolate;
+  background-color:var(--ps-chat-canvas);
+  background-image:
+    repeating-linear-gradient(30deg,var(--ps-chat-line) 0 1px,transparent 1px 96px),
+    repeating-linear-gradient(150deg,var(--ps-chat-line) 0 1px,transparent 1px 96px),
+    repeating-linear-gradient(90deg,var(--ps-chat-line-cross) 0 1px,transparent 1px 83px);
+  background-position:center;
+  background-size:auto;
+}
+.paksap-chat-wallpaper:not([data-custom="true"])::before {
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:url('/paksap-icon-512.png?v=2') center / clamp(120px,35%,260px) auto no-repeat;
+  opacity:var(--ps-logo-opacity);
+}
+.paksap-chat-wallpaper[data-custom="true"] {
+  background-image:linear-gradient(var(--ps-wallpaper-wash),var(--ps-wallpaper-wash)),var(--ps-custom-wallpaper);
+  background-size:cover;background-position:center;
+}
+.paksap-message-canvas {background-attachment:local;}
+.paksap-message-canvas .paksap-message-bubble {background-color:var(--ps-control);}
+.paksap-message-canvas .paksap-message-bubble[class~="bg-[#005C4B]" i] {background-color:var(--ps-outgoing);}
+.paksap-chat-wallpaper-preview {height:140px;display:grid;place-items:end center;overflow:hidden;border:1px solid var(--ps-line);border-radius:14px;}
+.paksap-chat-wallpaper-preview:not([data-custom="true"])::before {background-size:72px auto;background-position:center 28%;}
+.paksap-chat-wallpaper-preview .paksap-wallpaper-sample {margin:8px;max-width:75%;padding:8px 12px;text-align:center;border-radius:10px;box-shadow:0 2px 10px #10264118;background:var(--ps-outgoing);color:var(--ps-text);border:1px solid var(--ps-line);font-size:12px;font-weight:600;}
+.paksap-wallpaper-upload {display:inline-flex;min-height:44px;align-items:center;gap:8px;justify-content:center;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:650;background:var(--ps-primary);color:var(--ps-on-primary);cursor:pointer;}
+.paksap-wallpaper-upload:focus-within {outline:2px solid var(--ps-accent-line);outline-offset:2px;}
+.paksap-wallpaper-upload:has(input:disabled) {opacity:.55;cursor:default;}
+
+:root[data-paksap-theme="light"] .paksap-call-network {background:var(--ps-control);border-color:var(--ps-line);color:var(--ps-secondary);}
+:root[data-paksap-theme="light"] .paksap-call-network[data-quality=good] {background:var(--ps-selected);border-color:var(--ps-accent-line);color:var(--ps-accent);}
+:root[data-paksap-theme="light"] .paksap-call-network[data-quality=weak] {background:var(--ps-danger-surface);border-color:var(--ps-danger);color:var(--ps-danger);}
+:root[data-paksap-theme="light"] .paksap-call-network-details {background:var(--ps-surface);color:var(--ps-text);border-color:var(--ps-line);}
+:root[data-paksap-theme="light"] .paksap-call-network-details p {color:var(--ps-muted);}

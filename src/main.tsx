@@ -2,6 +2,7 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import {StartupPermissions} from './components/StartupPermissions';
 import './index.css';
+import './theme.css';
 
 // Recover once when a deployment replaces a lazy-loaded versioned chunk.
 // Do not clear caches containing local records or enter a reload loop.

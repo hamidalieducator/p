@@ -27,7 +27,7 @@ export async function prepareProfilePicture(file:File,kind:'photoUrl'|'coverUrl'
     for(const scale of [1,0.8,0.6,0.45,0.3]){
       const width=Math.floor((isCover?640:224)*scale),height=Math.floor((isCover?320:224)*scale);canvas.width=width;canvas.height=height;
       const factor=Math.max(width/img.naturalWidth,height/img.naturalHeight),w=img.naturalWidth*factor,h=img.naturalHeight*factor;
-      ctx.fillStyle='#12342e';ctx.fillRect(0,0,width,height);ctx.drawImage(img,(width-w)/2,(height-h)/2,w,h);
+      ctx.fillStyle='#193b65';ctx.fillRect(0,0,width,height);ctx.drawImage(img,(width-w)/2,(height-h)/2,w,h);
       for(const quality of [0.8,0.64,0.48,0.32]){const data=canvas.toDataURL('image/jpeg',quality);if(validProfilePicture(data,limit))return data;}
     }
     throw Error('This photo could not be compressed. Choose a smaller one.');

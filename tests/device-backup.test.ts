@@ -58,3 +58,10 @@ test('blocked or cancelled file sharing leaves the encrypted file usable for dow
   const blocked={canShare:()=>{throw new DOMException('Permission denied','NotAllowedError');},share:async()=>{assert.fail('Sharing should not be attempted');}} as unknown as Navigator;
   assert.equal(await sharePreparedBackup(file,blocked),'download-instead');
 });
+
+import {isChatWallpaper,wallpaperRecordId} from '../src/services/chatWallpaper.ts';
+test('wallpaper records are scoped to one account and only bounded JPEG data URLs are accepted',()=>{
+  assert.notEqual(wallpaperRecordId('a'),wallpaperRecordId('b'));
+  assert.equal(isChatWallpaper('data:image/jpeg;base64,/9j/AA=='),true);
+  for(const invalid of ['',null,'https://example.com/image.jpg','data:image/svg+xml;base64,AAAA','data:image/jpeg;base64,/9j/"bad','data:image/jpeg;base64,/9j/'+'A'.repeat(2_000_001)])assert.equal(isChatWallpaper(invalid),false);
+});

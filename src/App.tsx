@@ -55,6 +55,8 @@ const GroupCallsPanel=lazy(()=>import('./components/GroupCallsPanel').then(modul
 const ChatExportDialog=lazy(()=>import('./components/ChatExportDialog').then(module=>({default:module.ChatExportDialog})));
 const QuickBackupPanel=lazy(()=>import('./components/BackupPanel').then(module=>({default:module.BackupPanel})));
 import {conversationMessages,messageSearchText,copyChatText} from './services/chatExport';
+import {useChatWallpaper} from './hooks/useChatWallpaper';
+import {chatWallpaperStyle} from './components/ChatWallpaperSettings';
 import {readThemePreference,persistThemePreference,type ThemePreference} from './services/themePreference';
 import {installAppBackNavigation,requestAppBack,closeBrowserApp} from './services/appNavigation';
 import {useAppBackLayer} from './hooks/useAppBackLayer';
@@ -112,10 +114,11 @@ function parseVoiceMessagePayload(plaintext: string): { mimeType: string; data: 
 function PaksapWorkspace() {
   const engine = usePaksapEngine();
 
+  const wallpaper=useChatWallpaper(engine.isAppLocked?'':engine.activeUid||'');
   const [appearance,setAppearance]=useState<ThemePreference>(readThemePreference);
   useEffect(()=>{
     const media=matchMedia('(prefers-color-scheme: dark)');
-    const apply=()=>{document.documentElement.dataset.paksapTheme=appearance==='system'?(media.matches?'dark':'light'):appearance;};
+    const apply=()=>{const resolved=appearance==='system'?(media.matches?'dark':'light'):appearance;document.documentElement.dataset.paksapTheme=resolved;document.documentElement.classList.toggle('dark',resolved==='dark');document.querySelector('meta[name=theme-color]')?.setAttribute('content',resolved==='light'?'#ffffff':'#0b1422');};
     apply();persistThemePreference(appearance);media.addEventListener('change',apply);
     return()=>media.removeEventListener('change',apply);
   },[appearance]);
@@ -418,7 +421,7 @@ function PaksapWorkspace() {
     viewerIsKnownContact: !isPending,
   });
 
-  const maskedActivePhoto=contactPicture(activeContact,maskedActive.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),isBlockedByMe);
+  const maskedActivePhoto=contactPicture(activeContact,activeContact?.isEchoBot?'/paksap-icon-192.png?v=2':maskedActive.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),isBlockedByMe);
   const setContactPicture=async(uids:string[],mode:ContactPictureMode,file?:File)=>{
     try{const photo=mode==='custom'&&file?await prepareProfilePicture(file,'photoUrl'):'';
       const r=await engine.updateContactPictures(uids,mode,photo);
@@ -781,7 +784,7 @@ function PaksapWorkspace() {
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
           profileFocus={profileFocus}
-          appearance={appearance} onAppearanceChange={setAppearance}
+          appearance={appearance} onAppearanceChange={setAppearance} wallpaperImage={wallpaper.image} wallpaperLoading={wallpaper.loading} onWallpaperChange={wallpaper.change}
           profile={engine.profile}
           privateSettings={engine.privateSettings}
           blockedList={engine.blockedList}
@@ -903,7 +906,7 @@ function PaksapWorkspace() {
                     viewerIsKnownContact: !c.inbox,
                   });
 
-                  const visiblePhoto=contactPicture(c,masked.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),blocked);
+                  const visiblePhoto=contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=2':masked.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),blocked);
                   return (
                     <button
                       key={c.contactUid}
@@ -1259,16 +1262,15 @@ function PaksapWorkspace() {
                 {/* Encrypted Message Canvas */}
                 <div
                   ref={messageCanvasRef}
-                  className="paksap-message-canvas flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-2 sm:px-4 lg:px-10 py-4 space-y-3 bg-cover bg-center"
-                  style={{
-                    backgroundImage: `linear-gradient(rgba(11, 20, 26, 0.88), rgba(11, 20, 26, 0.92)), url('/src/assets/images/paksap_chat_wallpaper_1797318816165.jpg')`,
-                  }}
+                  className="paksap-message-canvas paksap-chat-wallpaper flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-2 sm:px-4 lg:px-10 py-4 space-y-3"
+                  data-custom={!!wallpaper.image}
+                  style={chatWallpaperStyle(wallpaper.image)}
                 >
-                  {/* WhatsApp-Exact E2EE Verification Banner */}
+                  {/* End-to-end encryption verification */}
                   <div className="flex justify-center pb-2">
                     <button
                       onClick={() => setShowSafetyModal(true)}
-                      className="max-w-lg text-center px-4 py-2.5 bg-[#182229]/95 border border-[#2A3942] rounded-lg text-xs text-[#8696A0] hover:border-[#00A884]/50 transition-colors leading-relaxed"
+                      className="max-w-lg text-center px-4 py-2.5 bg-[#182229] border border-[#2A3942] rounded-lg text-xs text-[#8696A0] hover:border-[#00A884]/50 transition-colors leading-relaxed"
                     >
                       <Lock className="w-3 h-3 text-[#00A884] inline mr-1.5 -mt-0.5" />
                       End-to-end encrypted · Verify safety code
@@ -1287,7 +1289,7 @@ function PaksapWorkspace() {
                     </div>
                   )}
 
-                  {chatSearch.trim()&&!visibleMessages.length&&<p className="text-sm text-center text-[#AEBAC1] py-5">No matching messages in this chat.</p>}
+                  {chatSearch.trim()&&!visibleMessages.length&&<p className="mx-auto w-fit max-w-full rounded-lg bg-[#182229] px-4 py-3 text-sm text-center text-[#AEBAC1]">No matching messages in this chat.</p>}
                   {visibleMessages.map((m) => {
                     const isMine = m.senderUid === engine.activeUid;
                     const hasValidMessageTime =
@@ -1537,11 +1539,11 @@ function PaksapWorkspace() {
                 )}
               </>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+              <div className="paksap-chat-wallpaper flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4" data-custom={!!wallpaper.image} style={chatWallpaperStyle(wallpaper.image)}>
                 <img
-                  src="/src/assets/images/paksap_empty_vault_1797318817229.jpg"
+                  src="/paksap-icon-512.png?v=2"
                   alt="Paksap encrypted vault"
-                  className="w-72 max-w-full h-40 object-cover rounded-xl border border-[#2A3942]"
+                  className="w-24 h-24 object-contain paksap-brand-mark"
                   referrerPolicy="no-referrer"
                 />
                 <h2 className="text-xl font-semibold text-[#E9EDEF]">Paksap End-to-End Encrypted</h2>
@@ -1685,7 +1687,7 @@ function PaksapWorkspace() {
       {engine.activeCall && (
           <Suspense fallback={null}>
             <CallOverlay
-        call={{...engine.activeCall,peerPhoto:(()=>{const c=engine.contacts.find(x=>x.contactUid===engine.activeCall?.peerUid);return c?contactPicture(c,!c.inbox&&c.privacyPhoto!=='nobody'?c.photoUrl||'':'',Boolean(engine.privateSettings?.hideContactPictures),engine.blockedUidSet.has(c.contactUid)):'';})()}}
+        call={{...engine.activeCall,peerPhoto:(()=>{const c=engine.contacts.find(x=>x.contactUid===engine.activeCall?.peerUid);return c?contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=2':!c.inbox&&c.privacyPhoto!=='nobody'?c.photoUrl||'':'',Boolean(engine.privateSettings?.hideContactPictures),engine.blockedUidSet.has(c.contactUid)):'';})()}}
         localStream={engine.localStream}
         remoteStream={engine.remoteStream}
         callStats={engine.callStats}

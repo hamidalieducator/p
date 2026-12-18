@@ -60,17 +60,17 @@ export async function chatImage(messages: DecryptedMessage[],me:string,peer:stri
   ctx.font='24px system-ui, sans-serif';
   const blocks=entries.map(entry=>({...entry,lines:wrapText(ctx,entry.text,680).slice(0,12)}));
   canvas.width=width;canvas.height=180+blocks.reduce((n,x)=>n+100+x.lines.length*32,0);
-  ctx.fillStyle='#0b1720';ctx.fillRect(0,0,width,canvas.height);
-  ctx.fillStyle='#42dbc0';ctx.font='bold 24px system-ui, sans-serif';ctx.fillText('PAKSAP  •  Chat copy',36,48);
-  ctx.fillStyle='#eff7f7';ctx.font='bold 32px system-ui, sans-serif';ctx.fillText(name.slice(0,60),36,94,728);
-  ctx.fillStyle='#b5cbd0';ctx.font='20px system-ui, sans-serif';ctx.fillText('Up to 12 recent messages · long messages abbreviated',36,132,728);
+  ctx.fillStyle='#0b1422';ctx.fillRect(0,0,width,canvas.height);
+  ctx.fillStyle='#9acbff';ctx.font='bold 24px system-ui, sans-serif';ctx.fillText('PAKSAP  •  Chat copy',36,48);
+  ctx.fillStyle='#f0f5fd';ctx.font='bold 32px system-ui, sans-serif';ctx.fillText(name.slice(0,60),36,94,728);
+  ctx.fillStyle='#c4d3e7';ctx.font='20px system-ui, sans-serif';ctx.fillText('Up to 12 recent messages · long messages abbreviated',36,132,728);
   let y=155;
   for(const block of blocks){
     const h=82+block.lines.length*32;
-    ctx.fillStyle='#17323a';ctx.fillRect(28,y,744,h);
-    ctx.font='bold 21px system-ui, sans-serif';ctx.fillStyle='#42dbc0';ctx.fillText(block.name,50,y+32,700);
-    ctx.font='18px system-ui, sans-serif';ctx.fillStyle='#b5cbd0';ctx.fillText(block.time,50,y+57,700);
-    ctx.fillStyle='#eff7f7';ctx.font='24px system-ui, sans-serif';
+    ctx.fillStyle='#1a3454';ctx.fillRect(28,y,744,h);
+    ctx.font='bold 21px system-ui, sans-serif';ctx.fillStyle='#9acbff';ctx.fillText(block.name,50,y+32,700);
+    ctx.font='18px system-ui, sans-serif';ctx.fillStyle='#c4d3e7';ctx.fillText(block.time,50,y+57,700);
+    ctx.fillStyle='#f0f5fd';ctx.font='24px system-ui, sans-serif';
     block.lines.forEach((line,i)=>ctx.fillText(line,50,y+88+i*32,700));
     y+=h+18;
   }
