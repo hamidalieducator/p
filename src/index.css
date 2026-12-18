@@ -48,8 +48,19 @@
 
 /* Device viewport rather than the layout viewport, plus the system home inset. */
 html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
-.paksap-workspace { position: fixed; inset: 0; height: var(--paksap-keyboard-height, auto); min-height: 0; max-width: 100%; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.paksap-workspace { position: fixed; inset: 0; height: var(--paksap-keyboard-height, 100%); min-height: 0; overflow: clip; max-width: 100%; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 .paksap-mobile-nav { min-height: 64px; padding-bottom: env(safe-area-inset-bottom); }
+/* Reserve exactly the dock's height in the signed-in app. The dock itself is
+   anchored to the workspace edge, never positioned by an overflowing flex item. */
+@media (max-width:959px) {
+  .paksap-workspace:has(> .paksap-mobile-nav) { padding-bottom: calc(65px + env(safe-area-inset-bottom)); }
+  .paksap-workspace > .paksap-mobile-nav {
+    position: absolute; bottom: 0; left: env(safe-area-inset-left); right: env(safe-area-inset-right);
+    width: auto; height: calc(65px + env(safe-area-inset-bottom)); min-height: 65px;
+  }
+  .paksap-workspace > :is(.paksap-settings-scroll,.paksap-chat-workspace) { flex: 1 1 0px; min-height:0; }
+}
+
 .paksap-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (max-width: 359px) {
   .paksap-composer { gap: 4px; padding-inline: 6px; }
