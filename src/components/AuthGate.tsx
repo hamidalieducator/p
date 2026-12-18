@@ -389,7 +389,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </a>
         </nav>}
 
-        <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore from Drive</button><button
+        <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore backup</button><button
           onClick={() => accountUser?document.getElementById('account-logins')?.scrollIntoView({behavior:'smooth'}): onSignInOwned ? document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'}) : void onSignInGoogle()}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
@@ -397,7 +397,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {accountUser?'Manage logins':signingIn ? 'Connecting...' : 'Sign In'}
         </button></div>
       </header>
-      {showBackup&&<BackupPanel ownerId={accountUser?.uid||(showBackup==='backup'?recoveryOwnerId:undefined)} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
+      {showBackup&&<BackupPanel ownerId={accountUser?.uid||recoveryOwnerId} initialMode={showBackup} onClose={()=>setShowBackup(null)}/>}
 
       <main className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-6 py-8 grid grid-cols-1 gap-8 items-start ${installed?(showCompanion?"max-w-5xl lg:grid-cols-12":"max-w-lg"):"max-w-6xl lg:py-14 lg:grid-cols-12"}`}>
         {/* Left Hero Column */}

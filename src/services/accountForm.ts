@@ -25,7 +25,7 @@ export function explainGoogleAuthError(error:unknown):string{
   const code=e?.code||'';
   if(code.includes('popup-blocked'))return 'Google sign-in was blocked by the browser. Allow popups for PAKSAP and try again.';
   if(code.includes('popup-closed')||code.includes('cancelled-popup'))return 'Google sign-in was closed before completion. You can retry.';
-  if(code.includes('unauthorized-domain'))return 'Google sign-in is not configured for this website address. Use a PAKSAP username account until the owner configures this domain.';
+  if(code.includes('origin_mismatch')||e?.message?.includes('origin_mismatch')||code.includes('unauthorized-domain'))return 'Google sign-in is not configured for this website address. The owner must authorize this exact HTTPS origin in Google Cloud and Firebase. If your PAKSAP account uses Google, do not create a replacement account; you can restore your encrypted file before signing in again.';
   if(code.includes('operation-not-allowed'))return 'Google sign-in is not enabled for this deployment. Use a PAKSAP username account.';
   if(code.includes('network-request-failed'))return 'Google sign-in could not connect. Check your internet connection.';
   return 'Google sign-in could not be completed. Try again in a supported browser, or use a PAKSAP username account.';

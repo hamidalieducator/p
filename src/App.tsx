@@ -1,3 +1,4 @@
+import {MonogramAvatar} from './components/MonogramAvatar';
 import {contactPicture,type ContactPictureMode} from './services/contactPictures';
 import {prepareProfilePicture} from './services/profileMedia';
 import {isPendingContact} from './services/messageSafety';
@@ -316,7 +317,7 @@ function PaksapWorkspace() {
   useAppBackLayer(exitPrompt,200,()=>{setExitPrompt(false);return true;});
   useEffect(()=>installAppBackNavigation(),[]);
   const exitControls=<>
-    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Exit PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div></section></div>}
+    {exitPrompt&&<div className="fixed inset-0 z-[120] bg-black/70 p-4 flex items-center justify-center"><section role="dialog" aria-modal="true" data-paksap-action="exit" aria-label="Exit PAKSAP" className="w-full max-w-sm bg-[#111B21] text-[#E9EDEF] p-5 rounded-2xl border border-[#34505b] space-y-4"><h2 className="font-semibold text-lg">Exit PAKSAP?</h2><p className="text-sm text-[#AEBAC1]">Your encrypted data and account stay on this device. Active calls and transfers may be interrupted.</p><div className="flex gap-2"><button type="button" onClick={()=>setExitPrompt(false)} className="flex-1 min-h-11 rounded-lg bg-[#202C33]">Cancel</button><button type="button" onClick={()=>{setExitPrompt(false);if(engine.activeCall)engine.hangupCall();setShowGroups(false);resetHome();closeBrowserApp();}} className="flex-1 min-h-11 rounded-lg bg-[#00A884] text-[#0B141A] font-semibold">Exit app</button></div></section></div>}
   </>;
 
   if (!engine.authReady) {
@@ -421,7 +422,7 @@ function PaksapWorkspace() {
     viewerIsKnownContact: !isPending,
   });
 
-  const maskedActivePhoto=contactPicture(activeContact,activeContact?.isEchoBot?'/paksap-icon-192.png?v=2':maskedActive.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),isBlockedByMe);
+  const maskedActivePhoto=contactPicture(activeContact,activeContact?.isEchoBot?'/paksap-icon-192.png?v=3':maskedActive.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),isBlockedByMe);
   const setContactPicture=async(uids:string[],mode:ContactPictureMode,file?:File)=>{
     try{const photo=mode==='custom'&&file?await prepareProfilePicture(file,'photoUrl'):'';
       const r=await engine.updateContactPictures(uids,mode,photo);
@@ -706,9 +707,9 @@ function PaksapWorkspace() {
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
       {exitControls}
       {!(showInfoDrawer&&activeContact&&navTab!=='settings')&&<div className="paksap-mobile-backbar min-[960px]:hidden flex shrink-0 items-center justify-between px-2 bg-[#202C33] border-b border-[#2A3942]">
-        <button type="button" aria-label="Navigate back" onClick={requestAppBack} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm font-semibold text-[#E9EDEF] hover:bg-[#2A3942]"><ArrowLeft size={20}/> Back</button>
+        <button type="button" data-paksap-action="back" aria-label="Navigate back" onClick={requestAppBack} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm font-semibold text-[#E9EDEF] hover:bg-[#2A3942]"><ArrowLeft size={20}/> Back</button>
         <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-9 h-9 object-contain paksap-brand-mark shrink-0"/>
-        <button type="button" aria-label="Exit PAKSAP" onClick={openExit} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm text-[#E9EDEF] hover:bg-[#2A3942]"><LogOut size={19}/> Exit</button>
+        <button type="button" data-paksap-action="exit" aria-label="Exit PAKSAP" onClick={openExit} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm text-[#E9EDEF] hover:bg-[#2A3942]"><LogOut size={19}/> Exit</button>
       </div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
@@ -748,8 +749,8 @@ function PaksapWorkspace() {
         </div>
 
         <div className="flex flex-col items-center gap-3">
-          <button type="button" aria-label="Navigate back" title="Back" onClick={requestAppBack} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><ArrowLeft size={20}/></button>
-          <button type="button" aria-label="Exit PAKSAP" title="Exit PAKSAP" onClick={openExit} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><LogOut size={20}/></button>
+          <button type="button" data-paksap-action="back" aria-label="Navigate back" title="Back" onClick={requestAppBack} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><ArrowLeft size={20}/></button>
+          <button type="button" data-paksap-action="exit" aria-label="Exit PAKSAP" title="Exit PAKSAP" onClick={openExit} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><LogOut size={20}/></button>
           {engine.privateSettings.appLockEnabled && (
             <button
               onClick={() => engine.setIsAppLocked(true)}
@@ -773,7 +774,7 @@ function PaksapWorkspace() {
                 referrerPolicy="no-referrer"
               />
             ) : (
-              engine.profile.displayName.slice(0, 1).toUpperCase()
+              <MonogramAvatar name={engine.profile.displayName}/>
             )}
           </button>
         </div>
@@ -848,7 +849,7 @@ function PaksapWorkspace() {
                 <span className="hidden min-[375px]:inline">Connect</span><span className="sr-only min-[375px]:hidden">Connect</span>
               </button>
               <button type="button" onClick={openMyProfile} aria-label="Open My Profile" title="My Profile" className="w-11 h-11 shrink-0 rounded-full border-2 border-[#42dbc0] bg-[#183C37] text-[#9AF0CF] grid place-items-center overflow-hidden font-semibold focus-visible:ring-2 focus-visible:ring-[#42dbc0]">
-                {engine.profile.photoUrl?<img src={engine.profile.photoUrl} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer"/>:engine.profile.displayName.trim().slice(0,1).toUpperCase()||'P'}
+                {engine.profile.photoUrl?<img src={engine.profile.photoUrl} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer"/>:<MonogramAvatar name={engine.profile.displayName}/>}
               </button></div>
             </header>
 
@@ -906,7 +907,7 @@ function PaksapWorkspace() {
                     viewerIsKnownContact: !c.inbox,
                   });
 
-                  const visiblePhoto=contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=2':masked.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),blocked);
+                  const visiblePhoto=contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=3':masked.photoUrl,Boolean(engine.privateSettings?.hideContactPictures),blocked);
                   return (
                     <button
                       key={c.contactUid}
@@ -931,7 +932,7 @@ function PaksapWorkspace() {
                             referrerPolicy="no-referrer"
                           />
                         ) : (
-                          c.alias.slice(0, 1).toUpperCase()
+                          <MonogramAvatar name={c.alias}/>
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
@@ -1032,7 +1033,7 @@ function PaksapWorkspace() {
                                 engine.setActivePeerUid(call.peerUid);
                                 void engine.startCall('audio',call.peerUid);
                               }}
-                              aria-label={`Voice call ${call.peerName}`}
+                              data-paksap-action="call" aria-label={`Voice call ${call.peerName}`}
                               className="p-2 text-[#00A884] hover:bg-[#202C33] rounded-lg disabled:opacity-30"
                             >
                               <PhoneCall className="w-4 h-4" />
@@ -1043,7 +1044,7 @@ function PaksapWorkspace() {
                                 engine.setActivePeerUid(call.peerUid);
                                 void engine.startCall('video',call.peerUid);
                               }}
-                              aria-label={`Video call ${call.peerName}`}
+                              data-paksap-action="call" aria-label={`Video call ${call.peerName}`}
                               className="p-2 text-[#00A884] hover:bg-[#202C33] rounded-lg disabled:opacity-30"
                             >
                               <Video className="w-4 h-4" />
@@ -1104,6 +1105,7 @@ function PaksapWorkspace() {
                         className="w-full py-3 flex items-center justify-between text-left hover:bg-[#182229] px-2 rounded-lg"
                       >
                         {selectingContacts&&!c.isEchoBot&&<span className={"w-5 h-5 shrink-0 mr-2 border rounded grid place-items-center "+(selectedContacts.includes(c.contactUid)?'bg-[#00A884] text-[#0B141A]':'border-[#8696A0]')}>{selectedContacts.includes(c.contactUid)&&<Check size={14}/>}</span>}
+                        <span className="w-10 h-10 mr-3 shrink-0 rounded-full overflow-hidden flex items-center justify-center">{(()=>{const photo=contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=3':applyWhatsAppPrivacyMask({profile:{uid:c.contactUid,displayName:c.alias,paksapCode:c.paksapCode,about:c.about||'',photoUrl:c.photoUrl||'',identityKeyPub:c.identityKeyPub||'',ecdhKeyPub:c.ecdhKeyPub||'',keyFingerprint:c.verifiedFingerprint,privacyLastSeen:c.privacyLastSeen||'everyone',privacyPhoto:c.privacyPhoto||'everyone',privacyAbout:c.privacyAbout||'everyone',privacyCalls:c.privacyCalls||'everyone',readReceipts:c.readReceipts??true},isBlocked:engine.blockedUidSet.has(c.contactUid),viewerIsKnownContact:!c.inbox}).photoUrl,Boolean(engine.privateSettings?.hideContactPictures),engine.blockedUidSet.has(c.contactUid));return photo?<img src={photo} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer"/>:<MonogramAvatar name={c.alias}/>;})()}</span>
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium text-[#E9EDEF]">{c.alias}</p>
                           <p className="text-xs font-mono text-[#8696A0]">{c.paksapCode}</p>
@@ -1163,7 +1165,7 @@ function PaksapWorkspace() {
                   <div className="flex-1 flex items-center gap-1.5 sm:gap-3 min-w-0">
                     <button
                       onClick={() => setMobileShowChat(false)}
-                      aria-label="Back to chats"
+                      data-paksap-action="back" aria-label="Back to chats"
                       className="min-[960px]:hidden shrink-0 p-1.5 text-[#8696A0] hover:text-[#E9EDEF]"
                     >
                       <ArrowLeft className="w-5 h-5" />
@@ -1184,7 +1186,7 @@ function PaksapWorkspace() {
                             referrerPolicy="no-referrer"
                           />
                         ) : (
-                          activeContact.alias.slice(0, 1).toUpperCase()
+                          <MonogramAvatar name={activeContact.alias}/>
                         )}
                       </div>
                       <div className="min-w-0">
@@ -1215,7 +1217,7 @@ function PaksapWorkspace() {
                     <button
                       disabled={isBlockedByMe||isPending}
                       onClick={() => void engine.startCall('video')}
-                      aria-label="Start encrypted video call"
+                      data-paksap-action="call" aria-label="Start encrypted video call"
                       title={isBlockedByMe ? 'Unblock contact to call' : 'Video Call'}
                       className="min-w-[34px] sm:min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-30 transition-colors"
                     >
@@ -1225,7 +1227,7 @@ function PaksapWorkspace() {
                     <button
                       disabled={isBlockedByMe||isPending}
                       onClick={() => void engine.startCall('audio')}
-                      aria-label="Start encrypted voice call"
+                      data-paksap-action="call" aria-label="Start encrypted voice call"
                       title={isBlockedByMe ? 'Unblock contact to call' : 'Voice Call'}
                       className="min-w-[34px] sm:min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-30 transition-colors"
                     >
@@ -1541,7 +1543,7 @@ function PaksapWorkspace() {
             ) : (
               <div className="paksap-chat-wallpaper flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4" data-custom={!!wallpaper.image} style={chatWallpaperStyle(wallpaper.image)}>
                 <img
-                  src="/paksap-icon-512.png?v=2"
+                  src="/paksap-icon-512.png?v=3"
                   alt="Paksap encrypted vault"
                   className="w-24 h-24 object-contain paksap-brand-mark"
                   referrerPolicy="no-referrer"
@@ -1687,7 +1689,7 @@ function PaksapWorkspace() {
       {engine.activeCall && (
           <Suspense fallback={null}>
             <CallOverlay
-        call={{...engine.activeCall,peerPhoto:(()=>{const c=engine.contacts.find(x=>x.contactUid===engine.activeCall?.peerUid);return c?contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=2':!c.inbox&&c.privacyPhoto!=='nobody'?c.photoUrl||'':'',Boolean(engine.privateSettings?.hideContactPictures),engine.blockedUidSet.has(c.contactUid)):'';})()}}
+        call={{...engine.activeCall,peerPhoto:(()=>{const c=engine.contacts.find(x=>x.contactUid===engine.activeCall?.peerUid);return c?contactPicture(c,c.isEchoBot?'/paksap-icon-192.png?v=3':applyWhatsAppPrivacyMask({profile:{uid:c.contactUid,displayName:c.alias,paksapCode:c.paksapCode,about:c.about||'',photoUrl:c.photoUrl||'',identityKeyPub:c.identityKeyPub||'',ecdhKeyPub:c.ecdhKeyPub||'',keyFingerprint:c.verifiedFingerprint,privacyLastSeen:c.privacyLastSeen||'everyone',privacyPhoto:c.privacyPhoto||'everyone',privacyAbout:c.privacyAbout||'everyone',privacyCalls:c.privacyCalls||'everyone',readReceipts:c.readReceipts??true},isBlocked:engine.blockedUidSet.has(c.contactUid),viewerIsKnownContact:!c.inbox}).photoUrl,Boolean(engine.privateSettings?.hideContactPictures),engine.blockedUidSet.has(c.contactUid)):'';})()}}
         localStream={engine.localStream}
         remoteStream={engine.remoteStream}
         callStats={engine.callStats}

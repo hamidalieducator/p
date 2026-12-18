@@ -1,3 +1,4 @@
+import {MonogramAvatar} from './MonogramAvatar';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {useEffect,useRef,useState} from 'react';
 import {Copy,Mic,MicOff,PhoneOff,Plus,Pencil,Share2,Users,Video,VideoOff,X,Trash2,Check} from 'lucide-react';
@@ -20,7 +21,7 @@ function MediaTile({stream,name,status,local=false}:{stream:MediaStream|null;nam
   const ref=useRef<HTMLVideoElement>(null);
   useEffect(()=>{const el=ref.current;if(el){el.srcObject=stream;void el.play().catch(()=>{});}},[stream]);
   return <div className="min-w-0 relative aspect-video rounded-xl bg-[#132529] border border-[#38525B] overflow-hidden">
-    <div className="absolute inset-0 flex items-center justify-center text-[#759C9A] font-bold text-3xl">{name.slice(0,1).toUpperCase()}</div>
+    <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 flex items-center justify-center text-2xl">{<MonogramAvatar name={name}/>}</div>
     <video ref={ref} autoPlay playsInline muted={local} className="absolute inset-0 w-full h-full object-contain"/>
     <div className="absolute bottom-0 inset-x-0 bg-black/60 py-2 px-3 flex items-center justify-between gap-1 text-xs"><span className="truncate">{name}</span><span className="shrink-0 text-[#C2D6D2]">{status}</span></div>
   </div>;

@@ -19,3 +19,11 @@ test('password suggestions are locally randomized and valid, Google offers concr
   assert.match(explainGoogleAuthError({code:'auth/popup-blocked'}),/popups/);
   assert.match(explainGoogleAuthError({code:'auth/network-request-failed'}),/internet/);
 });
+
+import {driveOAuthClient} from '../src/services/driveOAuthConfig.ts';
+test('direct Drive consent only uses an explicit owner-configured client at its exact HTTPS origin',()=>{
+  const client='12345678-fixture.apps.googleusercontent.com',origin='https://paksap-production.up.railway.app';
+  assert.equal(driveOAuthClient(client,origin,origin),client);
+  for(const args of [[undefined,origin,origin],[client,undefined,origin],[client,origin,'https://another.example'],[client,origin+'/',origin+'/'],[client,'http://example.com','http://example.com'],['invalid',origin,origin]])assert.equal(driveOAuthClient(...args as [unknown,unknown,unknown]),null);
+  assert.match(explainGoogleAuthError({message:'Error 400: origin_mismatch'}),/authorize this exact HTTPS origin/);
+});

@@ -257,7 +257,7 @@ jobs:
           find ios/App/App/Assets.xcassets/AppIcon.appiconset -name '*.png' -print0 | while IFS= read -r -d '' icon; do
             width=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/{print $2}')
             height=$(sips -g pixelHeight "$icon" | awk '/pixelHeight:/{print $2}')
-            sips -z "$height" "$width" public/paksap-icon-512.png --out "$icon" >/dev/null
+            sips -z "$height" "$width" public/paksap-maskable-512.png --out "$icon" >/dev/null
           done
       - name: Confirm Xcode and Swift toolchain
         run: |

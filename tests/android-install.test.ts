@@ -104,3 +104,13 @@ test('Android Back and predictive gesture navigate inside PAKSAP; only confirmed
   assert.match(main,/finishAndRemoveTask\(\)/);
   assert.match(main,/setNegativeButton\("Cancel",null\)\.setPositiveButton\("Exit",\(dialog,which\)->exitToHome\(\)\)/);
 });
+
+test('launcher prefers transparent faceted mark on platforms that permit it; Apple uses an opaque blue tile',()=>{
+  const manifest=JSON.parse(read('public/manifest.webmanifest'));
+  assert.equal(manifest.id,'/');assert.equal(manifest.icons.length,2);assert.ok(manifest.icons.every((icon:{src:string;purpose:string})=>icon.purpose==='any'&&icon.src.endsWith('?v=3')));
+  assert.doesNotMatch(read('android/app/src/main/AndroidManifest.xml'),/android:roundIcon/);
+  assert.match(read('index.html'),/apple-touch-icon.*paksap-maskable-512.png\?v=3/);
+  assert.match(read('windows/Paksap.Desktop/Paksap.Desktop.csproj'),/ApplicationIcon>paksap.ico/);
+  assert.match(read('windows/Paksap.Desktop/MainWindow.xaml'),/Icon="paksap.ico"/);
+  assert.doesNotMatch(read('android/app/src/main/res/values/colors.xml'),/#00A884/i);
+});

@@ -158,9 +158,16 @@ try {
   await send('Page.reload',{ignoreCache:true});
   await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
   await dismissStartupPermissionSetup();
-  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore from Drive'),qr:page.textContent.includes('Link this device or join a room')}})()`);
+  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore backup'),qr:page.textContent.includes('Link this device or join a room')}})()`);
   if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks||!nativeUi.restore||!nativeUi.qr)throw new Error('Installed app opened website-style landing: '+JSON.stringify(nativeUi));
   console.log('Installed-client sign-in shell (not website download screen): PASS');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Restore backup').click()`);
+  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Choose backup from this device"]')&&!!document.querySelector('[aria-label="Choose encrypted backup file"]')`),'Local backup restore available in native shell');
+  const restoreLocalFirst=await evaluate(`(()=>{const dialog=document.querySelector('[aria-label="Encrypted backup and restore"]');return dialog.textContent.includes('Restore selected file')&&!dialog.textContent.includes('Connect directly to Google Drive')&&dialog.querySelector('input[type=file]').getAttribute('accept')===null})()`);
+  if(!restoreLocalFirst)throw new Error('Local restore must be usable without Google consent or restrictive MIME filtering');
+  await evaluate(`document.querySelector('[aria-label="Encrypted backup and restore"] [aria-label="Close"]').click()`);
+  console.log('Native/local file restore is available without Drive OAuth: PASS');
+
   await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent});
 
   // Verify the website installation path without downloading or launching an APK.

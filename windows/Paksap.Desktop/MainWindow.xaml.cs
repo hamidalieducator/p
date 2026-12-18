@@ -27,6 +27,16 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
             Browser.CoreWebView2.Settings.UserAgent += " PAKSAPDesktop/1";
             Browser.CoreWebView2.PermissionRequested += CoreWebView2_PermissionRequested;
+            Browser.CoreWebView2.NewWindowRequested += (_, args) => {
+                // Google consent must occur in the user's normal, trusted browser.
+                // Only the explicitly clicked Drive help link is routed here.
+                if (args.IsUserInitiated && args.Uri == "https://drive.google.com/drive/my-drive")
+                {
+                    args.Handled = true;
+                    try { Process.Start(new ProcessStartInfo(args.Uri) { UseShellExecute = true }); }
+                    catch { MessageBox.Show(this, "Open Google Drive in your browser, then choose the downloaded file in PAKSAP."); }
+                }
+            };
             ServerAddress.Text = "https://paksap-production.up.railway.app";
             NavigateToServer(ServerAddress.Text);
             if (File.Exists(settingsPath))

@@ -1,3 +1,4 @@
+import {MonogramAvatar} from './MonogramAvatar';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -202,7 +203,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 referrerPolicy="no-referrer"
               />
             ) : (
-              call.peerName.slice(0, 1).toUpperCase()
+              <MonogramAvatar name={call.peerName}/>
             )}
           </div>
           <div className="min-w-0">
@@ -231,7 +232,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
           </button>
           <button
             onClick={onHangup}
-            aria-label="End call"
+            data-paksap-action="end-call" aria-label="End call"
             className="p-2 rounded-lg bg-[#EA4335] text-white hover:bg-red-600 transition-colors"
           >
             <PhoneOff className="w-4 h-4" />
@@ -262,7 +263,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                   referrerPolicy="no-referrer"
                 />
               ) : (
-                call.peerName.slice(0, 1).toUpperCase()
+                <MonogramAvatar name={call.peerName}/>
               )}
             </div>
             <div>
@@ -275,7 +276,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
           <div className="grid grid-cols-3 gap-1.5 sm:gap-3 pt-2">
             <button
-              onClick={onDeclineCall}
+              data-paksap-action="end-call" onClick={onDeclineCall}
               className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-[#EA4335] text-white hover:bg-red-600 transition-colors"
             >
               <PhoneOff className="w-5 h-5" />
@@ -283,7 +284,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             </button>
 
             <button
-              onClick={() => onAcceptCall(false)}
+              data-paksap-action="call" onClick={() => onAcceptCall(false)}
               className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-[#202C33] border border-[#2A3942] text-[#E9EDEF] hover:bg-[#2A3942] transition-colors"
             >
               <PhoneCall className="w-5 h-5 text-[#00A884]" />
@@ -435,7 +436,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               {hasRemoteVideoTrack?<video ref={remoteVideoRef} autoPlay playsInline muted
                 className="paksap-call-video" />:(
                 <div className="paksap-video-placeholder">
-                  <div className="paksap-video-avatar">{call.peerPhoto?<img src={call.peerPhoto} alt="" referrerPolicy="no-referrer"/>:call.peerName.slice(0,1).toUpperCase()}</div>
+                  <div className="paksap-video-avatar">{call.peerPhoto?<img src={call.peerPhoto} alt="" referrerPolicy="no-referrer"/>:<MonogramAvatar name={call.peerName}/>}</div>
                   <span>{call.status==='connected'?'Waiting for video':call.status==='calling'?'Ringing…':'Connecting…'}</span>
                 </div>
               )}
@@ -462,7 +463,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                     referrerPolicy="no-referrer"
                   />
                 ) : (
-                  call.peerName.slice(0, 1).toUpperCase()
+                  <MonogramAvatar name={call.peerName}/>
                 )}
               </div>
             </div>
@@ -573,7 +574,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
           <button
             onClick={onHangup}
-            aria-label="End call"
+            data-paksap-action="end-call" aria-label="End call"
             className="min-w-[56px] min-h-[44px] px-5 flex items-center justify-center rounded-xl bg-[#EA4335] text-white hover:bg-red-600 transition-colors"
           >
             <PhoneOff className="w-5 h-5" />

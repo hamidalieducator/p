@@ -2,5 +2,6 @@
 <resources>
     <color name="colorPrimary">#0B141A</color>
     <color name="colorPrimaryDark">#0B141A</color>
-    <color name="colorAccent">#00A884</color>
+    <color name="colorAccent">#2164B5</color>
+    <color name="paksap_launch_background">#0B1422</color>
 </resources>

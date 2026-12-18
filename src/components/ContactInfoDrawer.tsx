@@ -1,3 +1,4 @@
+import {MonogramAvatar} from './MonogramAvatar';
 import type {ContactPictureMode} from '../services/contactPictures';
 import React,{useRef,useState} from 'react';
 import {
@@ -76,7 +77,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
     <aside id="paksap-contact-info" aria-labelledby="paksap-contact-info-title" className="paksap-contact-drawer bg-[#111B21] border-l border-[#2A3942] flex flex-col h-full">
       <div className="paksap-contact-header shrink-0 z-10 flex items-center gap-2 px-3 py-2 bg-[#202C33] border-b border-[#2A3942]">
         <button
-          onClick={onClose}
+          data-paksap-action="back" onClick={onClose}
           aria-label="Close contact info"
           title="Back to chat"
           className="min-h-11 px-2 flex items-center gap-1.5 justify-center shrink-0 text-[#E9EDEF] rounded-lg hover:bg-[#2A3942]"
@@ -84,7 +85,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           <ArrowLeft className="w-5 h-5 shrink-0" /><span className="text-sm font-semibold">Back</span>
         </button>
         <h2 id="paksap-contact-info-title" className="flex-1 min-w-0 truncate text-sm font-semibold text-[#E9EDEF]">Contact info</h2>
-        {onExit&&<button type="button" title="Exit PAKSAP" aria-label="Exit PAKSAP" onClick={onExit} className="min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-[#2A3942] text-[#E9EDEF]"><LogOut size={19}/></button>}
+        {onExit&&<button type="button" title="Exit PAKSAP" data-paksap-action="exit" aria-label="Exit PAKSAP" onClick={onExit} className="min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-[#2A3942] text-[#E9EDEF]"><LogOut size={19}/></button>}
       </div>
       <div className="paksap-contact-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
 
@@ -100,7 +101,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
               referrerPolicy="no-referrer"
             />
           ) : (
-            contact.alias.slice(0, 1).toUpperCase()
+            <MonogramAvatar name={contact.alias}/>
           )}
         </div>
 
@@ -111,7 +112,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
 
         <div className="grid grid-cols-2 gap-2 w-full pt-1">
           <button
-            onClick={onStartVoiceCall}
+            data-paksap-action="call" onClick={onStartVoiceCall}
             disabled={isBlockedByMe||Boolean(contact.inbox)}
             className="min-w-0 min-h-11 flex items-center justify-center gap-1.5 py-2 px-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-xs font-semibold text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-40 transition-colors"
           >
@@ -119,7 +120,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
             Voice Call
           </button>
           <button
-            onClick={onStartVideoCall}
+            data-paksap-action="call" onClick={onStartVideoCall}
             disabled={isBlockedByMe||Boolean(contact.inbox)}
             className="min-w-0 min-h-11 flex items-center justify-center gap-1.5 py-2 px-2 bg-[#202C33] border border-[#2A3942] rounded-lg text-xs font-semibold text-[#E9EDEF] hover:bg-[#2A3942] disabled:opacity-40 transition-colors"
           >

@@ -33,3 +33,11 @@ test('every legacy arbitrary color class, including hover, focus and alpha, has 
     for(const match of tokens)assert.ok(selectors.includes('[class~="'+match[0].toLowerCase()+'" i]'),`Unmapped palette class ${match[0]} in ${filename}`);
   }
 });
+
+import {monogramDetails} from '../src/components/MonogramAvatar';
+test('faceted monogram initials are consistent, varied and readable, including unknown names',()=>{
+  assert.equal(monogramDetails(' Alice ').letter,'A');assert.equal(monogramDetails('bob').letter,'B');assert.equal(monogramDetails('').letter,'?');
+  assert.deepEqual(monogramDetails('Alice'),monogramDetails('Ahmed'));
+  assert.notDeepEqual(monogramDetails('A').colors,monogramDetails('B').colors);
+  for(const initial of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ?')for(const color of monogramDetails(initial).colors)assert.ok(ratio(color,'#fff')>=4.5,`${initial}: ${color}`);
+});

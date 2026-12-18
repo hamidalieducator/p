@@ -11,6 +11,7 @@
     <ApplicationIcon>paksap.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="paksap.ico" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>
 </Project>

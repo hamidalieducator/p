@@ -388,7 +388,8 @@ window.backupTest=async()=>{
   check(!(await blob.text()).includes('exact attachment bytes')&&!(await blob.text()).includes(owner),'Backup includes unencrypted data');
   await clearLocalHistory(undefined,owner);await clearLocalFiles(conversationId);
   let wrong=false;try{await restoreDeviceBackup(blob,'wrong backup passphrase')}catch{wrong=true}check(wrong&&!(await loadOwnedIdentity(owner)),'Wrong passphrase wrote data');
-  await restoreDeviceBackup(blob,passphrase,owner);
+  let wrongOwner=false;try{await restoreDeviceBackup(blob,passphrase,peer)}catch{wrongOwner=true}check(wrongOwner&&!(await loadOwnedIdentity(owner)),'Foreign account restore wrote records');
+  await restoreDeviceBackup(new File([blob],'browser-download.paksap',{type:'application/octet-stream'}),passphrase,owner);
   check((await loadOwnedIdentity(owner)).keyFingerprint===bundle.keyFingerprint,'Identity did not restore');
   check(!(await loadChatWallpaper(owner)),'Device-local wallpaper was included in backup');
   check((await loadOwnedWorkspace(user)).removedContacts.includes(peer),'Removed contact not restored');
