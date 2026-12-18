@@ -19,6 +19,7 @@ interface ContactInfoDrawerProps {
   onClose: () => void;
   contact: ContactEntry;
   maskedPhotoUrl: string;
+  maskedCoverUrl?:string;
   maskedAbout: string;
   isBlockedByMe: boolean;
   disappearingSeconds: number;
@@ -40,7 +41,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   isOpen,
   onClose,
   contact,
-  maskedPhotoUrl,
+  maskedPhotoUrl,maskedCoverUrl,
   maskedAbout,
   isBlockedByMe,
   disappearingSeconds,
@@ -71,6 +72,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
 
       {/* Avatar & Quick Call Actions */}
       <div className="p-4 sm:p-6 flex flex-col items-center text-center border-b border-[#2A3942] space-y-4">
+        {maskedCoverUrl&&<img src={maskedCoverUrl} alt={contact.alias+' profile cover'} className="w-full aspect-[2.5/1] rounded-xl object-cover"/>}
         <div className="w-24 h-24 rounded-full bg-[#202C33] border border-[#2A3942] overflow-hidden flex items-center justify-center text-2xl font-semibold text-[#E9EDEF]">
           {maskedPhotoUrl ? (
             <img

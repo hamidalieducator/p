@@ -14,6 +14,14 @@ export type PaksapLocalMessage = {
   pendingDelivery?: boolean;
   deliveryAttempted?: boolean;
   voiceUnseen?: boolean;
+  textUnseen?: boolean;
+  edited?: boolean;
+  reaction?: string;
+  reactionRevision?: number;
+  editRequest?: {id:string;text:string};
+  editState?: 'requested' | 'not-confirmed';
+  lastEditId?: string;
+  editRevision?: number;
   voiceRecallState?: VoiceRecallState;
   voiceRecallRequest?: VoiceRecallPacket;
 };

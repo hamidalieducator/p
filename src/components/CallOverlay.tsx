@@ -17,7 +17,7 @@ import {
   LayoutGrid,
   Focus,
   Signal,
-  MessageSquare,
+  MessageSquare, Move,
 } from 'lucide-react';
 import { ActiveCallSession } from '../types/paksap';
 import { formatCallRate, type CallStats } from '../services/callQuality';
@@ -59,6 +59,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [minimized, setMinimized] = useState(false);
+  const miniRef=useRef<HTMLDivElement>(null);
+  const [miniPosition,setMiniPosition]=useState<{left:number;top:number}|null>(null);
+  const dragRef=useRef<{pointer:number;x:number;y:number;left:number;top:number}|null>(null);
+  const clampMini=(left:number,top:number)=>({left:Math.max(4,Math.min(window.innerWidth-(miniRef.current?.offsetWidth||144)-4,left)),top:Math.max(8,Math.min(window.innerHeight-(miniRef.current?.offsetHeight||160)-8,top))});
+  useEffect(()=>{const resize=()=>setMiniPosition(pos=>pos?clampMini(pos.left,pos.top):null);window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize);},[]);
+
   const [audioLevels, setAudioLevels] = useState<number[]>([12, 16, 22, 14, 24, 18, 12]);
   const [showSasInfo, setShowSasInfo] = useState(false);
   const [videoLayout, setVideoLayout] = useState<'focus'|'split'>('focus');
@@ -67,7 +73,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [screenShareNotice,setScreenShareNotice]=useState('');
   const screenCaptureAvailable=typeof navigator.mediaDevices?.getDisplayMedia==='function';
   useEffect(()=>{
-    setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);
+    setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);setMiniPosition(null);
     setShowSasInfo(false);setShowNetworkDetails(false);setScreenShareNotice('');
   },[call?.callId]);
   const connectionQuality=callStats.quality;
@@ -173,7 +179,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   // Minimized floating compact call bar
   if (minimized) {
     return (
-      <div className="paksap-call-mini fixed right-2 z-50 bg-[#111B21] border border-[#2A3942] rounded-xl shadow-2xl overflow-hidden" aria-label="Ongoing call preview">
+      <div ref={miniRef} style={miniPosition?{left:miniPosition.left,top:miniPosition.top,right:'auto'}:undefined} className="paksap-call-mini fixed right-2 z-50 bg-[#111B21] border border-[#2A3942] rounded-xl shadow-2xl overflow-hidden" aria-label="Ongoing call preview">
+        <button type="button" aria-label="Move call preview" title="Drag to move call preview" className="w-full min-h-7 grid place-items-center touch-none cursor-move bg-[#202C33]" onPointerDown={e=>{const rect=miniRef.current?.getBoundingClientRect();if(!rect)return;e.currentTarget.setPointerCapture(e.pointerId);dragRef.current={pointer:e.pointerId,left:rect.left,top:rect.top,x:e.clientX,y:e.clientY};}} onPointerMove={e=>{const d=dragRef.current;if(d?.pointer===e.pointerId)setMiniPosition(clampMini(d.left+e.clientX-d.x,d.top+e.clientY-d.y));}} onPointerUp={()=>{dragRef.current=null;}} onPointerCancel={()=>{dragRef.current=null;}} onKeyDown={e=>{const delta:Record<string,[number,number]>={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};const v=delta[e.key];if(!v)return;e.preventDefault();const r=miniRef.current?.getBoundingClientRect();if(r)setMiniPosition(clampMini(r.left+v[0],r.top+v[1]));}}><Move size={15}/></button>
         <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
         {call.mediaType==='video'&&<button type="button" aria-label="Return to full video call" onClick={()=>setMinimized(false)} className="paksap-call-mini-video relative block w-full bg-[#0B141A]"><video ref={remoteVideoRef} autoPlay muted playsInline className="w-full h-full object-contain"/><span className="absolute bottom-1 right-1 bg-black/60 p-1 rounded-lg"><Maximize2 size={16}/></span></button>}
         <div className="p-2 space-y-2">
@@ -528,7 +535,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
           <button
             onClick={()=>{
-              if(!screenCaptureAvailable&&!call.isScreenSharing){setScreenShareNotice('This browser cannot capture the phone screen. You can receive shared screens here; use a compatible desktop browser to share yours.');return;}
+              if(typeof navigator.mediaDevices?.getDisplayMedia!=='function'&&!call.isScreenSharing){setScreenShareNotice('Screen sharing is not supported by this browser. You can receive shared screens here; use a compatible desktop browser to share yours.');return;}
               if(!isVideo&&!call.isScreenSharing){setScreenShareNotice('Switch to video before sharing your screen.');return;}
               if(call.status!=='connected'){setScreenShareNotice('Wait for the call to connect first.');return;}
               setScreenShareNotice('');onToggleScreenShare();

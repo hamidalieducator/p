@@ -101,6 +101,7 @@ export async function lookupOwnedPeer(user:OwnedUser,kind:'code'|'uid',value:str
 }
 
 export interface OwnedWorkspace {
+  profileMedia?:import('./profileMedia').ProfileMedia;
   contacts:ContactEntry[];
   blocked:BlockedEntry[];
   calls:CallRecord[];

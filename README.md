@@ -89,3 +89,13 @@ Do not treat simulator/debug/unsigned CI artifacts as production releases.
 
 ### Background calls
 Opt in from Settings → Device permissions → Notifications on supported secure browsers or installed web apps. Registered first-party account sessions (including Google-linked PAKSAP accounts) can receive a generic Web Push call notification when the page is closed; a known caller’s short-lived offer and ICE are held only in server memory for up to 30 seconds. Push routing stores browser subscription capabilities and keyed hashes of permitted contacts, not messages or attachment bytes. Browser/OS permission, connectivity, session validity, and push delivery apply. On iOS use an installed Home Screen web app. Native Android WebView and iOS native background ringing require platform-specific push integration; screen capture is available only where the platform exposes getDisplayMedia.
+
+### Device-first workspace updates
+
+The workspace menu contains backup/restore, linked devices, ID sharing and bulk contact selection. Contact invitations use a PAKSAP `#connect=PK-…` URL, open the corresponding conversation after authentication, and respect the recipient's blocking settings. OS installation still requires user confirmation. Group owners can remove groups; members can leave; bulk selection works on the device's saved groups. Contact removal preserves locally stored chat history.
+
+Profile images and cover images are resized on the device, stored in the encrypted local workspace and optionally delivered as encrypted updates to known contacts. There is no public media bucket. Updates and removals are eventual, and a peer that stays offline can keep an older cached copy.
+
+Text edits are allowed before the receiver views the text. Unattempted outbox messages may be changed atomically on the sender device; otherwise a verified response from the recipient is required. Read receipts must be enabled for a remote edit; older clients/legacy messages without known view state do not imply permission to edit. Reactions apply only to text received from another contact, are local-first, and travel as signed encrypted controls.
+
+The floating video preview can be repositioned using the drag handle or keyboard arrows. Background error banners in the signed-in workspace can be dismissed and automatically disappear after five seconds; account recovery information stays visible until addressed.
