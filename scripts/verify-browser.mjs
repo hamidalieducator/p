@@ -219,9 +219,11 @@ try {
   await send('Page.reload',{ignoreCache:true});
   await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
   await dismissStartupPermissionSetup();
-  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('a[href*="downloads"]').length,restore:page.textContent.includes('Restore backup'),qr:/Link this device|Continue with Google|Open older Google account/.test(page.textContent)}})()`);
-  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks||!nativeUi.restore||nativeUi.qr)throw new Error('Installed app opened website-style landing: '+JSON.stringify(nativeUi));
-  console.log('Installed-client sign-in shell (not website download screen): PASS');
+  const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('[data-download-platform]').length,restore:page.textContent.includes('Restore backup'),qr:/Link this device|Continue with Google|Open older Google account/.test(page.textContent)}})()`);
+  if(nativeUi.heading!=='Welcome to PAKSAP'||nativeUi.downloadLinks!==7||!nativeUi.restore||nativeUi.qr)throw new Error('Installed app missing sign-in, restore, or download choices: '+JSON.stringify(nativeUi));
+  console.log('Installed-client sign-in shell with all seven platform download choices: PASS');
+  const installedDownloadLinks=await evaluate(`Array.from(document.querySelectorAll('[data-download-platform]'),a=>({platform:a.dataset.downloadPlatform,hash:new URL(a.href).hash,visible:a.getBoundingClientRect().width>0}))`);
+  if(installedDownloadLinks.some(a=>!a.visible||a.hash!=='#'+a.platform))throw new Error('Installed download links are not visible or target the wrong platform');
   await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Restore backup').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Choose backup from this device"]')&&!!document.querySelector('[aria-label="Choose encrypted backup file"]')`),'Local backup restore available in native shell');
   const restoreLocalFirst=await evaluate(`(()=>{const dialog=document.querySelector('[aria-label="Encrypted backup and restore"]');return dialog.textContent.includes('Restore selected file')&&!dialog.textContent.includes('Connect directly to Google Drive')&&dialog.querySelector('input[type=file]').getAttribute('accept')===null})()`);

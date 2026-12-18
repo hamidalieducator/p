@@ -67,6 +67,12 @@
     }
   });
   function initialize() {
+    // Use the same device preference as the messaging workspace.
+    try {
+      const theme=localStorage.getItem('paksap-theme')||'system';
+      const light=theme==='light'||(theme==='system'&&window.matchMedia('(prefers-color-scheme: light)').matches);
+      document.documentElement.dataset.paksapTheme=light?'light':'dark';
+    } catch {/* The default blue palette remains readable. */}
     refresh();
     if (!embedded && 'serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('/sw.js').catch(() => {});

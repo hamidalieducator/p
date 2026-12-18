@@ -6,14 +6,12 @@ import {
   Video,
   PhoneCall,
   ShieldCheck,
-  ArrowRight,
   KeyRound,
   QrCode,
   RefreshCw,
   CheckCircle2,
   XCircle,
   Smartphone,
-  Monitor,
   CloudDownload,
   Copy,
   Check,
@@ -25,6 +23,7 @@ import {
 } from '../crypto/paksapCrypto';
 import {BackupPanel} from './BackupPanel';
 import {AccountForm} from './AccountForm';
+import {AppDownloads} from './AppDownloads';
 import {AuthConnectionStatus,type OpeningPhase} from './AuthOpeningScreen';
 import {AccountSessions} from './AccountSessions';
 import type {OwnedUser} from '../services/ownedAccountClient';
@@ -86,8 +85,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     if(installed&&showCompanion){setShowCompanion(false);return true;}
     return false;
   });
-  const androidApkUrl = '/downloads.html#android';
-  const iosInstallUrl = import.meta.env.VITE_IOS_INSTALL_URL?.trim() || '/downloads.html#ios';
   const [guestName, setGuestName] = useState('');
   const [roomInput, setRoomInput] = useState(initialRoomCode || '');
 
@@ -388,7 +385,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </a>
         </nav>}
 
-        <div className="flex flex-wrap items-center gap-2">{!installed&&<a href="/downloads.html" className="px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]">Downloads</a>}<button type="button" id="paksap-restore-backup" onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore backup</button><button
+        <div className="flex flex-wrap items-center gap-2"><a id="paksap-downloads-link" href="/downloads.html" className="inline-flex items-center gap-2 min-h-11 px-3 py-2 rounded-xl text-sm font-semibold text-[var(--ps-on-primary)] bg-[var(--ps-primary)] hover:bg-[var(--ps-primary-hover)]"><CloudDownload size={18}/> Downloads</a><button type="button" id="paksap-restore-backup" onClick={()=>setShowBackup('restore')} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold text-[#42dbc0] border border-[#34505b]"><CloudDownload size={16}/> Restore backup</button><button
           onClick={() => accountUser?document.getElementById('account-logins')?.scrollIntoView({behavior:'smooth'}): document.getElementById('paksap-account-form')?.scrollIntoView({behavior:'smooth'})}
           disabled={signingIn}
           className="px-4 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
@@ -418,7 +415,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               Sign in with your PAKSAP username and passphrase, or create an account.
             </p>
 
-            {!installed&&<div className="flex flex-wrap gap-2 text-sm"><a href={androidApkUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> Get Android app</a><a href={iosInstallUrl} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Smartphone size={16}/> iPhone / iPad</a><a href="/downloads.html" className="inline-flex items-center gap-2 rounded-lg px-3 py-2 bg-[#202C33] border border-[#34505b] text-[#59e1c4] font-semibold"><Monitor size={16}/> PC apps</a></div>}
+            <AppDownloads/>
             {openingPhase&&<AuthConnectionStatus key={openingPhase} phase={openingPhase} onRetry={()=>window.location.reload()}/>}
             {authError&&<div role="alert" className="flex gap-2 p-3 rounded-lg border border-[#ff8181]/50 bg-[#3A2024] text-[#ffb8b8] text-sm break-words"><XCircle size={19} className="shrink-0 mt-0.5"/><div className="min-w-0"><p className="font-semibold">{accountUser?"Account signed in":"Unable to continue"}</p><p>{authError}</p>{recoveryOwnerId&&<div className="mt-3 flex flex-wrap gap-2"><button className="px-3 py-2 rounded bg-[#00A884] text-[#0B141A] font-semibold" onClick={()=>setShowBackup('backup')}>Back up local data</button><button className="px-3 py-2 rounded border border-[#ff8181]/50" onClick={()=>setShowBackup('restore')}>Restore chat history</button></div>}<button className="mt-2 mr-3 underline" onClick={()=>window.location.reload()}>Retry connection</button>{onRecoverySignOut&&<button className="mt-2 underline" onClick={()=>void onRecoverySignOut()}>Sign out without deleting device data</button>}</div></div>}
             {accountUser?.signInMethod==='password'&&onRecoverPrimary&&<section className="rounded-xl p-4 border border-[#34505b] bg-[#111B21] space-y-3" aria-label="Activate this browser">
@@ -432,45 +429,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </section>}
             {accountUser&&!openingPhase&&<AccountSessions key={accountUser.uid} user={accountUser}/>}
             {!accountUser&&onSignInOwned&&<><AccountForm onSubmit={onSignInOwned} busy={signingIn}/><button type="button" id="paksap-restore-file" onClick={()=>setShowBackup('restore')} className="paksap-premium-control w-full max-w-lg flex items-center justify-center gap-2 rounded-xl border border-[var(--ps-line)] px-4 py-3 font-semibold"><CloudDownload size={19}/> Restore a backup file</button></>}
-            {!installed&&<><div className="grid sm:grid-cols-2 gap-3 pt-2">
-              <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#E9EDEF]">
-                  <Smartphone className="w-4 h-4 text-[#00A884]" />
-                  Android app
-                </div>
-                {androidApkUrl ? (
-                  <a
-                    href={androidApkUrl}
-                    className="inline-flex text-xs font-semibold text-[#00A884] hover:text-[#06CF9C]"
-
-                  >
-                    Download APK or install
-                  </a>
-                ) : (
-                  <p className="text-xs text-[#8696A0]">APK release link will appear here when a signed build is published.</p>
-                )}
-              </div>
-              <div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#E9EDEF]">
-                  <Smartphone className="w-4 h-4 text-[#00A884]" />
-                  iPhone and iPad
-                </div>
-                {iosInstallUrl ? (
-                  <a
-                    href={iosInstallUrl}
-                    className="inline-flex text-xs font-semibold text-[#00A884] hover:text-[#06CF9C]"
-
-                  >
-                    Install from Safari
-                  </a>
-                ) : (
-                  <p className="text-xs text-[#8696A0]">Open this site in Safari, tap Share, then choose Add to Home Screen.</p>
-                )}
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-3"><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Windows PC</div><a className="text-xs font-semibold text-[#42dbc0]" href="https://github.com/hamidalieducator/p/releases/download/downloads/paksap-windows.zip">Download desktop app</a></div><div className="rounded-xl border border-[#2A3942] bg-[#111B21] p-4 space-y-2"><div className="flex items-center gap-2 font-semibold text-sm"><Monitor size={16} className="text-[#00A884]"/> Mac & Linux</div><a className="text-xs font-semibold text-[#42dbc0]" href="/downloads.html#desktop">Install web app</a></div></div>
-            <a href="/downloads.html" className="inline-flex items-center gap-2 text-sm text-[#00A884] font-semibold hover:text-[#06CF9C]">All downloads · Android, Windows, iPhone, Mac, Linux and web <ArrowRight className="w-4 h-4" /></a></>}
             {installed&&accountUser&&<button disabled={Boolean(openingPhase)} onClick={()=>setShowCompanion(v=>!v)} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#202C33] border border-[#34505b] text-sm font-semibold text-[#59e1c4]"><QrCode size={18}/>{showCompanion?"Hide device linking":"Link this device"}</button>}
 
 

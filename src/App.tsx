@@ -717,7 +717,8 @@ function PaksapWorkspace() {
       {exitControls}
       {!(showInfoDrawer&&activeContact&&navTab!=='settings')&&<div className="paksap-mobile-backbar min-[960px]:hidden flex shrink-0 items-center justify-between px-2 bg-[#202C33] border-b border-[#2A3942]">
         <button type="button" data-paksap-action="back" aria-label="Navigate back" onClick={requestAppBack} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm font-semibold text-[#E9EDEF] hover:bg-[#2A3942]"><ArrowLeft size={20}/> Back</button>
-        <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-9 h-9 object-contain paksap-brand-mark shrink-0"/>
+        <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-8 h-8 object-contain paksap-brand-mark shrink-0"/>
+        <a href="/downloads.html" aria-label="Download PAKSAP apps" className="min-h-11 inline-flex items-center gap-1 px-1.5 rounded-lg text-xs font-semibold text-[var(--ps-accent)] hover:bg-[var(--ps-raised)]"><Download size={17}/> Downloads</a>
         <button type="button" data-paksap-action="exit" aria-label="Exit PAKSAP" onClick={openExit} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm text-[#E9EDEF] hover:bg-[#2A3942]"><LogOut size={19}/> Exit</button>
       </div>}
       {/* Desktop Left Navigation Rail */}
@@ -754,6 +755,7 @@ function PaksapWorkspace() {
                 </button>
               );
             })}
+            <a href="/downloads.html" aria-label="Download PAKSAP apps" title="Downloads" className="min-h-11 w-12 rounded-xl flex flex-col items-center justify-center gap-1 text-[var(--ps-accent)] hover:bg-[var(--ps-raised)]"><Download size={20}/><span className="text-[10px] font-semibold">Apps</span></a>
           </nav>
         </div>
 

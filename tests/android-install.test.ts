@@ -117,3 +117,18 @@ test('launcher prefers transparent faceted mark on platforms that permit it; App
   assert.match(read('windows/Paksap.Desktop/MainWindow.xaml'),/Icon="paksap.ico"/);
   assert.doesNotMatch(read('android/app/src/main/res/values/colors.xml'),/#00A884/i);
 });
+
+test('downloads are available on installed sign-in, signed-in workspace and settings',()=>{
+  const page=read('public/downloads.html'),panel=read('src/components/AppDownloads.tsx');
+  const auth=read('src/components/AuthGate.tsx'),workspace=read('src/App.tsx'),settings=read('src/components/SettingsView.tsx');
+  assert.match(auth,/id="paksap-downloads-link" href="\/downloads.html"/);
+  assert.match(auth,/<AppDownloads\/>/);
+  assert.doesNotMatch(auth,/!installed&&<AppDownloads/);
+  assert.match(workspace,/href="\/downloads.html" aria-label="Download PAKSAP apps"/);
+  assert.match(settings,/<AppDownloads\/>/);
+  for(const id of ['android','ios','windows','macos','linux','chromeos','web']){
+    assert.ok(panel.includes("id:'"+id+"'"),'Missing platform '+id);
+    assert.ok(page.includes('id="'+id+'"'),'Missing download section '+id);
+    assert.ok(page.includes('href="#'+id+'"'),'Missing platform navigation '+id);
+  }
+});
