@@ -92,7 +92,10 @@ test('native discovery uses isolated browser and the public viewer never include
  assert.doesNotMatch(android,/player\.addJavascriptInterface/);
  assert.match(windows,/paksap:reels-discover/);
  assert.match(windows,/core\.Settings\.IsWebMessageEnabled = false/);
- assert.match(viewer,/\(live\|\|bridge\)\?/);
+ assert.match(viewer,/href=\{LIVE_SHORTS_URL\}/);
+ assert.match(viewer,/target="_blank"/);
+ assert.match(viewer,/rel="noopener noreferrer"/);
+ assert.doesNotMatch(viewer,/STARTER_SHORTS|youtube-player\.html|\/api\/health|<iframe/);
  assert.doesNotMatch(read('public/youtube-player.html'),/\/api\/reels\/sponsor/);
 });
 
@@ -106,4 +109,14 @@ test('discovery filters long, unlabelled, private and live videos before embeddi
   return Response.json(data);
  },()=>1);
  assert.deepEqual((await feed(0,'travel')).ids,[ids[0]]);
+});
+
+import {LIVE_SHORTS_URL,openNativeShorts} from '../src/services/liveShorts.ts';
+test('public Reels launches the actual Shorts feed without keys, IDs or an embedded queue',()=>{
+ assert.equal(LIVE_SHORTS_URL,'https://www.youtube.com/shorts');
+ let opens=0;assert.equal(openNativeShorts({PaksapReels:{open:()=>{opens++;return true;}},PaksapYouTube:{open:()=>{throw Error('unused');}}}),true);assert.equal(opens,1);
+ assert.equal(openNativeShorts({PaksapYouTube:{open:arg=>{assert.equal(arg,'');return true;}}}),true);
+ assert.equal(openNativeShorts({PaksapReels:{open:()=>false}}),false);
+ assert.equal(openNativeShorts({PaksapReels:{open:()=>{throw Error('bridge unavailable');}}}),false);
+ assert.equal(openNativeShorts({}),false);
 });

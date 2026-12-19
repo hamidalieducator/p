@@ -1,4 +1,5 @@
-import {Clapperboard} from 'lucide-react';
+import {PublicReelsLink} from './components/YouTubeReels';
+import {youtubeReelsAllowed} from './services/youtubeReels';
 import {useReels} from './hooks/useReels';
 import {ReelPanel} from './components/ReelPanel';
 import {useConnectivity} from './hooks/useConnectivity';
@@ -830,7 +831,7 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'reels' ? <ReelPanel reels={reels} onBack={()=>setNavTab('updates')} allowSponsors={promotions.settings?.view.scope==='worldwide'}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<><a href="https://chatgpt.com/" target="_blank" rel="noreferrer" className="ps-social-secondary">Open ChatGPT (your own account)</a><button className="ps-social-primary" onClick={()=>setNavTab('reels')}><Clapperboard size={18}/> Watch Reels</button><PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
+      {navTab === 'reels' ? <ReelPanel reels={reels} onBack={()=>setNavTab('updates')} allowSponsors={promotions.settings?.view.scope==='worldwide'}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<><a href="https://chatgpt.com/" target="_blank" rel="noreferrer" className="ps-social-secondary">Open ChatGPT (your own account)</a><PublicReelsLink allowed={youtubeReelsAllowed(reels.ready,reels.online,reels.privacy.view)}/><button type="button" className="ps-social-secondary" onClick={()=>setNavTab('reels')}>My Paksap reels</button><PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
         if(engine.blockedUidSet.has(listing.uid))return {ok:false,error:'Unblock this contact before opening the chat.'};
         const existing=engine.contacts.find(c=>c.contactUid===listing.uid);
         const result=existing?(engine.setActivePeerUid(existing.contactUid),{ok:true}):await engine.addContactByCode(listing.code);
