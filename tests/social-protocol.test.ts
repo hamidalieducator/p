@@ -44,3 +44,23 @@ test('social payload is end-to-end authenticated, type-bound, and bounded in rel
   assert.equal(canRelayEnvelope({msgType:'social_update',ciphertext:enc.ciphertext}),true);
   assert.equal(canRelayEnvelope({msgType:'social_update',ciphertext:'x'.repeat(85001)}),false);
 });
+
+test('10 GiB movie status uses a compact manifest, authenticates chunks and isolates local copies by owner',async()=>{
+  const {createEncryptedFileManifest,encryptFileChunk,verifyEncryptedFileChunk,encodeEncryptedChunk,LARGE_FILE_CHUNK_BYTES}=await import('../src/services/paksapFileTransfer');
+  const {isStatusSourceManifest,statusLocalManifest,statusSourceConversation,statusRecipientConversation}=await import('../src/services/statusFiles');
+  const author='alice',size=10*1024**3;
+  let reads=0;const source={size,name:'movie.mkv',type:'video/x-matroska',slice(a:number,b:number){reads++;assert.equal(a,size-LARGE_FILE_CHUNK_BYTES);assert.equal(b,size);return new Blob([new Uint8Array(LARGE_FILE_CHUNK_BYTES).fill(13)]);}} as File;
+  const manifest=await createEncryptedFileManifest({file:source,conversationId:statusSourceConversation(author),senderUid:author,recipientUid:'status',compact:true});
+  assert.equal(reads,0);assert.equal(manifest.size,size);assert.ok(JSON.stringify(manifest).length<1024);assert.ok(isStatusSourceManifest(manifest,author));assert.equal(isStatusSourceManifest(manifest,'mallory'),false);
+  const status={revision:now,createdAt:now,text:'Movie',photo:'',attachment:manifest};
+  const opened=parseSocialPacket(packet({kind:'status',status}),now);
+  assert.equal(opened?.kind,'status');if(opened?.kind==='status')assert.equal(opened.status.attachment?.name,'movie.mkv');
+  const local=statusLocalManifest(manifest,'bob',author),other=statusLocalManifest(manifest,'carol',author);
+  assert.notEqual(local.storagePath,other.storagePath);assert.ok(local.storagePath.startsWith('conversations/'+statusRecipientConversation('bob',author)+'/'));assert.equal(isStatusSourceManifest(local),false);
+  const index=manifest.chunkCount-1,chunk=await encryptFileChunk(source,manifest,index);assert.equal(reads,1);
+  await verifyEncryptedFileChunk(local,index,encodeEncryptedChunk(chunk));
+  await assert.rejects(()=>verifyEncryptedFileChunk(local,index-1,encodeEncryptedChunk(chunk)));
+  const pull={kind:'status_file_request',fileId:manifest.fileId,revision:now,next:index,at:now};
+  assert.deepEqual(parseSocialPacket(packet(pull),now),pull);assert.equal(parseSocialPacket(packet({...pull,next:-1}),now),null);
+  assert.equal(parseSocialPacket(packet({kind:'status',status:{...status,attachment:local}}),now),null);
+});

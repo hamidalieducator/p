@@ -1,9 +1,12 @@
-import React,{useState,useRef} from 'react';
-import {MapPin,Download,ImagePlus,Trash2,Users,Link2,Check,Clock} from './PaksapIcons';
+import React,{useState,useRef,useEffect} from 'react';
+import {MapPin,Download,File,Paperclip,Trash2,Users,Link2,Check,Clock} from './PaksapIcons';
 import {MonogramAvatar} from './MonogramAvatar';
 import type {SocialFeatures} from '../hooks/useSocialFeatures';
 import type {ContactEntry} from '../types/paksap';
 import {distanceMeters,getCurrentFix,mapsUrl,currentLocationText,type GeoFix,type StatusUpdate} from '../services/socialProtocol';
+import {downloadEncryptedFile} from '../services/paksapFileTransfer';
+import {statusLocalManifest} from '../services/statusFiles';
+const formatBytes=(size:number)=>{const units=['B','KB','MB','GB','TB','PB'];const n=Math.min(units.length-1,Math.max(0,Math.floor(Math.log(Math.max(1,size))/Math.log(1024))));return (size/1024**n).toLocaleString(undefined,{maximumFractionDigits:n?2:0})+' '+units[n];};
 
 const age=(at:number)=>Math.max(0,Math.floor((Date.now()-at)/1000));
 export function LocationCard({fix,title='Shared location',live=false}:{fix:GeoFix;title?:string;live?:boolean}){
@@ -67,11 +70,40 @@ function saveStatus(status:StatusUpdate){
   else{link.href=URL.createObjectURL(new Blob([status.text],{type:'text/plain'}));link.download='paksap-update-'+status.createdAt+'.txt';}
   link.click();if(!status.photo)setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 }
-function StatusCard({name,status,own,onClear,photo}:{name:string;status:StatusUpdate;own?:boolean;onClear?:()=>void;photo?:string}){
+function StatusAttachment({social,status,peer,own}:{social:SocialFeatures;status:StatusUpdate;peer:string;own?:boolean}){
+  const manifest=status.attachment!;
+  const key=peer+':'+manifest.fileId,next=own?manifest.chunkCount:(social.fileProgress[key]||0),complete=next===manifest.chunkCount;
+  const loaded=Math.min(manifest.size,next*manifest.chunkSize),percent=Math.floor(loaded/manifest.size*100);
+  const [preview,setPreview]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+  const image=/^image\/(jpeg|png|gif|webp|avif)$/i.test(manifest.mimeType),video=/^video\/(mp4|webm|ogg|quicktime)$/i.test(manifest.mimeType),audio=/^audio\/(mpeg|mp4|ogg|wav|webm|aac)$/i.test(manifest.mimeType);
+  // Small, safe media types can be played/viewed locally. Huge media stays in
+  // encrypted chunks and is exported through the streaming download flow.
+  useEffect(()=>{
+    setPreview('');setNotice('');let stopped=false,url='';
+    if(complete&&manifest.size<=32*1024*1024&&(image||video||audio)&&!status.photo){
+      void downloadEncryptedFile(statusLocalManifest(manifest,social.owner,peer)).then(blob=>{if(!blob||stopped)return;url=URL.createObjectURL(blob);setPreview(url);}).catch(()=>{});
+    }
+    return()=>{stopped=true;if(url)URL.revokeObjectURL(url);};
+  },[complete,manifest.fileId,social.owner,peer]);
+  const save=async()=>{setBusy(true);setNotice('');try{
+    const result=await social.downloadStatusFile(peer,status,p=>setNotice('Saving · '+p+'%'));
+    setNotice(result.ok?'Download started.':result.error||'Could not save file.');
+  }finally{setBusy(false);}};
+  return <div className="ps-status-attachment">
+    {preview&&image&&<img className="ps-status-photo" src={preview} alt={manifest.name}/>}
+    {preview&&video&&<video className="ps-status-video" src={preview} controls playsInline preload="metadata"/>}
+    {preview&&audio&&<audio className="w-full" src={preview} controls preload="metadata"/>}
+    <div className="flex items-center gap-3 min-w-0"><div className="ps-status-file-icon"><File size={22}/></div><div className="min-w-0 flex-1"><p className="font-semibold break-all text-sm">{manifest.name}</p><p className="text-xs text-[var(--ps-muted)]">{formatBytes(manifest.size)} · {manifest.mimeType||'File'}</p></div></div>
+    {!complete&&<><progress className="ps-status-progress" value={loaded} max={manifest.size} aria-label="Status file download progress"/><p className="text-xs text-[var(--ps-muted)]">{formatBytes(loaded)} of {formatBytes(manifest.size)} · {percent}% · {social.fileErrors[key]||'Receiving when both devices are online'}</p></>}
+    <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs text-[var(--ps-muted)]">{complete?'Original file saved privately in Paksap':'Private transfer · resumes automatically'}</span>{complete?<button className="ps-social-secondary" disabled={busy} onClick={()=>void save()}><Download size={16}/> {busy?'Saving…':'Save to device'}</button>:<button className="ps-social-secondary" onClick={()=>social.retryStatusFile(peer)}>Retry transfer</button>}</div>
+    {notice&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice}</p>}
+  </div>;
+}
+function StatusCard({name,status,own,onClear,photo,social,peer}:{name:string;status:StatusUpdate;own?:boolean;onClear?:()=>void;photo?:string;social:SocialFeatures;peer:string}){
   return <article className="ps-status-card"><header className="flex gap-3 items-center"><div className="ps-status-avatar">{photo?<img src={photo} alt=""/>:<MonogramAvatar name={name}/>}</div><div className="flex-1 min-w-0"><h3 className="font-bold truncate">{name}</h3><p className="text-xs text-[var(--ps-muted)]">{new Date(status.createdAt).toLocaleString()}</p></div>{own&&onClear&&<button type="button" className="ps-social-secondary" onClick={onClear} aria-label="Remove my update"><Trash2 size={18}/></button>}</header>
     {status.photo&&<img src={status.photo} alt={name+"'s status photo"} className="ps-status-photo"/>}
     {status.text&&<p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{status.text}</p>}
-    <footer className="flex justify-between gap-2 flex-wrap items-center"><span className="text-xs text-[var(--ps-muted)]">Saved privately in Paksap</span><button className="ps-social-secondary" onClick={()=>saveStatus(status)}><Download size={16}/> Save to device</button></footer>
+    {status.attachment?<StatusAttachment key={status.attachment.fileId} social={social} status={status} peer={peer} own={own}/>:<footer className="flex justify-between gap-2 flex-wrap items-center"><span className="text-xs text-[var(--ps-muted)]">Saved privately in Paksap</span><button className="ps-social-secondary" onClick={()=>saveStatus(status)}><Download size={16}/> Save to device</button></footer>}
   </article>;
 }
 export function UpdatesView({social,contacts,name,photo}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string}){
@@ -80,16 +112,18 @@ export function UpdatesView({social,contacts,name,photo}:{social:SocialFeatures;
   const run=async(fn:()=>Promise<unknown>)=>{setBusy(true);setNotice('');try{await fn();}catch(e){setNotice(e instanceof Error?e.message:'Unable to save update.');}finally{setBusy(false);}};
   return <main className="paksap-settings-scroll ps-updates-page flex-1 min-w-0"><div className="ps-updates-content">
     <header className="ps-updates-header"><div><div className="ps-social-heading"><div className="ps-updates-brand"><img src="/paksap-icon-192.png?v=3" alt=""/></div><div><h1>Updates</h1><p>Moments, privately shared with your contacts.</p></div></div></div><button className="ps-social-secondary" onClick={()=>{social.sync();setNotice('Checking online contacts for updates.');}}>Refresh</button></header>
-    <section className="ps-social-card"><h2 className="font-bold text-lg">My update</h2><p className="text-sm text-[var(--ps-muted)]">Your latest text or photo stays on this device. Confirmed contacts receive a private copy when both devices are online.</p>
+    <section className="ps-social-card"><h2 className="font-bold text-lg">My update</h2><p className="text-sm text-[var(--ps-muted)]">Share text, full-resolution photos, videos, movies or any file type. Originals are encrypted on your device and synced to confirmed contacts when both devices are online.</p>
       <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void run(async()=>{await social.publishStatus(text,file);setText('');setFile(undefined);if(input.current)input.current.value='';});}}>
         <textarea aria-label="Write your update" value={text} maxLength={1000} onChange={e=>setText(e.target.value)} rows={3} className="ps-status-input" placeholder="What would you like to share?"/>
-        <input type="file" ref={input} accept="image/jpeg,image/png,image/webp,image/avif,image/heic" className="hidden" onChange={e=>setFile(e.target.files?.[0])}/>
-        <div className="flex flex-wrap items-center gap-2"><button type="button" className="ps-social-secondary" onClick={()=>input.current?.click()}><ImagePlus size={18}/> {file?file.name.slice(0,28):'Add photo'}</button>{file&&<button type="button" className="ps-social-secondary" onClick={()=>{setFile(undefined);if(input.current)input.current.value='';}}>Remove photo</button>}<button type="submit" className="ps-social-primary ml-auto" disabled={busy||!social.ready||(!text.trim()&&!file)}>Publish update</button></div>
+        <input type="file" ref={input} className="hidden" aria-label="Choose status attachment" disabled={busy} onChange={e=>setFile(e.target.files?.[0])}/>
+        <div className="flex flex-wrap items-center gap-2"><button type="button" className="ps-social-secondary" disabled={busy} onClick={()=>input.current?.click()}><Paperclip size={18}/> {file?file.name.slice(0,28):'Add file or media'}</button>{file&&<button type="button" className="ps-social-secondary" disabled={busy} onClick={()=>{setFile(undefined);if(input.current)input.current.value='';}}>Remove file</button>}<button type="submit" className="ps-social-primary ml-auto" disabled={busy||social.prepareProgress!==undefined||!social.ready||(!text.trim()&&!file)}>{busy?'Preparing…':'Publish update'}</button></div>
+        {file&&<p className="text-xs text-[var(--ps-muted)] break-all">{file.name} · {formatBytes(file.size)}</p>}
+        {social.prepareProgress!==undefined&&<><progress aria-label="Preparing encrypted update" className="ps-status-progress" value={social.prepareProgress} max={100}/><p role="status" className="text-xs text-[var(--ps-muted)]">Encrypting locally · {social.prepareProgress}%</p></>}
       </form>
       {(notice||social.notice)&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice||social.notice}</p>}
     </section>
-    {social.ownStatus&&(social.ownStatus.text||social.ownStatus.photo)&&<StatusCard name={name+' · You'} photo={photo} status={social.ownStatus} own onClear={()=>{if(confirm('Remove your update? Online contacts will receive the removal; downloaded copies cannot be recalled.'))void run(social.clearStatus);}}/>}
+    {social.ownStatus&&(social.ownStatus.text||social.ownStatus.photo||social.ownStatus.attachment)&&<StatusCard social={social} peer={social.owner} name={name+' · You'} photo={photo} status={social.ownStatus} own onClear={()=>{if(confirm('Remove your update? Online contacts will receive the removal; downloaded copies cannot be recalled.'))void run(social.clearStatus);}}/>}
     <h2 className="font-bold text-xl">Contact updates</h2>
-    {social.statuses.length?social.statuses.sort((a,b)=>b[1].createdAt-a[1].createdAt).map(([peer,status])=>{const c=contacts.find(x=>x.contactUid===peer);return c?<StatusCard key={peer} name={c.alias} status={status}/>:null;}):<div className="ps-social-card ps-empty-updates"><Users size={32}/><h3 className="font-semibold">No updates yet</h3><p className="text-sm text-[var(--ps-muted)]">When confirmed contacts publish while you're online, their updates will appear here and remain available offline.</p></div>}
+    {social.statuses.length?social.statuses.sort((a,b)=>b[1].createdAt-a[1].createdAt).map(([peer,status])=>{const c=contacts.find(x=>x.contactUid===peer);return c?<StatusCard key={peer} social={social} peer={peer} name={c.alias} status={status}/>:null;}):<div className="ps-social-card ps-empty-updates"><Users size={32}/><h3 className="font-semibold">No updates yet</h3><p className="text-sm text-[var(--ps-muted)]">When confirmed contacts publish while you're online, their updates will appear here and remain available offline.</p></div>}
   </div></main>;
 }

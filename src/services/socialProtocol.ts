@@ -1,17 +1,20 @@
 /** Signed private social packets. Live coordinates never enter durable chat history. */
 import {validProfilePicture} from './profileMedia';
+import {isStatusSourceManifest} from './statusFiles';
+import {MAX_FILE_CHUNKS,type PaksapFileManifest} from './paksapFileTransfer';
 export const SOCIAL_PREFIX='PAKSAP_SOCIAL_V1:';
 export const LIVE_LOCATION_TTL=90_000;
 export const REQUEST_TTL=180_000;
 export const SOCIAL_ENVELOPE_TTL=120_000;
 export type GeoFix={latitude:number;longitude:number;accuracy:number;at:number};
-export type StatusUpdate={revision:number;text:string;photo:string;createdAt:number};
+export type StatusUpdate={revision:number;text:string;photo:string;createdAt:number;attachment?:PaksapFileManifest};
 export type SocialPacket=
   | {kind:'location';scope:'profile'|'chat';fix:GeoFix}
   | {kind:'location_stop';scope:'profile'|'chat';at:number}
   | {kind:'location_request'|'location_accept'|'location_decline';id:string;at:number}
   | {kind:'status';status:StatusUpdate}
-  | {kind:'status_sync';at:number};
+  | {kind:'status_sync';at:number}
+  | {kind:'status_file_request';fileId:string;revision:number;next:number;at:number};
 const validTime=(n:unknown,now:number,ttl:number):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0&&n<=now+30_000&&n>=now-ttl;
 const scope=(value:unknown):value is 'profile'|'chat'=>value==='profile'||value==='chat';
 export function validFix(f:unknown):f is GeoFix{
@@ -22,7 +25,7 @@ export function validFix(f:unknown):f is GeoFix{
 export function validStatus(v:unknown):v is StatusUpdate{
   if(!v||typeof v!=='object')return false;
   const s=v as StatusUpdate;
-  return Number.isSafeInteger(s.revision)&&s.revision>0&&Number.isSafeInteger(s.createdAt)&&s.createdAt>0&&typeof s.text==='string'&&s.text.length<=1000&&validProfilePicture(s.photo,35000);
+  return Number.isSafeInteger(s.revision)&&s.revision>0&&Number.isSafeInteger(s.createdAt)&&s.createdAt>0&&typeof s.text==='string'&&s.text.length<=1000&&validProfilePicture(s.photo,35000)&&(s.attachment===undefined||isStatusSourceManifest(s.attachment));
 }
 export function parseSocialPacket(plaintext:string,now=Date.now()):SocialPacket|null{
   try{
@@ -34,7 +37,8 @@ export function parseSocialPacket(plaintext:string,now=Date.now()):SocialPacket|
       case 'location_stop':return scope(p.scope)&&validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:p.kind,scope:p.scope,at:p.at}:null;
       case 'location_request':case 'location_accept':case 'location_decline':
         return typeof p.id==='string'&&/^[a-f0-9-]{36}$/i.test(p.id)&&validTime(p.at,now,REQUEST_TTL)?{kind:p.kind,id:p.id,at:p.at}:null;
-      case 'status':return validStatus(p.status)&&p.status.revision<=now+300_000&&p.status.createdAt<=now+300_000?{kind:'status',status:{revision:p.status.revision,createdAt:p.status.createdAt,text:p.status.text,photo:p.status.photo}}:null;
+      case 'status':return validStatus(p.status)&&p.status.revision<=now+300_000&&p.status.createdAt<=now+300_000?{kind:'status',status:{revision:p.status.revision,createdAt:p.status.createdAt,text:p.status.text,photo:p.status.photo,...(p.status.attachment?{attachment:p.status.attachment}:{})}}:null;
+      case 'status_file_request':return typeof p.fileId==='string'&&/^[A-Za-z0-9_-]{20,32}$/.test(p.fileId)&&Number.isSafeInteger(p.revision)&&p.revision>0&&Number.isSafeInteger(p.next)&&p.next>=0&&p.next<MAX_FILE_CHUNKS&&validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:p.kind,fileId:p.fileId,revision:p.revision,next:p.next,at:p.at}:null;
       case 'status_sync':return validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:'status_sync',at:p.at}:null;
       default:return null;
     }

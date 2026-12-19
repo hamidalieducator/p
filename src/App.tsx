@@ -121,7 +121,7 @@ function parseVoiceMessagePayload(plaintext: string): { mimeType: string; data: 
 
 function PaksapWorkspace() {
   const engine = usePaksapEngine();
-  const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial});
+  const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial,registerIncomingStatusFile:engine.registerIncomingStatusFile,transmitStatusFile:engine.transmitStatusFile,downloadFile:engine.downloadFile});
   const [showLocation,setShowLocation]=useState(false);
   useEffect(()=>{setShowLocation(false);},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
 
@@ -1527,7 +1527,7 @@ function PaksapWorkspace() {
                       onClick={() => {setEmojiOpen(false);fileInputRef.current?.click();}}
                       disabled={isSending || isRecordingVoice}
                       aria-label="Attach file"
-                      title="Attach any file type (up to 1 TB, depending on free storage)"
+                      title="Attach any file type (limited by available device storage)"
                       className="paksap-composer-tool w-10 h-11 shrink-0 rounded-lg flex items-center justify-center bg-[#2A3942] text-[#E9EDEF] hover:bg-[#354751] disabled:opacity-40"
                     >
                       <Paperclip className="w-5 h-5" />

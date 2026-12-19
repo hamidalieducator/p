@@ -11,16 +11,17 @@ export const LEGACY_MAX_FILE_BYTES = 6000 * FILE_CHUNK_BYTES;
 export const HASHED_MANIFEST_MAX_BYTES = 5 * 1024 ** 3;
 // V2 uses AEAD-authenticated chunks without a per-chunk hash array, keeping
 // the signed descriptor small regardless of size. Device quota is the usual
-// limiting factor; a 1 TiB safety ceiling bounds abuse and counter use.
-export const MAX_FILE_BYTES = 1024 ** 4;
+// limiting factor. The only numeric ceiling is the 32-bit AES-GCM chunk
+// nonce counter (2 PiB with 512 KiB chunks), not an upload policy.
 export const LARGE_FILE_CHUNK_BYTES = 512 * 1024;
+export const MAX_FILE_BYTES = 2 ** 32 * LARGE_FILE_CHUNK_BYTES;
 export const MAX_FILE_CHUNKS = Math.ceil(MAX_FILE_BYTES / LARGE_FILE_CHUNK_BYTES);
 export const MAX_ENCRYPTED_CHUNK_BYTES = LARGE_FILE_CHUNK_BYTES + 16;
 const MAX_ENCODED_CHUNK_CHARS = Math.ceil(MAX_ENCRYPTED_CHUNK_BYTES * 4 / 3);
 
 export function fileChunkSize(size: number): number {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error('The selected file is empty or invalid.');
-  if (size > MAX_FILE_BYTES) throw new Error('Maximum file size is 1 TB. Available device storage may be lower.');
+  if (size > MAX_FILE_BYTES) throw new Error('The file exceeds the encrypted chunk counter address space.');
   return size > LEGACY_MAX_FILE_BYTES ? LARGE_FILE_CHUNK_BYTES : FILE_CHUNK_BYTES;
 }
 const FILE_DB_NAME = 'paksap-p2p-files-v1';
@@ -107,7 +108,7 @@ function txDone(tx: IDBTransaction): Promise<void> {
 }
 
 export async function createEncryptedFileManifest(args: {
-  file: File; conversationId: string; senderUid: string; recipientUid: string; onProgress?: (percent: number) => void;
+  file: File; conversationId: string; senderUid: string; recipientUid: string; onProgress?: (percent: number) => void; compact?: boolean;
 }): Promise<PaksapFileManifest> {
   const { file, conversationId, senderUid, recipientUid, onProgress } = args;
   const chunkSize = fileChunkSize(file?.size);
@@ -118,7 +119,7 @@ export async function createEncryptedFileManifest(args: {
   const key = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const chunkCount = Math.ceil(file.size / chunkSize);
   const chunkHashes: string[] = [];
-  const version = file.size <= HASHED_MANIFEST_MAX_BYTES ? 1 : 2;
+  const version = !args.compact && file.size <= HASHED_MANIFEST_MAX_BYTES ? 1 : 2;
   for (let index = 0; version === 1 && index < chunkCount; index++) {
     const start = index * chunkSize;
     const bytes = await file.slice(start, Math.min(file.size, start + chunkSize)).arrayBuffer();
@@ -282,7 +283,7 @@ export function isValidFileManifest(manifest: PaksapFileManifest): boolean {
       manifest.chunkSize !== (manifest.size > LEGACY_MAX_FILE_BYTES ? LARGE_FILE_CHUNK_BYTES : FILE_CHUNK_BYTES) ||
       !Number.isSafeInteger(manifest.chunkCount) || manifest.chunkCount < 1 || manifest.chunkCount > MAX_FILE_CHUNKS ||
       manifest.chunkCount !== Math.ceil(manifest.size / manifest.chunkSize) ||
-      (!Array.isArray(manifest.chunkHashes) || (manifest.version===1 ? (manifest.size>HASHED_MANIFEST_MAX_BYTES || manifest.chunkHashes.length !== manifest.chunkCount || manifest.chunkHashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) : (manifest.size<=HASHED_MANIFEST_MAX_BYTES || manifest.chunkHashes.length!==0))) ||
+      (!Array.isArray(manifest.chunkHashes) || (manifest.version===1 ? (manifest.size>HASHED_MANIFEST_MAX_BYTES || manifest.chunkHashes.length !== manifest.chunkCount || manifest.chunkHashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) : (manifest.chunkHashes.length!==0))) ||
       typeof manifest.storagePath !== 'string' ||
       manifest.storagePath.length > 512 ||
       !/^conversations\/[A-Za-z0-9_-]{1,128}\/files\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{20,32}$/.test(manifest.storagePath) ||

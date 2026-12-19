@@ -1,3 +1,4 @@
+import {isStatusSourceManifest,statusSourceConversation} from '../services/statusFiles';
 import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,type SocialPacket} from '../services/socialProtocol';
 import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
@@ -122,6 +123,8 @@ export function usePaksapEngine() {
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
   const socialListeners=useRef(new Set<(owner:string,peer:string,packet:SocialPacket)=>void>());
   const subscribeSocial=useCallback((listener:(owner:string,peer:string,packet:SocialPacket)=>void)=>{socialListeners.current.add(listener);return ()=>{socialListeners.current.delete(listener);};},[]);
+  const incomingStatusFileRef=useRef<((owner:string,peer:string,fileId:string)=>PaksapFileManifest|undefined)|null>(null);
+  const registerIncomingStatusFile=useCallback((resolve:(owner:string,peer:string,fileId:string)=>PaksapFileManifest|undefined)=>{incomingStatusFileRef.current=resolve;return ()=>{if(incomingStatusFileRef.current===resolve)incomingStatusFileRef.current=null;};},[]);
   const [privateSettings, setPrivateSettings] = useState<UserPrivateSettings | null>(null);
   const [isAppLocked, setIsAppLocked] = useState(false);
 
@@ -964,6 +967,20 @@ export function usePaksapEngine() {
           !Number.isSafeInteger(chunkCount) || chunkCount < 1 || chunkCount > MAX_FILE_CHUNKS || index >= chunkCount || typeof packet.data !== 'string') return;
       try {
         const generation=fileReceiveGenerationRef.current;
+        // A status attachment is authorized by its current signed, cached status,
+        // never by the untrusted chunk metadata. Keep its bytes outside chat history.
+        const statusManifest=incomingStatusFileRef.current?.(ownerUid,peerUid,fileId);
+        if(statusManifest){
+          if(sendSessionRef.current.locked||statusManifest.chunkCount!==chunkCount)return;
+          await verifyEncryptedFileChunk(statusManifest,index,packet.data);
+          if(generation!==fileReceiveGenerationRef.current||activeUidRef.current!==ownerUid||sendSessionRef.current.locked||blockedUidSetRef.current.has(peerUid)||deletedPeerRef.current.has(peerUid)||!incomingStatusFileRef.current?.(ownerUid,peerUid,fileId))return;
+          await storeEncryptedFileChunk({conversationId:statusManifest.storagePath.split('/')[1],fileId,index,chunkCount,data:packet.data});
+          if(generation!==fileReceiveGenerationRef.current||activeUidRef.current!==ownerUid||!incomingStatusFileRef.current?.(ownerUid,peerUid,fileId))return;
+          const ack={kind:'paksap:file-ack:v1',fileId,index} satisfies PaksapP2PPacket;
+          if(!viaRelay&&transport?.isConnected(peerUid))transport.send(peerUid,ack);
+          else if(wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)wsRef.current.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet:ack}));
+          return;
+        }
         const cache=incomingFileManifestsRef.current;
         const cacheKey=ownerUid+':'+peerUid+':'+fileId;
         const now=Date.now();
@@ -2244,11 +2261,12 @@ export function usePaksapEngine() {
     progressStart = 0,
     progressSpan = 100,
     preferRelay = false,
+    status?:{startIndex:number;sourceConversationId:string;guard:()=>boolean},
   ) => {
-    let startIndex=0;
+    let startIndex=status?.startIndex??0;
     // Ask the currently connected receiving device for its persisted prefix
     // rather than assuming another device has the same chunks.
-    if(!preferRelay&&transport.isConnected(peerUid)){
+    if(!status&&!preferRelay&&transport.isConnected(peerUid)){
       const requestId=crypto.randomUUID();
       startIndex=await new Promise<number>(resolve=>{
         const timer=window.setTimeout(()=>{fileResumeRef.current.delete(requestId);resolve(0);},2000);
@@ -2262,8 +2280,8 @@ export function usePaksapEngine() {
     let completedBytes = Math.min(manifest.size,startIndex*manifest.chunkSize);
     onProgress?.(progressStart);
     for (let index = startIndex; index < manifest.chunkCount; index++) {
-      if (activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) throw new Error('Transfer stopped. The encrypted file is saved locally.');
-      const encrypted = await readEncryptedFileChunk(conversationId, manifest.fileId, index);
+      if ((status&&!status.guard()) || activeUidRef.current !== senderUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) throw new Error('Transfer stopped. The encrypted file is saved locally.');
+      const encrypted = await readEncryptedFileChunk(status?.sourceConversationId??conversationId, manifest.fileId, index);
       const data = encodeEncryptedChunk(encrypted);
       const packet: PaksapP2PPacket = {
         kind: 'paksap:file-chunk:v1', conversationId, senderUid, recipientUid,
@@ -2286,7 +2304,7 @@ export function usePaksapEngine() {
         try {
           const socket=wsRef.current;
           const relay=manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
-          if(relay&&(preferRelay||attempt>0||!transport.isConnected(peerUid)))socket.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet}));
+          if(relay&&(preferRelay||attempt>0||!transport.isConnected(peerUid))){if(status)await new Promise(r=>setTimeout(r,65));if(status&&!status.guard())throw Error('Status sharing stopped.');socket.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet}));}
           else if(transport.isConnected(peerUid))await transport.sendWithBackpressure(peerUid, packet);
           else throw new Error('Waiting for the recipient to reconnect.');
           await ack;
@@ -2302,6 +2320,22 @@ export function usePaksapEngine() {
       onProgress?.(Math.min(99, progressStart + Math.round((completedBytes / manifest.size) * progressSpan)));
     }
     onProgress?.(100);
+  };
+
+  // Status pulls supply their verified, locally persisted prefix; send the same
+  // source ciphertext to each confirmed contact without duplicating the file.
+  const transmitStatusFile=async(peer:string,manifest:PaksapFileManifest,next:number,guard:()=>boolean)=>{
+    const owner=activeUidRef.current,session=sendSessionRef.current,transport=p2pTransportRef.current;
+    if(!owner||!transport||!isStatusSourceManifest(manifest,owner)||!Number.isSafeInteger(next)||next<0||next>=manifest.chunkCount)return false;
+    const current=()=>guard()&&activeUidRef.current===owner&&session===sendSessionRef.current&&!session.locked&&p2pTransportRef.current===transport&&contactsRef.current.some(c=>c.contactUid===peer&&!c.outboundUnconfirmed&&!isPendingContact(c))&&!blockedUidSetRef.current.has(peer)&&!deletedPeerRef.current.has(peer);
+    if(!current())return false;
+    const small=manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&manifest.chunkSize<=128*1024;
+    if(!small&&!transport.isConnected(peer)){
+      void transport.connect(peer).catch(()=>{});
+      for(let i=0;i<40&&current()&&!transport.isConnected(peer);i++)await new Promise(r=>setTimeout(r,300));
+      if(!current()||!transport.isConnected(peer))return false;
+    }
+    try{await transmitStoredFileChunks(manifest,getDeterministicConvId(owner,peer),owner,peer,peer,transport,undefined,0,100,small&&!transport.isConnected(peer),{startIndex:next,sourceConversationId:statusSourceConversation(owner),guard:current});return true;}catch{return false;}
   };
 
   const markFileTransferComplete = async (conversationId: string, ownerUid: string, messageId: string) => {
@@ -3685,7 +3719,7 @@ export function usePaksapEngine() {
     callStats,
     signOut,
     addContactByCode,
-    sendMessage,sendSocial,subscribeSocial,reactToMessage,editTextMessage,
+    sendMessage,sendSocial,subscribeSocial,registerIncomingStatusFile,transmitStatusFile,reactToMessage,editTextMessage,
     sendFile,
     resumeFileTransfer,withdrawVoiceNote,retryMessage,
     downloadFile,

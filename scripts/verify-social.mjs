@@ -68,8 +68,25 @@ try {
  await a.eval(`(async()=>{const c=document.createElement('canvas');c.width=90;c.height=60;const ctx=c.getContext('2d');ctx.fillStyle='#0b68be';ctx.fillRect(0,0,90,60);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg'));const input=document.querySelector('.ps-updates-page input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File([blob],'fixture.jpg',{type:'image/jpeg'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
  await textClick(a,'Publish update');await until(()=>b.eval('!!document.querySelector(".ps-status-photo")'),'received JPEG status');
  check(await b.eval('document.querySelector(".ps-status-photo").src.startsWith("data:image/jpeg;base64,")'),'Encrypted photo update received');
- await b.eval(`(()=>{const old=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){window.paksapExport={name:this.download,src:this.href};};try{[...document.querySelectorAll('.ps-status-card button')].find(x=>x.textContent.includes('Save to device')).click();}finally{HTMLAnchorElement.prototype.click=old;}return true;})()`);
- check(await b.eval('window.paksapExport?.name.endsWith(".jpg")&&window.paksapExport?.src.startsWith("data:image/jpeg;base64,")'),'Explicit photo download prepared');
+ await until(()=>has(b,'Original file saved privately in Paksap'),'JPEG original transfer completed');
+ // Intercept the streaming save API, not the compressed thumbnail. Verify the
+ // export writes the original selected JPEG bytes through the real decryptor.
+ await b.eval(`(()=>{window.paksapExport={size:0,name:'',closed:false};window.showSaveFilePicker=async opts=>{window.paksapExport.name=opts.suggestedName;return{createWritable:async()=>({write:async bytes=>{window.paksapExport.size+=bytes.byteLength;},close:async()=>{window.paksapExport.closed=true;}})}};return true;})()`);
+ await textClick(b,'Save to device');await until(()=>b.eval('window.paksapExport.closed'),'JPEG export writer closed');
+ check(await b.eval('window.paksapExport.name=== "fixture.jpg" && window.paksapExport.size>0'),'Original photo explicitly exported');
+ // Synthetic binary file exceeds the old 20 MB limit. Both browser profiles
+ // transfer and persist all bytes. No cloud/object-storage upload is used.
+ await a.eval(`(()=>{const data=new Uint8Array(21*1024*1024);data.fill(47);data[0]=31;data[data.length-1]=99;const input=document.querySelector('.ps-updates-page input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File([data],'test-movie.mp4',{type:'video/mp4'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
+ await textClick(a,'Publish update');await until(()=>has(a,'test-movie.mp4'),'21 MiB status published',60000);
+ await until(()=>has(b,'test-movie.mp4'),'21 MiB status metadata received',60000);
+ await until(()=>b.eval(`(()=>{const p=document.querySelector('[aria-label="Status file download progress"]');return !!p&&p.value>0&&p.value<p.max;})()`),'partial status file received',60000);
+ // Stop the recipient mid-transfer; the source must recover using the durable
+ // prefix after the new browser session reconnects rather than losing bytes.
+ await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reloaded mid-transfer');await click(b,'[data-nav=updates]');
+ await until(()=>has(b,'Original file saved privately in Paksap'),'21 MiB resumed encrypted transfer',150000);
+ console.log('Interrupted status transfer resumed: PASS');
+ check(await b.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),f=await import('/src/services/paksapFileTransfer.ts'),s=await import('/src/services/statusFiles.ts'),u=await a.restoreOwnedUser(),id='owned-vault:social:'+u.uid,rows=await h.readLocalMessages(id,u.uid),[peer,status]=Object.entries(rows[0].payload.statuses).find(([p,v])=>v.attachment?.name==='test-movie.mp4'),m=s.statusLocalManifest(status.attachment,u.uid,peer);let total=0,valid=true;for await(const bytes of f.decryptedFileChunks(m)){for(let i=0;i<bytes.length;i++){const absolute=total+i;if(bytes[i]!== (absolute===0?31:absolute===21*1024*1024-1?99:47))valid=false;}total+=bytes.length;}return total===21*1024*1024&&valid;})()`),'21 MiB recipient bytes match original');
+ await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload after large file');await click(b,'[data-nav=updates]');await until(()=>has(b,'Original file saved privately in Paksap'),'Status attachment stays cached after reload');console.log('Large attachment persisted offline: PASS');
  await click(a,'[data-nav=settings]');await until(()=>a.eval('!!document.querySelector("[aria-label=\\"Live location privacy\\"] [role=switch]")'),'location settings');
  await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>has(a,'Your live profile location'),'own location');
  await click(b,'[data-nav=chats]');await until(()=>b.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.includes('Alpha Fixture'))`),'contact list');

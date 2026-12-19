@@ -20,7 +20,7 @@ test('sender transfers encrypted chunks over DataChannel and persists them local
   assert.match(hook, /kind: 'paksap:file-ack:v1'/);
   assert.match(hook, /sendWithBackpressure\(peerUid, packet\)/);
   assert.match(hook, /const resumeFileTransfer = async/);
-  assert.match(hook, /readEncryptedFileChunk\(conversationId, manifest\.fileId, index\)/);
+  assert.match(hook, /readEncryptedFileChunk\(status\?\.sourceConversationId\?\?conversationId, manifest\.fileId, index\)/);
 });
 
 test('file sender does not write attachment messages to Firestore or persist them in a server mailbox', () => {
@@ -183,11 +183,11 @@ test('5 GB boundary is accepted without enlarging the 1 MiB message transport or
   const opened=await decryptMessageEnvelope({senderUid:'alice',recipientUid:'bob',...encrypted,myIdentity:recipient,senderIdentitySignPub:sender.identitySignPub});
   assert.equal(opened.verifiedSignature,true);assert.equal(opened.plaintext,plaintext);
   await assert.rejects(()=>downloadEncryptedFile(manifest),/streaming download/);
-  const oversize={size:1024**4+1,slice(){throw Error('Oversized file was read');}} as unknown as File;
-  await assert.rejects(()=>createEncryptedFileManifest({file:oversize,conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob'}),/1 TB/);
+  const oversize={size:2**32*LARGE_FILE_CHUNK_BYTES+1,slice(){throw Error('Oversized file was read');}} as unknown as File;
+  await assert.rejects(()=>createEncryptedFileManifest({file:oversize,conversationId:'alice_bob',senderUid:'alice',recipientUid:'bob'}),/chunk counter/);
 });
 
-test('10 GiB and 1 TiB descriptors stay compact; authenticated final chunk rejects tampering and wrong addresses',async()=>{
+test('10 GiB and protocol-address-space descriptors stay compact; authenticated final chunk rejects tampering and wrong addresses',async()=>{
   const {createEncryptedFileManifest,encryptFileChunk,verifyEncryptedFileChunk,encodeEncryptedChunk,isValidFileManifest,MAX_FILE_BYTES,LARGE_FILE_CHUNK_BYTES,fileChunkSize}=await import('../src/services/paksapFileTransfer');
   for(const size of [10*1024**3,MAX_FILE_BYTES]){
     let reads=0;
@@ -203,5 +203,5 @@ test('10 GiB and 1 TiB descriptors stay compact; authenticated final chunk rejec
     assert.equal(isValidFileManifest({...m,size:MAX_FILE_BYTES+1}),false);
     assert.equal(isValidFileManifest({...m,version:1}),false);
   }
-  assert.throws(()=>fileChunkSize(MAX_FILE_BYTES+1),/1 TB/);
+  assert.throws(()=>fileChunkSize(MAX_FILE_BYTES+1),/chunk counter/);
 });
