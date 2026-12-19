@@ -121,7 +121,17 @@ test('launcher prefers transparent faceted mark on platforms that permit it; App
   const manifest=JSON.parse(read('public/manifest.webmanifest'));
   assert.equal(manifest.id,'/');assert.equal(manifest.icons.length,2);assert.ok(manifest.icons.every((icon:{src:string;purpose:string})=>icon.purpose==='any'&&icon.src.endsWith('?v=3')));
   assert.doesNotMatch(read('android/app/src/main/AndroidManifest.xml'),/android:roundIcon/);
-  assert.match(read('index.html'),/apple-touch-icon.*paksap-maskable-512.png\?v=3/);
+  for (const [size,name] of [[180,'apple-touch-icon.png'],[167,'apple-touch-icon-167x167.png'],[152,'apple-touch-icon-152x152.png']] as const) {
+    const png=readFileSync(new URL('../public/'+name,import.meta.url));
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.equal(png.readUInt32BE(16),size);
+    assert.equal(png.readUInt32BE(20),size);
+    assert.equal(png[25],2,'Apple icon must be opaque RGB');
+    for (const page of ['index.html','public/downloads.html']) {
+      assert.ok(read(page).includes('rel="apple-touch-icon" sizes="'+size+'x'+size+'" href="/'+name+'?v=1"'));
+    }
+    assert.ok(read('scripts/build-offline-shell.mjs').includes("'"+name+"'"));
+  }
   assert.match(read('windows/Paksap.Desktop/Paksap.Desktop.csproj'),/ApplicationIcon>paksap.ico/);
   assert.match(read('windows/Paksap.Desktop/MainWindow.xaml'),/Icon="paksap.ico"/);
   assert.doesNotMatch(read('android/app/src/main/res/values/colors.xml'),/#00A884/i);
