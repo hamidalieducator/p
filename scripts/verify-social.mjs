@@ -30,6 +30,7 @@ async function launch(name,lat,lon){
 }
 const click=(b,selector)=>b.eval(`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length);if(!e)throw Error('missing '+${JSON.stringify(selector)});e.click();return true})()`);
 const textClick=(b,text,within='document')=>b.eval(`(()=>{const e=[...${within}.querySelectorAll('button')].find(e=>e.getClientRects().length&&e.textContent.trim()===${JSON.stringify(text)});if(!e)throw Error('Missing button '+${JSON.stringify(text)});e.click();return true})()`);
+async function reload(b,ignoreCache=false){const before=await b.eval('performance.timeOrigin');await b.send('Page.reload',{ignoreCache});await until(()=>b.eval(`performance.timeOrigin!==${before}&&!!document.querySelector(".paksap-workspace-header")`),'new signed-in document');}
 const has=(b,text)=>b.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
 try {
  process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_COUNTER_DB=join(tmp,'counter.sqlite');process.env.PAKSAP_ID_ISSUER_SECRET='browser-test-fixture-only-issuer-secret-1234';process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
@@ -58,8 +59,10 @@ try {
  for(const width of [280,320,390,768,960,1440]){
    await a.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
    await click(a,'[data-nav=updates]');await until(()=>has(a,'My update'),'updates page');
-   const good=await a.eval(`(()=>{const page=document.querySelector('.ps-updates-page'),nav=[...document.querySelectorAll('[data-nav]')].filter(n=>n.getClientRects().length);return page.scrollWidth<=page.clientWidth+1&&nav.length===6&&nav.every(n=>n.getBoundingClientRect().right<=innerWidth+1)})()`);
-   check(good,'Updates layout at '+width+' px');await click(a,'[data-nav=chats]');
+   const layout=await a.eval(`(()=>{const page=document.querySelector('.ps-updates-page'),nav=[...document.querySelectorAll('[data-nav]')].filter(n=>n.getClientRects().length);return {scroll:page.scrollWidth,client:page.clientWidth,nav:nav.map(n=>({id:n.dataset.nav,right:n.getBoundingClientRect().right})),width:innerWidth}})()`);
+   check(layout.scroll<=layout.client+1&&layout.nav.length===6&&layout.nav.every(n=>n.right<=layout.width+1),'Updates layout at '+width+' px '+JSON.stringify(layout));
+   await textClick(a,'Watch Reels');await until(()=>has(a,'Discover reels'),'separate Reels screen');check(await a.eval(`(()=>{const p=document.querySelector('.ps-reel-page');return p.scrollWidth<=p.clientWidth+1})()`),'Reels layout at '+width+' px');await click(a,'[aria-label="Back to Updates"]');await until(()=>has(a,'My update'),'return to updates');
+   await click(a,'[data-nav=chats]');
  }
  await a.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
  if(process.env.PAKSAP_TEST_LOCATION_ONLY!=='1'){
@@ -67,7 +70,7 @@ try {
  await a.eval(`(()=>{let el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'Hello from Alpha!');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
  await textClick(a,'Publish update');await until(()=>has(a,'Hello from Alpha!'),'own saved update');await until(()=>has(b,'Hello from Alpha!'),'received update');
  check(await b.eval(`(async()=>{const api=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),u=await api.restoreOwnedUser(),id='owned-vault:social:'+u.uid;const rows=await h.readLocalMessages(id,u.uid);return JSON.stringify(rows).includes('Hello from Alpha!')})()`),'Received update cached on recipient device');
- await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload');
+ await reload(b,true);await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload');
  await click(b,'[data-nav=updates]');await until(()=>has(b,'Hello from Alpha!'),'cached update after reload');console.log('Status persisted across reload: PASS');
  // A real synthetic JPEG exercises preparation, encrypted photo sync, and explicit export.
  await a.eval(`(async()=>{const c=document.createElement('canvas');c.width=90;c.height=60;const ctx=c.getContext('2d');ctx.fillStyle='#0b68be';ctx.fillRect(0,0,90,60);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg'));const input=document.querySelector('.ps-updates-page input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File([blob],'fixture.jpg',{type:'image/jpeg'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
@@ -87,11 +90,11 @@ try {
  await until(()=>b.eval(`(()=>{const p=document.querySelector('[aria-label="Status file download progress"]');return !!p&&p.value>0&&p.value<p.max;})()`),'partial status file received',60000);
  // Stop the recipient mid-transfer; the source must recover using the durable
  // prefix after the new browser session reconnects rather than losing bytes.
- await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reloaded mid-transfer');await click(b,'[data-nav=updates]');
+ await reload(b,true);await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reloaded mid-transfer');await click(b,'[data-nav=updates]');
  await until(()=>has(b,'Original file saved privately in Paksap'),'21 MiB resumed encrypted transfer',150000);
  console.log('Interrupted status transfer resumed: PASS');
  check(await b.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),f=await import('/src/services/paksapFileTransfer.ts'),s=await import('/src/services/statusFiles.ts'),u=await a.restoreOwnedUser(),id='owned-vault:social:'+u.uid,rows=await h.readLocalMessages(id,u.uid),[peer,status]=Object.entries(rows[0].payload.statuses).find(([p,v])=>v.attachment?.name==='test-movie.mp4'),m=s.statusLocalManifest(status.attachment,u.uid,peer);let total=0,valid=true;for await(const bytes of f.decryptedFileChunks(m)){for(let i=0;i<bytes.length;i++){const absolute=total+i;if(bytes[i]!== (absolute===0?31:absolute===21*1024*1024-1?99:47))valid=false;}total+=bytes.length;}return total===21*1024*1024&&valid;})()`),'21 MiB recipient bytes match original');
- await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload after large file');await click(b,'[data-nav=updates]');await until(()=>has(b,'Original file saved privately in Paksap'),'Status attachment stays cached after reload');console.log('Large attachment persisted offline: PASS');
+ await reload(b,true);await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload after large file');await click(b,'[data-nav=updates]');await until(()=>has(b,'Original file saved privately in Paksap'),'Status attachment stays cached after reload');console.log('Large attachment persisted offline: PASS');
  }
  await click(a,'[data-nav=settings]');await until(()=>a.eval('!!document.querySelector("[aria-label=\\"Live location privacy\\"] [role=switch]")'),'location settings');
  await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>has(a,'Your live profile location'),'own location');

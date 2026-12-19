@@ -361,6 +361,7 @@ function PaksapWorkspace() {
     if(selectingMessages){setSelectingMessages(false);setSelectedMessageIds([]);return true;}
     if(selectingContacts){setSelectingContacts(false);setSelectedContacts([]);return true;}
     if(chatSearchOpen){setChatSearchOpen(false);setChatSearch('');return true;}
+    if(navTab==='reels'){setNavTab('updates');return true;}
     if(navTab==='settings'){resetHome();return true;}
     if(isRecordingVoice){setActionStatus('Finish or cancel your voice recording before leaving the chat.');return true;}
     if(mobileShowChat){setMobileShowChat(false);return true;}
@@ -745,7 +746,6 @@ function PaksapWorkspace() {
   const liveSharingActive=social.enabled||Object.keys(social.shares).length>0;
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'reels', label: 'Reels', icon: <Clapperboard className="w-5 h-5" /> },
     { id: 'updates', label: 'Updates', icon: <CircleDashed className="w-5 h-5" /> },
     { id: 'calls', label: 'Calls', icon: <PhoneCall className="w-5 h-5" /> },
     { id: 'contacts', label: 'Contacts', icon: <Users className="w-5 h-5" /> },
@@ -769,7 +769,7 @@ function PaksapWorkspace() {
 
           <nav className="flex flex-col items-center gap-2 w-full px-2">
             {navItems.map((item) => {
-              const active = navTab === item.id;
+              const active = navTab === item.id || (navTab==='reels'&&item.id==='updates');
               return (
                 <button
                   key={item.id}
@@ -830,7 +830,7 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'reels' ? <ReelPanel reels={reels}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<><a href="https://chatgpt.com/" target="_blank" rel="noreferrer" className="ps-social-secondary">Open ChatGPT (your own account)</a><button className="ps-social-primary" onClick={()=>setNavTab('reels')}><Clapperboard size={18}/> Watch Reels</button><PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
+      {navTab === 'reels' ? <ReelPanel reels={reels} onBack={()=>setNavTab('updates')}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<><a href="https://chatgpt.com/" target="_blank" rel="noreferrer" className="ps-social-secondary">Open ChatGPT (your own account)</a><button className="ps-social-primary" onClick={()=>setNavTab('reels')}><Clapperboard size={18}/> Watch Reels</button><PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
         if(engine.blockedUidSet.has(listing.uid))return {ok:false,error:'Unblock this contact before opening the chat.'};
         const existing=engine.contacts.find(c=>c.contactUid===listing.uid);
         const result=existing?(engine.setActivePeerUid(existing.contactUid),{ok:true}):await engine.addContactByCode(listing.code);
@@ -1665,7 +1665,7 @@ function PaksapWorkspace() {
       {(!mobileShowChat || navTab === 'settings'||navTab==='updates'||navTab==='reels') && (
         <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-6">
           {navItems.map((item) => {
-            const active = navTab === item.id;
+            const active = navTab === item.id || (navTab==='reels'&&item.id==='updates');
             return (
               <button
                 key={item.id}

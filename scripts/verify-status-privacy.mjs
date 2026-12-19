@@ -32,6 +32,7 @@ async function launch(name,lat,lon){
 }
 const click=(b,selector)=>b.eval(`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length);if(!e)throw Error('missing '+${JSON.stringify(selector)});e.click();return true})()`);
 const textClick=(b,text,within='document')=>b.eval(`(()=>{const e=[...${within}.querySelectorAll('button')].find(e=>e.getClientRects().length&&e.textContent.trim()===${JSON.stringify(text)});if(!e)throw Error('Missing button '+${JSON.stringify(text)});e.click();return true})()`);
+async function reload(b,ignoreCache=false){const before=await b.eval('performance.timeOrigin');await b.send('Page.reload',{ignoreCache});await until(()=>b.eval(`performance.timeOrigin!==${before}&&!!document.querySelector(".paksap-workspace-header")`),'new signed-in document');}
 const has=(b,text)=>b.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
 try {
  process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_COUNTER_DB=join(tmp,'counter.sqlite');process.env.PAKSAP_ID_ISSUER_SECRET='browser-test-fixture-only-issuer-secret-1234';process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
@@ -107,7 +108,7 @@ try {
  await until(async()=>!(await has(b,'Public original attachment fixture')),'nobody removes current contact status',45000);check(true,'Nobody removes status from previously authorized reachable contact');
  await publish(a,'Private owner only fixture');await sleep(1500);
  check(!(await has(b,'Private owner only fixture'))&&!(await has(c,'Private owner only fixture')),'Private publication stays on owner device');
- await a.send('Page.reload',{ignoreCache:false});await until(()=>a.eval('!!document.querySelector(".paksap-workspace-header")'),'privacy reload');
+ await reload(a);await until(()=>a.eval('!!document.querySelector(".paksap-workspace-header")'),'privacy reload');
  await click(a,'[data-nav=settings]');await until(()=>a.eval(`document.querySelector('[aria-label="Status privacy"]')?.value==="nobody"`),'privacy persists');
  check(true,'Policy persisted on the owner device across reload');
  // End-to-end browser workflow: personal accounts are not promoted until a
