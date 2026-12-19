@@ -6,6 +6,11 @@ export function canRelayEnvelope(e: { msgType?: unknown; ciphertext?: unknown })
   const limit = (e.msgType === 'text' || e.msgType === 'group_update' || e.msgType === 'profile_media' || e.msgType === 'message_control' || e.msgType === 'social_update' || e.msgType === 'status_update') ? 85000 : e.msgType === 'voice_note' ? 700000 : e.msgType === 'file' ? 48000 : 0;
   return typeof e.ciphertext === 'string' && e.ciphertext.length > 0 && e.ciphertext.length <= limit;
 }
+// Device-only deployments may forward small authenticated encrypted messages
+// while both devices are connected. They are never queued or stored on the server.
+export function canRelayDeviceMessage(e: {msgType?:unknown;ciphertext?:unknown}):boolean {
+  return (e.msgType==='text'||e.msgType==='voice_note')&&canRelayEnvelope(e);
+}
 export function isLiveFilePacket(value: unknown, sender: string, recipient: string): boolean {
   if (!value || typeof value !== 'object') return false;
   const p = value as Record<string, unknown>;

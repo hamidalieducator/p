@@ -15,7 +15,7 @@ import {isReelAuthorReady,isStatusCategory,validReelDuration,reelKey,reelSearchM
 import { DeviceTransferRooms } from './src/server/deviceTransferRooms.ts';
 import { GroupCallRooms } from './src/server/groupCallRooms.ts';
 import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
-import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
+import { canRelayDeviceMessage, canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
 import { type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
 import { DeviceOnlyAccountStore } from './src/server/deviceOnlyAccountStore.ts';
 import { InMemoryPairingStorage } from './src/server/inMemoryPairingStorage.ts';
@@ -786,7 +786,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       // plaintext accepted. Sender keeps its local outbox until a peer receipt.
       if(type==='chat:live-envelope'){
         const e=msg.envelope as Record<string,unknown>|undefined;
-        if(deviceOnly&&e?.msgType!=='status_update'&&e?.msgType!=='social_update')return;
+        if(deviceOnly&&e?.msgType!=='status_update'&&e?.msgType!=='social_update'&&(!e||!canRelayDeviceMessage(e)))return;
         if(!e||typeof e!=='object'||e.senderUid!==senderUid||e.recipientUid!==targetUid||
             !canRelayEnvelope(e)||e.status!=='sent'||typeof e.id!=='string'||!ID_REGEX.test(e.id)||
             !['iv','ephemeralPub','signature'].every(k=>typeof e[k]==='string'&&(e[k] as string).length>0&&(e[k] as string).length<=512)||

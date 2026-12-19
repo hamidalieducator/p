@@ -2,6 +2,8 @@
 // call routing. The test runner provisions an isolated coturn instance.
 import {authenticateOwned,loadOwnedIdentity,publishOwnedProfile,signOwnedSocketChallenge,logoutOwned} from '../src/services/ownedAccountClient.ts';
 import {generateEphemeralCallKey,signCallPayload,verifyCallPayload,deriveCallSessionSecrets} from '../src/crypto/paksapCallCrypto.ts';
+import {encryptMessageForPeer,decryptMessageEnvelope} from '../src/crypto/paksapCrypto.ts';
+import {retentionBinding,retentionMetadata} from '../src/services/messageRetention.ts';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const check=(condition,message)=>{if(!condition)throw new Error(message);};
 async function until(fn,label,timeout=18000){
@@ -103,6 +105,8 @@ export async function relayCallTest(transport,mediaType,reverse=false){
     for(const candidate of side.pending.splice(0))await side.pc.addIceCandidate(candidate);
   };
   let callerEph,calleeEph,callerSas,calleeSas;
+  const chatReceived=new Set(),chatReceipts=new Set();
+  const chatText='Encrypted message while '+mediaType+' call is active';
   try{
     for(const side of sides){
       side.stream=await navigator.mediaDevices.getUserMedia({audio:true,video:video?{width:320,height:240}:false});
@@ -115,6 +119,19 @@ export async function relayCallTest(transport,mediaType,reverse=false){
         if(side.descriptionSent)send(side,{type:'call:ice',candidate});else side.outbound.push(candidate);
       };
       side.c.receive=m=>{side.chain=side.chain.then(async()=>{
+        if(m.type==='chat:live-envelope'){
+          const other=side===a?b:a,e=m.envelope;
+          check(m.fromUid===other.c.user.uid&&e.senderUid===other.c.user.uid&&e.recipientUid===side.c.user.uid,'Wrong encrypted chat participant');
+          const opened=await decryptMessageEnvelope({...e,retentionBinding:retentionBinding(e),myIdentity:side.c.identity,senderIdentitySignPub:other.c.identity.identitySignPub});
+          check(opened.verifiedSignature&&opened.plaintext===chatText,'Concurrent call chat encryption or signature failed');
+          chatReceived.add(e.id);
+          side.c.ws.send(JSON.stringify({type:'chat:live-receipt',targetUid:other.c.user.uid,messageId:e.id,status:'delivered'}));
+          return;
+        }
+        if(m.type==='chat:live-receipt'){
+          check(m.fromUid===(side===a?b.c.user.uid:a.c.user.uid)&&m.status==='delivered','Invalid concurrent message receipt');
+          chatReceipts.add(m.messageId);return;
+        }
         if(m.callId!==callId)return;
         if(m.type==='call:unavailable')throw new Error('Authenticated call target unavailable');
         if(m.type==='call:incoming'&&side===b){
@@ -144,9 +161,20 @@ export async function relayCallTest(transport,mediaType,reverse=false){
         (await Promise.all(sides.map(s=>receiveStats(s.pc,video)))).every(Boolean)&&
         (!video||sides.every(s=>s.media.videoWidth>0&&s.media.readyState>=2&&s.media.currentTime>0));
     },'No verified bidirectional '+mediaType+' media through forced '+transport+' relay; '+sides.map(s=>s.pc.connectionState).join('/'));
+    const chatIds=await Promise.all(sides.map(async(side,i)=>{
+      const other=side===a?b:a;
+      const metadata=retentionMetadata(0,'msg_'+crypto.randomUUID(),'text',Date.now());
+      const envelope={...metadata,senderUid:side.c.user.uid,recipientUid:other.c.user.uid,status:'sent',...await encryptMessageForPeer({senderUid:side.c.user.uid,recipientUid:other.c.user.uid,plaintext:chatText,retentionBinding:retentionBinding(metadata),ratchetCounter:i+1,senderIdentity:side.c.identity,recipientEcdhPub:other.c.identity.ecdhPub})};
+      side.c.ws.send(JSON.stringify({type:'chat:live-envelope',targetUid:other.c.user.uid,envelope}));
+      return envelope.id;
+    }));
+    await until(async()=>{
+      if(problem)throw problem;
+      return chatIds.every(id=>chatReceived.has(id)&&chatReceipts.has(id))&&sides.every(s=>s.pc.connectionState==='connected')&&(await Promise.all(sides.map(s=>receiveStats(s.pc,video)))).every(Boolean);
+    },'Encrypted messages and verified receipts must arrive in both directions without interrupting the call',8000);
     send(a,{type:'call:hangup'});
     await until(async()=>ended,'Hangup did not reach other participant',4000);
-    return 'Authenticated '+mediaType+' call through '+transport.toUpperCase()+' TURN only, both ends receive media, matching SAS and hangup: PASS';
+    return 'Authenticated '+mediaType+' call through '+transport.toUpperCase()+' TURN only, both ends receive media and encrypted messages, verified receipts, matching SAS and hangup: PASS';
   }finally{
     for(const side of sides){side.c.receive=()=>{};side.pc.onicecandidate=null;side.pc.close();side.stream?.getTracks().forEach(t=>t.stop());side.received.getTracks().forEach(t=>t.stop());side.media.remove();}
   }

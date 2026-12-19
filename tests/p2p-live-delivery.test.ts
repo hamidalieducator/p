@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {canRelayEnvelope,isLiveFilePacket,LIVE_MAX_FILE_CHUNKS} from '../src/services/liveDelivery.ts';
+import {canRelayDeviceMessage,canRelayEnvelope,isLiveFilePacket,LIVE_MAX_FILE_CHUNKS} from '../src/services/liveDelivery.ts';
 import {signVoiceRecall,verifyVoiceRecall,isVoiceRecallPacket} from '../src/services/voiceRecall.ts';
 import {generateIdentityBundle} from '../src/crypto/paksapCrypto.ts';
 
@@ -31,4 +31,11 @@ test('voice withdrawal signatures bind response, original message, and destinati
   const result=await signVoiceRecall({kind:'paksap:voice-recall-result:v1',senderUid:'bob',recipientUid:'alice',messageId:'voice1',originalSignature:'original',outcome:'withdrawn'},bob.identitySignPrivJwk);
   assert.equal(await verifyVoiceRecall(result,bob.identitySignPub),true);
   assert.equal(await verifyVoiceRecall({...result,outcome:'not-confirmed'},bob.identitySignPub),false);
+});
+
+test('device-only online fallback is limited to encrypted text and voice, not files or control traffic',()=>{
+ for(const msgType of ['text','voice_note'])assert.equal(canRelayDeviceMessage({msgType,ciphertext:'abc'}),true);
+ for(const msgType of ['file','group_update','profile_media','message_control','status_update','social_update','call_event'])assert.equal(canRelayDeviceMessage({msgType,ciphertext:'abc'}),false);
+ assert.equal(canRelayDeviceMessage({msgType:'text',ciphertext:''}),false);
+ assert.equal(canRelayDeviceMessage({msgType:'voice_note',ciphertext:'X'.repeat(700001)}),false);
 });

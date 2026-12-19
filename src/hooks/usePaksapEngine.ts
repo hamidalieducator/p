@@ -61,7 +61,7 @@ import { P2PDataChannelTransport, type P2PIncomingSignal } from '../services/p2p
 import { readLocalMessages, saveLocalMessage, clearLocalHistory, deleteLocalMessage, mutateLocalMessage } from '../services/localEncryptedHistory';
 
 import {isVoiceRecallPacket,signVoiceRecall,verifyVoiceRecall} from '../services/voiceRecall';
-import { canRelayEnvelope, LIVE_MAX_FILE_CHUNKS, LIVE_SOCKET_BUFFER_BYTES } from '../services/liveDelivery';
+import { canRelayDeviceMessage, canRelayEnvelope, LIVE_MAX_FILE_CHUNKS, LIVE_SOCKET_BUFFER_BYTES } from '../services/liveDelivery';
 
 const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
@@ -926,8 +926,9 @@ export function usePaksapEngine() {
     const transport = p2pTransportRef.current;
     const receipt=(messageId:string,status:'delivered'|'read')=>{
       if(!viaRelay&&transport?.isConnected(peerUid)) {
-        transport.send(peerUid,{kind:'paksap:receipt:v1',messageId,status} satisfies PaksapP2PPacket);
-      }else if(wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current){
+        try{transport.send(peerUid,{kind:'paksap:receipt:v1',messageId,status} satisfies PaksapP2PPacket);return;}catch{/* A degraded channel must not lose the receipt. */}
+      }
+      if(wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current){
         wsRef.current.send(JSON.stringify({type:'chat:live-receipt',targetUid:peerUid,messageId,status}));
       }
     };
@@ -2090,7 +2091,7 @@ export function usePaksapEngine() {
   const currentPeerKey=async(contact:ContactEntry):Promise<string|undefined>=>{
     if(!isOwnedUser(firebaseUser)||contact.isEchoBot||!navigator.onLine)return contact.ecdhKeyPub;
     const user=firebaseUser;
-    let peer:UserPublicProfile;try{peer=await lookupOwnedPeer(user,'uid',contact.contactUid);}catch(error){if(error instanceof AccountHttpError&&error.status===404&&contact.ecdhKeyPub)return contact.ecdhKeyPub;throw error;}
+    let peer:UserPublicProfile;try{peer=await lookupOwnedPeer(user,'uid',contact.contactUid);}catch(error){if(contact.ecdhKeyPub&&((error instanceof AccountHttpError&&error.status===404)||isAccountConnectivityError(error)))return contact.ecdhKeyPub;throw error;}
     if(ownedUserRef.current!==user)throw new Error('Your account changed. Try again.');
     setPeerProfiles(prev=>({...prev,[peer.uid]:peer}));
     if(contact.verifiedFingerprint&&contact.verifiedFingerprint!==peer.keyFingerprint)throw new Error('This contact’s encryption identity changed. Open the safety code and verify before sending or calling.');
@@ -2654,7 +2655,7 @@ export function usePaksapEngine() {
               try {manifest=JSON.parse(plaintext.slice('PAKSAP_FILE_V1:'.length));} catch {continue;}
               if(!manifest||!isValidFileManifest(manifest)||manifest.storagePath!==`conversations/${conversationId}/files/${owner}/${peer}/${manifest.fileId}`)continue;
             }
-            const relay=!ownedUserRef.current?.sessionSnapshot().certificate&&canRelayEnvelope(envelope)&&(!manifest||manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS)&&
+            const relay=(canRelayDeviceMessage(envelope)||(!ownedUserRef.current?.sessionSnapshot().certificate&&canRelayEnvelope(envelope)&&(!manifest||manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS)))&&
               socket.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
             if(!direct&&!relay)continue;
             if(envelope.msgType==='voice_note'||envelope.msgType==='text'){
@@ -2663,7 +2664,10 @@ export function usePaksapEngine() {
             }
             const preferRelay=relay&&(!direct||Boolean(outboxAttemptRef.current.get(messageKey)));
             outboxAttemptRef.current.set(messageKey,Date.now());
-            if(preferRelay)socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peer,envelope}));
+            if(preferRelay){
+              // A relay send is only an attempt; the recipient's verified receipt retires the outbox.
+              socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peer,envelope}));
+            }
             else{
               try{await transport.sendWithBackpressure(peer, { kind: 'paksap:message:v1', envelope });}
               catch(error){if(!relay||socket.readyState!==WebSocket.OPEN)throw error;socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peer,envelope}));}
@@ -2790,13 +2794,9 @@ export function usePaksapEngine() {
     if (wsRef.current?.readyState !== WebSocket.OPEN || registeredWsRef.current !== wsRef.current) return;
     if (!selectedContact || selectedContact.contactUid === ECHO_BOT_UID) return;
     if (blockedUidSetRef.current.has(selectedContact.contactUid)||isPendingContact(selectedContact)) return;
-    wsRef.current?.send(
-      JSON.stringify({
-        type: 'typing:send',
-        targetUid: selectedContact.contactUid,
-        isTyping,
-      })
-    );
+    // Typing is best-effort. A socket closing during a call must never abort
+    // an already-submitted draft before it reaches the encrypted local queue.
+    try{wsRef.current?.send(JSON.stringify({type:'typing:send',targetUid:selectedContact.contactUid,isTyping}));}catch{/* Retry is unnecessary for transient typing indicators. */}
   };
 
   const refreshCallIce=async()=>{
