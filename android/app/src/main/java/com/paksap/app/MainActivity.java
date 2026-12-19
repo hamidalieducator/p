@@ -576,11 +576,11 @@ public class MainActivity extends Activity {
             @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
             @Override public void onGeolocationPermissionsShowPrompt(String origin,GeolocationPermissions.Callback callback){callback.invoke(origin,false,false);}
         });
-        player.setLayoutParams(new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,(int)(getResources().getDisplayMetrics().heightPixels*0.75)));
-        AlertDialog shown=new AlertDialog.Builder(this).setTitle("YouTube Shorts").setView(player).setPositiveButton("Close",null).create();
+        player.setLayoutParams(new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        AlertDialog shown=new AlertDialog.Builder(this,android.R.style.Theme_Material_NoActionBar_Fullscreen).setView(player).setPositiveButton("Close",null).create();
         youtubeDialog=shown;
         shown.setOnDismissListener(d->{if(youtubeDialog==shown)youtubeDialog=null;player.stopLoading();player.destroy();});
-        shown.show();if(shown.getWindow()!=null)shown.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        shown.show();if(shown.getWindow()!=null){shown.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);shown.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT);}
         player.loadUrl(APP_URL+"youtube-player.html#"+ids);
     }
     private final class YouTubeBridge {

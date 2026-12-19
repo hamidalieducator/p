@@ -166,10 +166,11 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   // Express rate limits use the originating client IP rather than one shared proxy IP.
   if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const reelPlayer=req.path==='/youtube-player.html';
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', reelPlayer?'strict-origin-when-cross-origin':'no-referrer');
+    res.setHeader('X-Frame-Options', reelPlayer?'SAMEORIGIN':'DENY');
     next();
   });
   app.use('/api', (_req, res, next) => {

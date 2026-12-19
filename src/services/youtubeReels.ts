@@ -18,8 +18,8 @@ export async function searchYouTubeClips(query:string,key:string,signal:AbortSig
   return {items,next:typeof search.nextPageToken==='string'?search.nextPageToken:''};
 }
 
-export const STARTER_SHORTS = ['57Sacg8Bt0g','H1DdwDod-ZQ','lfbHNoJI590','HeZhYdpifCM','FwHUNUJSRGM','XrdGM7gNvU8'];
+export const STARTER_SHORTS = ['57Sacg8Bt0g','grz0q-EiuyA','RM0ayO3A1LE','bS_8nhseVC8','Pt7EUVwGRTM','VTQ9uofZHbc','H1DdwDod-ZQ','LWiOjMS2iW0','FKDzdgT8Ctg','gJiqrS681KA','lfbHNoJI590','KJXsUDvBHfk','HeZhYdpifCM','tyROL6hO_sg','yB6e6aNQniA','FwHUNUJSRGM','9VIJkMh42Ig','YxKjID7nkjo','XrdGM7gNvU8'];
 export function validYouTubeId(value:unknown):value is string{return typeof value==='string'&&/^[A-Za-z0-9_-]{11}$/.test(value);}
 export function youtubeIds(value:unknown):string[]{return Array.isArray(value)?[...new Set(value.filter(validYouTubeId))].slice(0,50):[];}
 export function youtubeReelsAllowed(ready:boolean,online:boolean,view:string):boolean{return ready&&online&&view==='everyone';}
-export const STARTER_CLIPS:YouTubeClip[]=STARTER_SHORTS.map((id,i)=>({id,title:['Jane Goodall’s story','Discover your niche animal','Sea turtle','Lion at play','The life cycle of bees','Pangolin'][i],channel:'YouTube'}));
+export const STARTER_CLIPS:YouTubeClip[]=STARTER_SHORTS.map(id=>({id,title:'YouTube Short',channel:'YouTube'}));

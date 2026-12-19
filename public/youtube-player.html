@@ -1,27 +1,48 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin"><title>YouTube Shorts</title>
-<style>body{margin:0;background:#0b1220;color:#fff;font:16px system-ui;display:flex;flex-direction:column;min-height:100dvh}header,footer{padding:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}button,a{border:1px solid #5b85c8;border-radius:10px;background:#152947;color:white;padding:10px;font:inherit}button:disabled{opacity:.45}button[aria-pressed=true]{background:#2355a2}#player{flex:1;min-height:240px;display:flex;width:100%;height:65dvh}iframe{width:100%;height:100%;min-height:240px;border:0}#message{padding:0 12px;font-size:13px}</style></head>
-<body><header><strong>YouTube Shorts</strong><div><button id="auto" aria-pressed="true">Auto</button> <button id="manual" aria-pressed="false">Manual</button></div></header><main id="player"></main><p id="message" role="status">Loading YouTube…</p><footer><button id="prev">Previous</button><a id="open" target="_self" rel="noopener noreferrer">YouTube</a><button id="next">Next</button><small id="count"></small></footer>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}body{background:#080e18;color:#fff;font:15px system-ui;display:flex;flex-direction:column}main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:0}#player{height:100%;width:min(100%,calc((100dvh - 58px)*.5625));min-width:200px;display:flex}iframe{width:100%;height:100%;border:0;min-height:200px}.swipe-edge{height:100%;flex:1;min-width:14px;touch-action:none}footer{display:flex;align-items:center;justify-content:center;gap:8px;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom));touch-action:none;background:#111c2d}button{border:1px solid #355278;border-radius:10px;background:#152947;color:#fff;padding:9px 14px;font:inherit;cursor:pointer}button:disabled{opacity:.4}#message{font-size:12px;text-align:center;margin:0;padding:4px}#message:empty{display:none}#count{color:#a8b9d2;font-size:11px}
+</style></head>
+<body><main><div class="swipe-edge" aria-hidden="true"></div><div id="player"></div><div class="swipe-edge" aria-hidden="true"></div></main><p id="message" role="status">Loading YouTube…</p><footer aria-label="Reel controls"><button id="prev" aria-label="Previous reel">↑ Previous</button><small id="count" aria-live="polite"></small><button id="next" aria-label="Next reel">Next ↓</button></footer>
 <script>
 (function(){
-  'use strict';
-  const ids=location.hash.slice(1).split(',').filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)).slice(0,50);
-  const host=document.getElementById('player'),message=document.getElementById('message'),autoButton=document.getElementById('auto'),manualButton=document.getElementById('manual'),prev=document.getElementById('prev'),next=document.getElementById('next'),link=document.getElementById('open'),count=document.getElementById('count');
-  let index=0,auto=true,player,generation=0,ready=false;
-  function show(){
-    const id=ids[index];if(!id){message.textContent='No valid YouTube Shorts.';return;}
-    const token=++generation;try{player&&player.destroy();}catch{}player=null;
-    const frame=document.createElement('iframe');frame.title='YouTube reel';frame.referrerPolicy='strict-origin-when-cross-origin';frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.src='https://www.youtube-nocookie.com/embed/'+id+'?enablejsapi=1&playsinline=1&origin='+encodeURIComponent(location.origin);
-    host.replaceChildren(frame);link.href='https://www.youtube.com/shorts/'+id;prev.disabled=index===0;next.disabled=index===ids.length-1;count.textContent=(index+1)+' / '+ids.length;message.textContent='Loading YouTube…';
-    if(!ready)return;
-    player=new YT.Player(frame,{events:{onReady:e=>{if(token!==generation)return;message.textContent='';e.target.mute();if(!document.hidden)e.target.playVideo();},onStateChange:e=>{if(token!==generation)return;if(e.data===1)message.textContent='';if(e.data===0&&auto){if(index+1<ids.length){index++;show();}else message.textContent='You have reached the end.';}},onError:()=>{if(token===generation)message.textContent='This video is unavailable. Try Next or open YouTube.';},onAutoplayBlocked:()=>{if(token===generation)message.textContent='Tap Play to start.';}}});
-  }
-  autoButton.onclick=()=>{auto=true;autoButton.setAttribute('aria-pressed','true');manualButton.setAttribute('aria-pressed','false');};
-  manualButton.onclick=()=>{auto=false;autoButton.setAttribute('aria-pressed','false');manualButton.setAttribute('aria-pressed','true');};
-  prev.onclick=()=>{if(index>0){index--;show();}};next.onclick=()=>{if(index+1<ids.length){index++;show();}};
-  document.addEventListener('visibilitychange',()=>{if(document.hidden&&player)player.pauseVideo();});
-  window.onYouTubeIframeAPIReady=()=>{ready=true;show();};
-  if(!ids.length){message.textContent='No valid YouTube Shorts.';prev.disabled=next.disabled=true;return;}
-  show();const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.referrerPolicy='strict-origin-when-cross-origin';script.onerror=()=>{message.textContent='Automatic playback unavailable. Use Next or open YouTube.';};document.head.append(script);
+'use strict';
+const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{11}$/.test(v);
+let ids=[...new Set(location.hash.slice(1).split(',').filter(valid))].slice(0,50);
+const host=document.getElementById('player'),message=document.getElementById('message'),prev=document.getElementById('prev'),next=document.getElementById('next'),count=document.getElementById('count');
+let index=0,player,ready=false,generation=0,advancing=false,failures=0;
+function controls(){prev.disabled=index===0;next.disabled=!ids.length;count.textContent=(index+1)+' / '+ids.length;}
+function show(){
+  const id=ids[index];if(!id){message.textContent='No reels available. Connect to the internet and try again.';return;}
+  controls();message.textContent='';
+  if(ready&&player){try{player.loadVideoById(id);player.mute();if(!document.hidden)player.playVideo();return;}catch{}}
+  const token=++generation;try{player&&player.destroy();}catch{}player=null;
+  const frame=document.createElement('iframe');frame.title='YouTube Short';frame.referrerPolicy='strict-origin-when-cross-origin';frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.src='https://www.youtube-nocookie.com/embed/'+id+'?enablejsapi=1&playsinline=1&autoplay=1&mute=1&origin='+encodeURIComponent(location.origin);
+  host.replaceChildren(frame);
+  if(!ready)return;
+  player=new YT.Player(frame,{events:{
+    onReady:e=>{if(token!==generation)return;message.textContent='';e.target.mute();if(!document.hidden)e.target.playVideo();},
+    onStateChange:e=>{if(token!==generation)return;if(e.data===1){failures=0;message.textContent='';}if(e.data===0&&!document.hidden)void step(1);},
+    onError:()=>{if(token!==generation)return;message.textContent='Reel unavailable.';if(++failures<Math.min(ids.length,8))setTimeout(()=>{if(token===generation)void step(1);},400);else message.textContent='Playback unavailable. Tap Next to retry.';},
+    onAutoplayBlocked:()=>{if(token===generation)message.textContent='Tap the video to play.';}
+  }});
+}
+async function step(direction){
+  if(advancing||!ids.length)return;
+  if(direction<0){if(index>0){index--;show();}return;}
+  if(index+1<ids.length){index++;show();return;}
+  advancing=true;
+  try{const response=await fetch('/api/reels/youtube',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(response.ok){const data=await response.json();const fresh=Array.isArray(data.ids)?data.ids.filter(v=>valid(v)&&!ids.includes(v)):[];if(fresh.length){ids=ids.concat([...new Set(fresh)]);index++;show();return;}}}catch{}finally{advancing=false;}
+  // Keep scrolling even if the public API has no fresh clips yet.
+  index=0;show();
+}
+prev.onclick=()=>{failures=0;void step(-1);};next.onclick=()=>{failures=0;void step(1);};
+document.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowRight'){e.preventDefault();void step(1);}else if(e.key==='ArrowUp'||e.key==='ArrowLeft'){e.preventDefault();void step(-1);}});
+let wheelAt=0;document.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>20&&Date.now()-wheelAt>500){wheelAt=Date.now();void step(e.deltaY>0?1:-1);}},{passive:true});
+let startY=null;for(const edge of document.querySelectorAll('.swipe-edge,footer')){edge.addEventListener('touchstart',e=>{startY=e.touches[0]?.clientY??null;},{passive:true});edge.addEventListener('touchend',e=>{if(startY===null)return;const delta=startY-(e.changedTouches[0]?.clientY??startY);startY=null;if(Math.abs(delta)>35){e.preventDefault();failures=0;void step(delta>0?1:-1);}},{passive:false});}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&player)player.pauseVideo();});
+window.onYouTubeIframeAPIReady=()=>{ready=true;show();};
+if(!ids.length){message.textContent='No reels available.';prev.disabled=next.disabled=true;return;}
+show();const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.referrerPolicy='strict-origin-when-cross-origin';script.onerror=()=>{message.textContent='Use Next to watch more reels.';};document.head.append(script);
 })();
 </script></body></html>

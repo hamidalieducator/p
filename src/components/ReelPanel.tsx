@@ -43,13 +43,13 @@ function ReelRow({item,onPlay,onRemove,disabled}:{item:ReelListing;onPlay:()=>vo
   return <article className="ps-reel-row"><button className="ps-reel-playtile" onClick={onPlay} aria-label={'Watch '+(item.caption||item.category)+' by '+item.displayName}>{item.poster&&<img src={item.poster} alt=""/>}<span className="ps-reel-play-icon"><Play size={21}/></span><small>{formatDuration(item.duration)}</small></button><div className="ps-reel-row-copy"><span className="ps-reel-row-category">{item.category}</span><strong>{item.caption||item.category+' reel'}</strong><small>PAKSAP · {item.displayName} · {new Date(item.createdAt).toLocaleDateString()}</small></div>{onRemove&&<button className="ps-reel-small-icon" type="button" aria-label={'Remove reel '+item.id} disabled={disabled} onClick={onRemove}><Trash2 size={18}/></button>}</article>;
 }
 export function ReelPanel({reels,onBack}:{reels:Reels;onBack:()=>void}){
-  const [creating,setCreating]=useState(false),[settings,setSettings]=useState(false),[tab,setTab]=useState<'discover'|'mine'|'youtube'>('discover');
+  const [creating,setCreating]=useState(false),[settings,setSettings]=useState(false),[tab,setTab]=useState<'discover'|'mine'|'youtube'>('youtube');
   const [file,setFile]=useState<File>(),[category,setCategory]=useState<StatusCategory>('Entertainment'),[caption,setCaption]=useState(''),[error,setError]=useState(''),[privacyBusy,setPrivacyBusy]=useState(false);
   const input=useRef<HTMLInputElement>(null);
   const youtubeAllowed=youtubeReelsAllowed(reels.ready,reels.online,reels.privacy.view);
-  useEffect(()=>{if(!youtubeAllowed)setTab(old=>old==='youtube'?'discover':old);},[youtubeAllowed]);
+  useEffect(()=>{if(reels.ready&&!youtubeAllowed)setTab(old=>old==='youtube'?'discover':old);},[youtubeAllowed,reels.ready]);
   useEffect(()=>{reels.enter();return()=>reels.leave();},[reels.enter,reels.leave]);
-  useEffect(()=>{setCreating(false);setSettings(false);setTab('discover');setFile(undefined);setCaption('');setError('');},[reels.owner]);
+  useEffect(()=>{setCreating(false);setSettings(false);setTab('youtube');setFile(undefined);setCaption('');setError('');},[reels.owner]);
   const run=async(fn:()=>Promise<unknown>)=>{setError('');try{await fn();}catch(e){setError(e instanceof Error?e.message:'Reel operation failed.');}};
   const savePrivacy=(field:'audience'|'view',value:ReelAudience)=>void run(async()=>{setPrivacyBusy(true);try{await reels.updatePrivacy({[field]:value});}finally{setPrivacyBusy(false);}});
   return <main className="paksap-settings-scroll ps-reel-page flex-1 min-w-0"><div className="ps-reel-page-inner">

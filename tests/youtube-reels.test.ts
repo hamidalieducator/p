@@ -40,3 +40,12 @@ test('API failure falls back and backs off',async()=>{
   const feed=createYouTubeReelsFeed('test-key',async()=>{count++;return new Response('',{status:403});},()=>1);
   assert.deepEqual(await feed(),{ids:STARTER_SHORTS,source:'starter'});await feed();assert.equal(count,1);
 });
+
+test('API feed interleaves different channels rather than playing one channel in a row',async()=>{
+  const [a,b,c,d]=STARTER_SHORTS;
+  const feed=createYouTubeReelsFeed('test-key',async()=>Response.json({items:[
+    {id:{videoId:a},snippet:{channelId:'first'}},{id:{videoId:b},snippet:{channelId:'first'}},
+    {id:{videoId:c},snippet:{channelId:'second'}},{id:{videoId:d},snippet:{channelId:'third'}}
+  ]}));
+  assert.deepEqual((await feed()).ids,[a,c,d,b]);
+});
