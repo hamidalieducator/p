@@ -285,7 +285,7 @@ try {
   // Verify the website installation path without downloading or launching an APK.
   await send('Page.navigate',{url:origin+'/downloads.html#android'});
   await waitUntil(()=>evaluate("document.readyState==='complete' && !!document.getElementById('install-web-app')"),'Android installation page');
-  const installLayout=await evaluate(`(()=>{const apk=document.getElementById('download-android-apk');return {sameOfficialApk:apk.href==='https://github.com/hamidalieducator/p/releases/download/downloads/paksap-android.apk',fits:document.documentElement.scrollWidth<=innerWidth+1,button:!!document.getElementById('install-web-app'),fallbackHidden:document.getElementById('install-web-fallback').hidden}})()`);
+  const installLayout=await evaluate(`(()=>{const apk=document.getElementById('download-android-apk');return {sameOfficialApk:apk.href===new URL('/downloads/files/paksap-android.apk',location.origin).href&&![...document.querySelectorAll('a[href]')].some(a=>new URL(a.href).hostname==='github.com'),fits:document.documentElement.scrollWidth<=innerWidth+1,button:!!document.getElementById('install-web-app'),fallbackHidden:document.getElementById('install-web-fallback').hidden}})()`);
   if(!installLayout.sameOfficialApk||!installLayout.fits||!installLayout.button||!installLayout.fallbackHidden)throw new Error('Installation screen regression: '+JSON.stringify(installLayout));
   await evaluate("document.getElementById('install-web-app').click()");
   await waitUntil(()=>evaluate("!document.getElementById('install-web-fallback').hidden && document.getElementById('install-web-status').textContent.includes('browser')"),'browser install fallback');
