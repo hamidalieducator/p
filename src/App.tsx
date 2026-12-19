@@ -1,4 +1,8 @@
+import {useReels} from './hooks/useReels';
+import {ReelPanel} from './components/ReelPanel';
 import {useConnectivity} from './hooks/useConnectivity';
+import {usePromotions} from './hooks/usePromotions';
+import {BusinessProfileSettings,PromotionPrivacySettings,PromotionDirectory} from './components/PromotionPanels';
 import {useSocialFeatures} from './hooks/useSocialFeatures';
 import {ContactLocationPanel,LocationSettings,LocationCard,UpdatesView,StatusPrivacySettings} from './components/SocialPanels';
 import {parseCurrentLocation} from './services/socialProtocol';
@@ -48,7 +52,7 @@ import {shareText} from './services/shareText';
 import {AttachmentViewer} from './components/AttachmentViewer';
 import {previewKind} from './services/attachmentPreview';
 import type {DecryptedMessage} from './types/paksap';
-import {MESSAGE_REACTIONS} from './services/messageActions';
+import {MessageReaction,ReactionPicker} from './components/ReactionPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthConnectionStatus } from './components/AuthOpeningScreen';
 const AuthGate = lazy(() => import('./components/AuthGate').then(module => ({ default: module.AuthGate })));
@@ -125,6 +129,8 @@ function PaksapWorkspace() {
   const online=useConnectivity();
   const offlineNotice=!online?<div role="status" className="ps-offline-notice"><span aria-hidden="true"/> Offline · saved data is available. New deliveries wait for internet.</div>:null;
   const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial,connectionEpoch:engine.statusConnectionEpoch,discovery:engine.statusDiscovery,discoverPublic:engine.discoverPublicStatuses,announcePublic:engine.announcePublicStatus,registerIncomingStatusFile:engine.registerIncomingStatusFile,transmitStatusFile:engine.transmitStatusFile,downloadFile:engine.downloadFile});
+  const reels=useReels({owner:social.owner,ready:social.ready,online,policy:social.statusPolicy,viewPolicy:social.viewPolicy,contacts:engine.contacts,blocked:engine.blockedUidSet,connectionEpoch:engine.statusConnectionEpoch,discovery:engine.reelDiscovery,send:engine.sendSocial,subscribe:engine.subscribeSocial,announce:engine.announceReel,authorReady:engine.reelAuthorReady,discover:engine.discoverReels,check:engine.checkReels,stop:engine.stopReels,registerIncoming:engine.registerIncomingReelFile,transmit:engine.transmitStatusFile});
+  const promotions=usePromotions(!engine.isAppLocked&&engine.activeUid&&engine.profile&&isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined,online);
   const [showLocation,setShowLocation]=useState(false);
   useEffect(()=>{setShowLocation(false);},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
 
@@ -822,10 +828,16 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice}/> : navTab === 'settings' ? (
+      {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} reelSection={<ReelPanel reels={reels}/>} promotionSection={<PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
+        if(engine.blockedUidSet.has(listing.uid))return {ok:false,error:'Unblock this contact before opening the chat.'};
+        const existing=engine.contacts.find(c=>c.contactUid===listing.uid);
+        const result=existing?(engine.setActivePeerUid(existing.contactUid),{ok:true}):await engine.addContactByCode(listing.code);
+        if(result.ok){setNavTab('chats');setMobileShowChat(true);}return result;
+      }}/>}/> : navTab === 'settings' ? (
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
-          locationSettings={<>{offlineNotice}<StatusPrivacySettings social={social}/><LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
+          businessSettings={<BusinessProfileSettings promotions={promotions}/>}
+          locationSettings={<>{offlineNotice}<StatusPrivacySettings social={social}/><PromotionPrivacySettings promotions={promotions}/><LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
           profileFocus={profileFocus}
           appearance={appearance} onAppearanceChange={setAppearance} wallpaperImage={wallpaper.image} wallpaperLoading={wallpaper.loading} onWallpaperChange={wallpaper.change}
           profile={engine.profile}
@@ -1414,7 +1426,7 @@ function PaksapWorkspace() {
                               }):m.plaintext}
                             </p>
                           )}
-                          {m.msgType==='text'&&m.reaction&&<span className="inline-flex px-2 py-1 rounded-full bg-[#202C33] text-base mt-1" aria-label={'Reaction '+m.reaction}>{m.reaction}</span>}
+                          {m.msgType==='text'&&m.reaction&&<MessageReaction value={m.reaction}/>}
                           {m.msgType==='text'&&isMine&&m.status==='queued'&&evaluateMessageSafety(m.plaintext)!=='allow'&&<p role="status" className="text-xs mt-1 font-medium text-[var(--ps-danger)]">Not sent: safety check. Edit this message to retry.</p>}
                           {m.msgType==='text'&&m.edited&&<span className="text-[11px] block text-[#AEBAC1] mt-1">Edited</span>}
                           {m.msgType==='text'&&isMine&&m.editState==='requested'&&<p className="text-xs text-[#AEBAC1] mt-1">Edit requested · awaiting recipient</p>}
@@ -1423,7 +1435,11 @@ function PaksapWorkspace() {
                             <textarea aria-label="Edit message text" autoFocus maxLength={2000} rows={3} value={editingMessage.text} onChange={e=>setEditingMessage({id:m.id,text:e.target.value})} className="min-w-0 w-full p-2 rounded-md bg-[#111B21] text-[#E9EDEF] outline-none border border-[#4B635F]"/>
                             <div className="flex flex-wrap gap-2"><button disabled={messageActionBusy||!editingMessage.text.trim()} className="rounded-md px-3 py-2 bg-[#42dbc0] text-[#0B141A] text-xs disabled:opacity-40" type="submit">Save edit</button><button type="button" onClick={()=>setEditingMessage(null)} className="text-xs px-2 py-2">Cancel</button></div>
                           </form>}
-                          {reactionMessage===m.id&&!isMine&&<div role="group" aria-label="Choose reaction" className="flex flex-wrap gap-1 mt-2 rounded-md bg-[#111B21] p-1 max-w-full">{[...MESSAGE_REACTIONS,''].map(emoji=><button key={emoji||'remove'} className="min-w-9 min-h-9 rounded hover:bg-[#2A3942] text-lg disabled:opacity-40" type="button" aria-label={emoji?'React '+emoji:'Remove reaction'} disabled={messageActionBusy} onClick={async()=>{setMessageActionBusy(true);try{const r=await engine.reactToMessage(m.id,emoji);if(r.ok)setReactionMessage('');else setComposerError(r.error||'Reaction failed.');}finally{setMessageActionBusy(false);}}}>{emoji||'×'}</button>)}</div>}
+                          {reactionMessage===m.id&&!isMine&&!isPending&&m.verifiedSignature&&!m.retention&&<ReactionPicker busy={messageActionBusy} onSelect={async value=>{
+                            setMessageActionBusy(true);setComposerError('');
+                            try{const result=await engine.reactToMessage(m.id,value);if(result.ok)setReactionMessage(current=>current===m.id?'':current);else setComposerError(result.error||'Reaction failed.');}
+                            finally{setMessageActionBusy(false);}
+                          }}/>}
                           {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='requested'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal requested · awaiting recipient confirmation</p>}
                           {m.msgType==='voice_note'&&isMine&&m.voiceRecallState==='not-confirmed'&&<p className="text-xs mt-2 text-[#AEBAC1]">Withdrawal not confirmed · recording may still be available</p>}
                           {m.msgType==='voice_note'&&!m.retention&&isMine&&m.status!=='read'&&!m.voiceRecallState&&<button type="button" onClick={async()=>{
@@ -1432,7 +1448,7 @@ function PaksapWorkspace() {
                             if(!result.ok)setComposerError(result.error||'Could not withdraw recording.');
                           }} className="mt-2 text-xs underline min-h-9 text-[#E9EDEF]">Withdraw voice note</button>}
                           <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1 text-[11px] text-[#8696A0] tabular-nums">
-                            {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&!isMine&&<button type="button" aria-label="React to message" title="React to message" onClick={()=>setReactionMessage(reactionMessage===m.id?'':m.id)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Smile size={18}/></button>}
+                            {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&!isMine&&m.verifiedSignature&&!m.retention&&<button type="button" aria-label="React to message" aria-expanded={reactionMessage===m.id} title="React to message" onClick={()=>setReactionMessage(reactionMessage===m.id?'':m.id)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Smile size={18}/></button>}
                             {m.msgType==='text'&&!isPending&&!activeContact.isEchoBot&&isMine&&m.status!=='read'&&m.editState!=='requested'&&editingMessage?.id!==m.id&&<button type="button" aria-label="Edit message before read" title="Edit message before read" onClick={()=>setEditingMessage({id:m.id,text:m.plaintext})} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20"><Pencil size={17}/></button>}
                             {m.msgType==='text'&&m.expiresAtMs===0&&!m.retention&&<button type="button" aria-label="Copy message" title="Copy message" onClick={()=>void copyMessage(m.plaintext)} className="min-w-9 min-h-9 flex items-center justify-center rounded-md text-[#E9EDEF] hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#42dbc0]"><Copy size={16} strokeWidth={2.25}/><span className="text-[11px] ml-1">Copy</span></button>}
                             <button type="button" aria-label="Message actions" aria-expanded={quickAction===m.id} onClick={()=>setQuickAction(v=>v===m.id?'':m.id)} className="min-w-9 min-h-9 grid place-items-center rounded-md text-[#E9EDEF] hover:bg-black/20"><MoreHorizontal size={19}/></button>

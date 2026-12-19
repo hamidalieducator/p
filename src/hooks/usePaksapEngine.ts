@@ -1,12 +1,13 @@
 import { forgetOfflineLinked, rememberOfflineLinked, restoreOfflineLinked } from '../services/offlineLinkedSession';
+import {isReelAuthorReady,type ReelAuthor,type ReelTransferTarget} from '../services/reels';
 import {isStatusSourceManifest,statusSourceConversation} from '../services/statusFiles';
-import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,isStatusPacket,type PublicStatusAuthor,type SocialPacket} from '../services/socialProtocol';
+import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,isStatusPacket,type PublicStatusAuthor,type SocialPacket,type StatusPolicy} from '../services/socialProtocol';
 import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
 import {MessageSendQueue} from '../services/messageSendQueue';
 import {validRetentionSeconds,retentionMetadata,retentionBinding,validRetention,shouldBurn,burnMatches,burnedMessage} from '../services/messageRetention';
-import {MESSAGE_CONTROL_PREFIX,parseMessageControl,matchesTextTarget,mayAcceptEdit,MESSAGE_REACTIONS,type MessageControl} from '../services/messageActions';
+import {MESSAGE_CONTROL_PREFIX,parseMessageControl,matchesTextTarget,mayAcceptEdit,validMessageReaction,applyMessageReaction,type MessageControl} from '../services/messageActions';
 import {
   generateEphemeralCallKey,
   signCallPayload,
@@ -124,6 +125,10 @@ export function usePaksapEngine() {
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
   const [statusConnectionEpoch,setStatusConnectionEpoch]=useState(0);
   const [statusDiscovery,setStatusDiscovery]=useState<{authors:PublicStatusAuthor[];nextOffset:number|null;serial:number}>({authors:[],nextOffset:null,serial:0});
+  const [reelDiscovery,setReelDiscovery]=useState<{authors:ReelAuthor[];nextOffset:number|null;serial:number}>({authors:[],nextOffset:null,serial:0});
+  const reelConnectedAt=useRef(0),reelWatching=useRef(false);
+  const reelIncomingRef=useRef<((owner:string,peer:string,fileId:string)=>ReelTransferTarget|undefined)|null>(null);
+  const registerIncomingReelFile=useCallback((resolve:(owner:string,peer:string,fileId:string)=>ReelTransferTarget|undefined)=>{reelIncomingRef.current=resolve;return()=>{if(reelIncomingRef.current===resolve)reelIncomingRef.current=null;};},[]);
   const statusDirectory=useRef(new Map<string,Pick<UserPublicProfile,'uid'|'displayName'|'identityKeyPub'|'ecdhKeyPub'|'keyFingerprint'>>());
   const socialListeners=useRef(new Set<(owner:string,peer:string,packet:SocialPacket,name?:string)=>void>());
   const subscribeSocial=useCallback((listener:(owner:string,peer:string,packet:SocialPacket,name?:string)=>void)=>{socialListeners.current.add(listener);return ()=>{socialListeners.current.delete(listener);};},[]);
@@ -249,7 +254,7 @@ export function usePaksapEngine() {
     pendingFileAcksRef.current.clear();
   };
   const activeUidRef = useRef<string | null>(null);
-  useEffect(()=>{statusDirectory.current.clear();setStatusDiscovery({authors:[],nextOffset:null,serial:0});},[activeUid]);
+  useEffect(()=>{statusDirectory.current.clear();setStatusDiscovery({authors:[],nextOffset:null,serial:0});reelWatching.current=false;reelConnectedAt.current=0;setReelDiscovery({authors:[],nextOffset:null,serial:0});},[activeUid]);
   const activeIdentityRef = useRef<StoredIdentityBundle | null>(null);
   const peerProfilesRef = useRef<Record<string, UserPublicProfile>>({});
   const profileRef = useRef<UserPublicProfile | null>(null);
@@ -923,7 +928,7 @@ export function usePaksapEngine() {
     if (!payload || typeof payload !== 'object') return;
     const packet = payload as Record<string, unknown>;
     if(isPendingContact(contactsRef.current.find(c=>c.contactUid===peerUid))&&packet.kind!=='paksap:message:v1'&&
-      !(packet.kind==='paksap:file-chunk:v1'&&incomingStatusFileRef.current?.(ownerUid,peerUid,String(packet.fileId)))&&
+      !(packet.kind==='paksap:file-chunk:v1'&&(incomingStatusFileRef.current?.(ownerUid,peerUid,String(packet.fileId))||reelIncomingRef.current?.(ownerUid,peerUid,String(packet.fileId))))&&
       !(packet.kind==='paksap:file-ack:v1'&&pendingFileAcksRef.current.has(peerUid+':'+String(packet.fileId)+':'+String(packet.index))))return;
     const transport = p2pTransportRef.current;
     const receipt=(messageId:string,status:'delivered'|'read')=>{
@@ -1014,6 +1019,15 @@ export function usePaksapEngine() {
         const generation=fileReceiveGenerationRef.current;
         // A status attachment is authorized by its current signed, cached status,
         // never by the untrusted chunk metadata. Keep its bytes outside chat history.
+        const reelTarget=reelIncomingRef.current?.(ownerUid,peerUid,fileId);
+        if(reelTarget){
+          if(sendSessionRef.current.locked||reelTarget.manifest.chunkCount!==chunkCount||!await reelTarget.accept(index,packet.data))return;
+          if(generation!==fileReceiveGenerationRef.current||activeUidRef.current!==ownerUid||sendSessionRef.current.locked||blockedUidSetRef.current.has(peerUid)||!reelIncomingRef.current?.(ownerUid,peerUid,fileId))return;
+          const ack={kind:'paksap:file-ack:v1',fileId,index} satisfies PaksapP2PPacket;
+          if(!viaRelay&&transport?.isConnected(peerUid))transport.send(peerUid,ack);
+          else if(wsRef.current?.readyState===WebSocket.OPEN&&registeredWsRef.current===wsRef.current)wsRef.current.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet:ack}));
+          return; // Temporary playback bytes never reach IndexedDB/file history.
+        }
         const statusManifest=incomingStatusFileRef.current?.(ownerUid,peerUid,fileId);
         if(statusManifest){
           if(sendSessionRef.current.locked||statusManifest.chunkCount!==chunkCount)return;
@@ -1185,10 +1199,7 @@ export function usePaksapEngine() {
           receipt(envelope.id,'delivered');return;
         }
         if(action.action==='react'){
-          const result=await mutateLocalMessage<PaksapLocalMessage>(localId,ownerUid,p=>{
-            if(!matchesTextTarget(p,action,ownerUid,peerUid)||action.revision<=(p.reactionRevision||0))return;
-            return {...p,reaction:action.emoji,reactionRevision:action.revision};
-          });
+          const result=await mutateLocalMessage<PaksapLocalMessage>(localId,ownerUid,p=>applyMessageReaction(p,action,ownerUid,peerUid));
           if(result.changed&&activePeerUidRef.current===peerUid)setMessages(prev=>prev.map(m=>m.id===action.targetId?{...m,reaction:action.emoji}:m));
           receipt(envelope.id,'delivered');return;
         }
@@ -1416,6 +1427,23 @@ export function usePaksapEngine() {
           invalidateOwnedSession(firebaseUser,type==='account:revoked'?'This login was signed out on another device. Sign in again.':'PAKSAP account authentication failed. Please sign in again.');
           return;
         }
+        if(type==='reel:invalidate'){
+          setReelDiscovery(old=>({...old,authors:old.authors.filter(x=>x.uid!==msg.uid||x.revision!==msg.revision),serial:old.serial+1}));return;
+        }
+        if(type==='reel:checked'&&reelWatching.current&&Array.isArray(msg.ids)&&Array.isArray(msg.available)){
+          const ids=new Set(msg.ids),allowed=new Map(msg.available.map((x:any)=>[x?.uid,x?.revision]));
+          setReelDiscovery(old=>({...old,authors:old.authors.filter(x=>!ids.has(x.uid)||allowed.get(x.uid)===x.revision),serial:old.serial+1}));return;
+        }
+        if(type==='reel:discovery'&&reelWatching.current&&Array.isArray(msg.authors)&&ownedUserRef.current&&!sendSessionRef.current.locked){
+          const authors:ReelAuthor[]=[];
+          for(const value of msg.authors.slice(0,30)){
+            const p=value as Pick<UserPublicProfile,'uid'|'displayName'|'identityKeyPub'|'ecdhKeyPub'|'keyFingerprint'>&{revision:number};
+            if(!p||!/^pk_[a-f0-9]{32}$/.test(p.uid)||typeof p.displayName!=='string'||p.displayName.length>64||typeof p.identityKeyPub!=='string'||p.identityKeyPub.length>512||typeof p.ecdhKeyPub!=='string'||p.ecdhKeyPub.length>512||typeof p.keyFingerprint!=='string'||!Number.isSafeInteger(p.revision)||blockedUidSetRef.current.has(p.uid)||deletedPeerRef.current.has(p.uid))continue;
+            if(statusDirectory.current.size>=600)statusDirectory.current.delete(statusDirectory.current.keys().next().value!);
+            statusDirectory.current.set(p.uid,p);authors.push({uid:p.uid,displayName:p.displayName,revision:p.revision});
+          }
+          setReelDiscovery(old=>{const merged=new Map(old.authors.map(a=>[a.uid,a]));for(const a of authors)merged.set(a.uid,a);const cursor=Number.isSafeInteger(msg.nextOffset)?Number(msg.nextOffset):null;return {authors:[...merged.values()].slice(-150),nextOffset:msg.offset===0&&old.authors.length>=30?old.nextOffset:cursor,serial:old.serial+1};});return;
+        }
         if(type==='status:discovery'&&Array.isArray(msg.authors)&&ownedUserRef.current&&!sendSessionRef.current.locked){
           const authors:PublicStatusAuthor[]=[];
           for(const value of msg.authors.slice(0,30)){
@@ -1428,7 +1456,7 @@ export function usePaksapEngine() {
         }
         if(type==='push:status'){backgroundPushStatus(msg.enabled===true);return;}
         if (type === 'auth:ready') {
-          registeredWsRef.current = ws;setStatusConnectionEpoch(n=>n+1);
+          if(registeredWsRef.current!==ws||!reelConnectedAt.current)reelConnectedAt.current=Date.now();registeredWsRef.current = ws;setStatusConnectionEpoch(n=>n+1);
           const ended=endedCallRef.current;endedCallRef.current=null;
           if(ended)ws.send(JSON.stringify({type:'call:resume',targetUid:ended.peerUid,callId:ended.callId,resumeKey:ended.key,end:true}));
           const resume=resumeCallRef.current;
@@ -1792,7 +1820,7 @@ export function usePaksapEngine() {
         if(!closedByUnmount&&event.code===4003&&isOwnedUser(firebaseUser)){invalidateOwnedSession(firebaseUser,'This PAKSAP login expired or was signed out. Sign in again.');return;}
         if(wsRef.current===ws)for(const listener of groupListenersRef.current)listener({type:'group:disconnected'});
         if(ownedSocketChallengeRef.current?.socket===ws)ownedSocketChallengeRef.current=null;
-        if (registeredWsRef.current === ws) {registeredWsRef.current = null;onlinePeersRef.current.clear();setPresenceMap({});}
+        if (registeredWsRef.current === ws) {registeredWsRef.current = null;reelConnectedAt.current=0;setReelDiscovery({authors:[],nextOffset:null,serial:0});onlinePeersRef.current.clear();setPresenceMap({});}
         rejectPendingFileAcks('The signaling connection closed during file transfer.');
         if (p2pTransportRef.current === transport) { transport.closeAll(); p2pTransportRef.current = null; }
         if (!closedByUnmount) {
@@ -2080,6 +2108,22 @@ export function usePaksapEngine() {
     const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&(!enabled||!sendSessionRef.current.locked))ws.send(JSON.stringify({type:'status:announce',enabled,revision}));
   },[]);
   useEffect(()=>{if(isAppLocked)announcePublicStatus(false,0);},[isAppLocked,announcePublicStatus]);
+  const announceReel=useCallback((revision:number,policy:StatusPolicy)=>{
+    const ws=wsRef.current;const enabled=revision>0&&policy.audience!=='nobody'&&!sendSessionRef.current.locked;
+    if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current)ws.send(JSON.stringify({type:'reel:announce',enabled,revision,audience:policy.audience,selectedUid:policy.selectedUid}));
+  },[]);
+  const reelAuthorReady=useCallback(()=>!!registeredWsRef.current&&registeredWsRef.current.readyState===WebSocket.OPEN&&isReelAuthorReady(reelConnectedAt.current),[]);
+  const discoverReels=useCallback((offset=0)=>{
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&!sendSessionRef.current.locked){reelWatching.current=true;ws.send(JSON.stringify({type:'reel:discover',offset}));}
+  },[]);
+  const checkReels=useCallback((ids:string[])=>{
+    const ws=wsRef.current;if(reelWatching.current&&ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws)ws.send(JSON.stringify({type:'reel:check',ids:ids.slice(0,150)}));
+  },[]);
+  const stopReels=useCallback(()=>{
+    reelWatching.current=false;setReelDiscovery({authors:[],nextOffset:null,serial:0});
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws)ws.send(JSON.stringify({type:'reel:stop'}));
+  },[]);
+  useEffect(()=>{if(isAppLocked){announceReel(0,{audience:'nobody'});stopReels();}},[isAppLocked,announceReel,stopReels]);
   const getStatusIdentity=async(peer:string)=>{
     const user=ownedUserRef.current;if(!user||!/^pk_[a-f0-9]{32}$/.test(peer))return;
     const contact=contactsRef.current.find(c=>c.contactUid===peer),cached=statusDirectory.current.get(peer);
@@ -2297,12 +2341,12 @@ export function usePaksapEngine() {
   };
   const reactToMessage=async(id:string,emoji:string)=>{
     try{
-      if(emoji&&!(MESSAGE_REACTIONS as readonly string[]).includes(emoji))throw Error('Choose a reaction.');
+      if(!validMessageReaction(emoji))throw Error('Choose a valid reaction.');
       const {owner,peer,row}=await messageActionRow(id),p=row.payload;
       if(p.envelope.senderUid!==peer||p.envelope.recipientUid!==owner)throw Error('Only react to messages from another person.');
       const action:MessageControl={action:'react',targetId:id,signature:p.envelope.signature,emoji,revision:Math.max(Date.now(),(p.reactionRevision||0)+1)};
       const sent=await sendControlRef.current(action,peer);if(!sent.ok)return sent;
-      const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,q=>matchesTextTarget(q,action,peer,owner)&&action.revision>(q.reactionRevision||0)?{...q,reaction:emoji,reactionRevision:action.revision}:undefined);
+      const result=await mutateLocalMessage<PaksapLocalMessage>(row.id,owner,q=>applyMessageReaction(q,action,peer,owner));
       if(result.changed&&activeUidRef.current===owner&&activePeerUidRef.current===peer)setMessages(prev=>prev.map(m=>m.id===id?{...m,reaction:emoji}:m));
       return {ok:true};
     }catch(e){return {ok:false,error:e instanceof Error?e.message:'Reaction failed.'};}
@@ -3813,7 +3857,7 @@ export function usePaksapEngine() {
     callStats,
     signOut,
     addContactByCode,
-    sendMessage,sendSocial,subscribeSocial,registerIncomingStatusFile,transmitStatusFile,statusConnectionEpoch,statusDiscovery,discoverPublicStatuses,announcePublicStatus,reactToMessage,editTextMessage,
+    sendMessage,sendSocial,subscribeSocial,registerIncomingStatusFile,transmitStatusFile,statusConnectionEpoch,statusDiscovery,discoverPublicStatuses,announcePublicStatus,reelDiscovery,discoverReels,checkReels,stopReels,announceReel,reelAuthorReady,registerIncomingReelFile,reactToMessage,editTextMessage,
     sendFile,
     resumeFileTransfer,withdrawVoiceNote,retryMessage,
     downloadFile,

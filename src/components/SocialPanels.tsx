@@ -1,7 +1,8 @@
+import {STATUS_CATEGORIES,type StatusCategory} from '../services/reels';
 import React,{useState,useRef,useEffect} from 'react';
 import {MapPin,Download,File,Paperclip,Trash2,Users,Link2,Check,Clock} from './PaksapIcons';
 import {MonogramAvatar} from './MonogramAvatar';
-import type {StatusAudience} from '../services/socialProtocol';
+import type {StatusAudience,StatusViewPolicy} from '../services/socialProtocol';
 import type {SocialFeatures} from '../hooks/useSocialFeatures';
 import type {ContactEntry} from '../types/paksap';
 import {distanceMeters,getCurrentFix,currentLocationText,type GeoFix,type StatusUpdate} from '../services/socialProtocol';
@@ -97,6 +98,7 @@ function StatusAttachment({social,status,peer,own}:{social:SocialFeatures;status
 function StatusCard({name,status,own,onClear,photo,social,peer}:{name:string;status:StatusUpdate;own?:boolean;onClear?:()=>void;photo?:string;social:SocialFeatures;peer:string}){
   return <article className="ps-status-card"><header className="flex gap-3 items-center"><div className="ps-status-avatar">{photo?<img src={photo} alt=""/>:<MonogramAvatar name={name}/>}</div><div className="flex-1 min-w-0"><h3 className="font-bold truncate">{name}</h3><p className="text-xs text-[var(--ps-muted)]">{new Date(status.createdAt).toLocaleString()}</p></div>{own&&onClear&&<button type="button" className="ps-social-secondary" onClick={onClear} aria-label="Remove my update"><Trash2 size={18}/></button>}</header>
     {status.photo&&<img src={status.photo} alt={name+"'s status photo"} className="ps-status-photo"/>}
+    {status.category&&<p className="text-xs font-semibold text-[var(--ps-accent)]">{status.category}</p>}
     {status.text&&<p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{status.text}</p>}
     {status.attachment?<StatusAttachment key={status.attachment.fileId} social={social} status={status} peer={peer} own={own}/>:<footer className="flex justify-between gap-2 flex-wrap items-center"><span className="text-xs text-[var(--ps-muted)]">Saved privately in Paksap</span><button className="ps-social-secondary" onClick={()=>saveStatus(status)}><Download size={16}/> Save to device</button></footer>}
   </article>;
@@ -109,25 +111,31 @@ export function StatusPrivacySettings({social}:{social:SocialFeatures}){
   useEffect(()=>{setChoice(social.statusPolicy.audience);setSelected(social.statusPolicy.selectedUid||'');},[social.statusPolicy.audience,social.statusPolicy.selectedUid]);
   const save=async(audience:StatusAudience,uid?:string)=>{setBusy(true);setNotice('');try{await social.setStatusPolicy({audience,...(audience==='selected'?{selectedUid:uid}:{})});setNotice('Audience saved.');}catch(e){setNotice(e instanceof Error?e.message:'Could not save privacy.');}finally{setBusy(false);}};
   return <section className="ps-social-card" aria-label="Updates privacy">
-    <div className="ps-social-heading"><Users size={21}/><div><h3>Updates privacy</h3><p>Choose who can see your status updates.</p></div></div>
+    <div className="ps-social-heading"><Users size={21}/><div><h3>Updates privacy</h3><p>Choose who can see your status and whose updates you want to see.</p></div></div>
     <label className="grid gap-1 text-sm font-semibold">Who can see my updates?<select aria-label="Status privacy" value={choice} disabled={busy||!social.ready} className="ps-status-input min-h-11" onChange={e=>{const next=e.target.value as StatusAudience;setChoice(next);if(next!=='selected')void save(next);else if(selected)void save(next,selected);}}><option value="everyone">Everyone</option><option value="contacts">My contacts</option><option value="selected">One person</option><option value="nobody">Nobody</option></select></label>
+    <label className="grid gap-1 text-sm font-semibold">Whose updates do I want to see?<select aria-label="Updates viewing privacy" value={social.viewPolicy} disabled={busy||!social.ready} className="ps-status-input min-h-11" onChange={async e=>{setBusy(true);setNotice('');try{await social.setStatusViewPolicy(e.currentTarget.value as StatusViewPolicy);setNotice('Viewing preference saved.');}catch(err){setNotice(err instanceof Error?err.message:'Could not save viewing preference.');}finally{setBusy(false);}}}><option value="everyone">Everyone</option><option value="contacts">My contacts only</option><option value="nobody">No one</option></select></label>
+    <p className="text-xs text-[var(--ps-muted)]">Your viewing preference does not change who can see your own updates. Authors’ privacy choices still apply.</p>
     {choice==='selected'&&<label className="grid gap-1 text-sm font-semibold">Allowed person<select aria-label="Select status viewer" className="ps-status-input min-h-11" value={selected} disabled={busy||!social.ready} onChange={e=>{setSelected(e.target.value);if(e.target.value)void save('selected',e.target.value);}}><option value="">Choose a contact</option>{social.statusContacts.map(c=><option key={c.contactUid} value={c.contactUid}>{c.alias}</option>)}</select></label>}
     <p className="text-xs text-[var(--ps-muted)]">{choice==='everyone'?'Any signed-in Paksap user can discover your update while your device is online.':choice==='contacts'?'Only people in your saved contacts can receive your update.':choice==='selected'?'Only the selected contact can receive your update.':'Your update remains private on your own device.'} Changes also apply to your current status. Copies already saved outside Paksap cannot be recalled.</p>
     {choice==='selected'&&!selected&&<p className="text-xs text-[var(--ps-muted)]">Choose a person to apply this policy. Current visibility: {audienceText[social.statusPolicy.audience]}.</p>}
     {notice&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice}</p>}
   </section>;
 }
-export function UpdatesView({social,contacts,name,photo,offlineNotice}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string;offlineNotice?:import('react').ReactNode}){
+export function UpdatesView({social,contacts,name,photo,offlineNotice,promotionSection,reelSection}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string;offlineNotice?:import('react').ReactNode;promotionSection?:import('react').ReactNode;reelSection?:import('react').ReactNode}){
   const [text,setText]=useState(''),[file,setFile]=useState<File>(),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const input=useRef<HTMLInputElement>(null);
+  const [category,setCategory]=useState<StatusCategory>('General');
   const syncRef=useRef(social.sync);syncRef.current=social.sync;
   useEffect(()=>{if(!social.ready)return;syncRef.current();const timer=window.setInterval(()=>syncRef.current(),12000);return()=>clearInterval(timer);},[social.ready]);
   const run=async(fn:()=>Promise<unknown>)=>{setBusy(true);setNotice('');try{await fn();}catch(e){setNotice(e instanceof Error?e.message:'Unable to save update.');}finally{setBusy(false);}};
   return <main className="paksap-settings-scroll ps-updates-page flex-1 min-w-0"><div className="ps-updates-content">{offlineNotice}
     <header className="ps-updates-header"><div><div className="ps-social-heading"><div className="ps-updates-brand"><img src="/paksap-icon-192.png?v=3" alt=""/></div><div><h1>Updates</h1><p>Share moments with the people you choose.</p></div></div></div><button className="ps-social-secondary" onClick={()=>{social.sync();setNotice('Checking online accounts for updates.');}}>Refresh</button></header>
+    {reelSection}
+    {promotionSection}
     <section className="ps-social-card"><h2 className="font-bold text-lg">My update</h2><p className="text-sm text-[var(--ps-muted)]">Share text, full-resolution photos, videos, movies or any file type. Originals remain encrypted on your device. Allowed viewers receive them when connected.</p>
       <p className="text-xs font-semibold text-[var(--ps-accent)]">Visibility: {audienceText[social.statusPolicy.audience]}{social.statusPolicy.audience==='selected'?' · '+(social.statusContacts.find(c=>c.contactUid===social.statusPolicy.selectedUid)?.alias||'Selected contact'):''}</p>
-      <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void run(async()=>{await social.publishStatus(text,file);setText('');setFile(undefined);if(input.current)input.current.value='';});}}>
+      <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void run(async()=>{await social.publishStatus(text,file,category);setText('');setFile(undefined);if(input.current)input.current.value='';});}}>
+        <label className="grid gap-1 text-sm font-semibold">Update category<select className="ps-status-input" value={category} onChange={e=>setCategory(e.target.value as StatusCategory)}>{STATUS_CATEGORIES.map(c=><option key={c}>{c}</option>)}</select></label>
         <textarea aria-label="Write your update" value={text} maxLength={1000} onChange={e=>setText(e.target.value)} rows={3} className="ps-status-input" placeholder="What would you like to share?"/>
         <input type="file" ref={input} className="hidden" aria-label="Choose status attachment" disabled={busy} onChange={e=>setFile(e.target.files?.[0])}/>
         <div className="flex flex-wrap items-center gap-2"><button type="button" className="ps-social-secondary" disabled={busy} onClick={()=>input.current?.click()}><Paperclip size={18}/> {file?file.name.slice(0,28):'Add file or media'}</button>{file&&<button type="button" className="ps-social-secondary" disabled={busy} onClick={()=>{setFile(undefined);if(input.current)input.current.value='';}}>Remove file</button>}<button type="submit" className="ps-social-primary ml-auto" disabled={busy||social.prepareProgress!==undefined||!social.ready||(!text.trim()&&!file)}>{busy?'Preparing…':'Publish update'}</button></div>
@@ -137,8 +145,9 @@ export function UpdatesView({social,contacts,name,photo,offlineNotice}:{social:S
       {(notice||social.notice)&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice||social.notice}</p>}
     </section>
     {social.ownStatus&&(social.ownStatus.text||social.ownStatus.photo||social.ownStatus.attachment)&&<StatusCard social={social} peer={social.owner} name={name+' · You'} photo={photo} status={social.ownStatus} own onClear={()=>{if(confirm('Remove your update? Reachable viewers will receive the removal; downloaded copies cannot be recalled.'))void run(social.clearStatus);}}/>}
+    <StatusPrivacySettings social={social}/>
     <h2 className="font-bold text-xl">Recent updates</h2>
-    {social.statuses.length?social.statuses.sort((a,b)=>b[1].createdAt-a[1].createdAt).map(([peer,status])=>{const c=contacts.find(x=>x.contactUid===peer);return <StatusCard key={peer} social={social} peer={peer} name={c?.alias||social.statusNames[peer]||'Paksap user'} status={status}/>;}):<div className="ps-social-card ps-empty-updates"><Users size={32}/><h3 className="font-semibold">No updates yet</h3><p className="text-sm text-[var(--ps-muted)]">Updates shared with you will appear here when connected and remain available offline.</p></div>}
+    {social.statuses.length?social.statuses.sort((a,b)=>b[1].createdAt-a[1].createdAt).map(([peer,status])=>{const c=contacts.find(x=>x.contactUid===peer);return <StatusCard key={peer} social={social} peer={peer} name={c?.alias||social.statusNames[peer]||'Paksap user'} status={status}/>;}):<div className="ps-social-card ps-empty-updates"><Users size={32}/><h3 className="font-semibold">{social.viewPolicy==='nobody'?'Updates are hidden':'No updates yet'}</h3><p className="text-sm text-[var(--ps-muted)]">{social.viewPolicy==='nobody'?'Change your viewing preference to see updates from others.':'Updates shared with you will appear here when connected and remain available offline.'}</p></div>}
     {social.hasMorePublic&&<button type="button" className="ps-social-secondary" onClick={social.loadMorePublic}>Load more public updates</button>}
   </div></main>;
 }

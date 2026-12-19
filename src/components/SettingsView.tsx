@@ -37,6 +37,7 @@ import {DevicePermissionsPanel} from './DevicePermissionsPanel';
 interface SettingsViewProps {
   profileFocus?:number;
   locationSettings?:React.ReactNode;
+  businessSettings?:React.ReactNode;
   appearance:ThemePreference;
   wallpaperImage:string;
   wallpaperLoading:boolean;
@@ -71,7 +72,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  profileFocus,locationSettings,
+  profileFocus,locationSettings,businessSettings,
   appearance,onAppearanceChange,wallpaperImage,wallpaperLoading,onWallpaperChange,
   profile,
   privateSettings,
@@ -299,6 +300,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </form>
+          {businessSettings}
         </section>
 
         {accountUser&&<AccountSessions key={accountUser.uid} user={accountUser}/>}

@@ -164,7 +164,7 @@ export function encodeEncryptedChunk(bytes: Uint8Array): string { return toBase6
 /** Authenticate an incoming encrypted chunk before it is persisted or acknowledged. */
 export async function verifyEncryptedFileChunk(
   manifest: PaksapFileManifest, index: number, encoded: string,
-): Promise<void> {
+): Promise<ArrayBuffer> {
   if (!isValidFileManifest(manifest) || !Number.isSafeInteger(index) || index < 0 || index >= manifest.chunkCount ||
       typeof encoded !== 'string' || encoded.length > MAX_ENCODED_CHUNK_CHARS) {
     throw new Error('The incoming file chunk does not match its authenticated manifest.');
@@ -185,6 +185,7 @@ export async function verifyEncryptedFileChunk(
     const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
     if (actual !== manifest.chunkHashes[index]) throw new Error(`SHA-256 verification failed for incoming file chunk ${index + 1}.`);
   }
+  return plain;
 }
 
 export async function storeEncryptedFileChunk(args: {

@@ -10,6 +10,7 @@ import { cloudflareRelayConfig,cloudflareRelayConfigured,createCloudflareTurnBro
 import {MANAGED_ROOM_ID,groupTicketPayload} from './src/services/managedGroups.ts';
 import {verifyCallPayload} from './src/crypto/paksapCallCrypto.ts';
 import { GroupCallRooms } from './src/server/groupCallRooms.ts';
+import {isReelAuthorReady} from './src/services/reels.ts';
 import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
 import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
 import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
@@ -66,6 +67,21 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const presenceSubscribers=new Map<string,Set<string>>();
   // Presence-only index of explicitly public updates; no content or audience lists.
   const publicUpdates=new Map<string,number>();
+  // Online-only reel discovery: no media or durable reel data on the server.
+  const reelConnectedAt=new WeakMap<WebSocket,number>();
+  const reels=new Map<string,{socket:WebSocket;revision:number;audience:string;selectedUid?:string;at:number}>();
+  const reelWatchers=new Map<WebSocket,Set<string>>();
+  function revokeReel(uid:string,source?:WebSocket){
+    const old=reels.get(uid);if(!old||source&&old.socket!==source)return;
+    reels.delete(uid);
+    for(const [viewer,watched] of reelWatchers)if(watched.delete(uid))safeSend(viewer,{type:'reel:invalidate',uid,revision:old.revision});
+  }
+  function eligibleReel(viewer:string,uid:string){
+    const entry=reels.get(uid),author=users.get(uid);
+    if(!entry||!author||uid===viewer||isBlockedEitherWay(viewer,uid)||entry.socket.readyState!==WebSocket.OPEN||socketToUid.get(entry.socket)!==uid||!socketToOwnedToken.has(entry.socket)||!isReelAuthorReady(reelConnectedAt.get(entry.socket)||0)||Date.now()-entry.at>35000)return;
+    if(entry.audience==='everyone'||entry.audience==='contacts'&&author.contacts.has(viewer)||entry.audience==='selected'&&entry.selectedUid===viewer&&author.contacts.has(viewer))return entry;
+  }
+
   const rooms = new Map<string, Map<string, RoomPeer>>();
   const socketToUid = new Map<WebSocket, string>();
   const socketToDeviceId = new Map<WebSocket, string>();
@@ -133,7 +149,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   }
   function removeOfflineUser(record:UserSessionRecord){
     if(record.sockets.size)return;
-    record.lastSeenAt=Date.now();broadcastPresenceToContacts(record.uid);
+    record.lastSeenAt=Date.now();revokeReel(record.uid);broadcastPresenceToContacts(record.uid);
     replaceContactSubscriptions(record,new Set());users.delete(record.uid);publicUpdates.delete(record.uid);
   }
 
@@ -460,6 +476,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         record.sockets.add(ws);
 
         users.set(uid, record);
+        if(socketToUid.get(ws)!==uid||!reelConnectedAt.has(ws))reelConnectedAt.set(ws,Date.now());
         socketToUid.set(ws, uid);
         for(const socket of record.sockets)groupCalls.enforcePrivacy(socket,uid);
         if (deviceId) socketToDeviceId.set(ws, deviceId);
@@ -595,6 +612,35 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       const sender = users.get(senderUid);
       if (!sender) return;
 
+      if(type==='reel:announce'||type==='reel:discover'||type==='reel:check'||type==='reel:stop'){
+        const token=socketToOwnedToken.get(ws);if(!token||!accountStore?.verify(token))return;
+        if(type==='reel:stop'){reelWatchers.delete(ws);return;}
+        if(type==='reel:announce'){
+          const audience=String(msg.audience||'');
+          if(msg.enabled!==true||!['everyone','contacts','selected'].includes(audience)||!Number.isSafeInteger(msg.revision)||Number(msg.revision)<=0||Number(msg.revision)>Date.now()+300000||audience==='selected'&&(!/^pk_[a-f0-9]{32}$/.test(String(msg.selectedUid||''))||!sender.contacts.has(String(msg.selectedUid)))){revokeReel(senderUid,ws);return;}
+          const previous=reels.get(senderUid),selectedUid=audience==='selected'?String(msg.selectedUid):undefined;
+          if(previous&&(previous.socket!==ws||previous.revision!==Number(msg.revision)||previous.audience!==audience||previous.selectedUid!==selectedUid))revokeReel(senderUid);
+          reels.set(senderUid,{socket:ws,revision:Number(msg.revision),audience,selectedUid,at:Date.now()});return;
+        }
+        if(type==='reel:check'){
+          const ids=Array.isArray(msg.ids)?[...new Set(msg.ids.filter((x):x is string=>typeof x==='string'&&/^pk_[a-f0-9]{32}$/.test(x)))].slice(0,150):[];
+          const available=ids.flatMap(uid=>{const reel=eligibleReel(senderUid,uid);return reel?[{uid,revision:reel.revision}]:[];});
+          reelWatchers.set(ws,new Set(available.map(x=>x.uid)));
+          safeSend(ws,{type:'reel:checked',ids,available});return;
+        }
+        const offset=Number.isSafeInteger(msg.offset)&&Number(msg.offset)>=0?Math.min(1000000,Number(msg.offset)):0;
+        let cursor=0;const authors=[];const watched=reelWatchers.get(ws)||new Set<string>();
+        for(const [uid] of reels){
+          if(cursor++<offset)continue;
+          const reel=eligibleReel(senderUid,uid);if(!reel)continue;
+          const profile=accountStore.profiles.own(uid);if(!profile)continue;
+          authors.push({uid,displayName:profile.displayName,revision:reel.revision,identityKeyPub:profile.identityKeyPub,ecdhKeyPub:profile.ecdhKeyPub,keyFingerprint:profile.keyFingerprint});
+          if(watched.size<150)watched.add(uid);
+          if(authors.length>=30)break;
+        }
+        reelWatchers.set(ws,watched);
+        safeSend(ws,{type:'reel:discovery',authors,offset,nextOffset:cursor<reels.size?cursor:null});return;
+      }
       if(type==='status:announce'||type==='status:discover'){
         const token=socketToOwnedToken.get(ws);if(!token||!accountStore?.verify(token))return;
         if(type==='status:announce'){
@@ -899,12 +945,12 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     ws.on('close', (code) => {
       directCalls.disconnect(ws,code===4003||code===4001);
       groupCalls.leave(ws);
-      clearInterval(revalidate);clearInterval(pingTimer);socketToOwnedToken.delete(ws);
+      clearInterval(revalidate);clearInterval(pingTimer);reelWatchers.delete(ws);reelConnectedAt.delete(ws);socketToOwnedToken.delete(ws);
       socketToPcToken.delete(ws);
       socketToPcValidatedAt.delete(ws);
       const uid = socketToUid.get(ws);
       if (uid) {
-        socketToUid.delete(ws);
+        revokeReel(uid,ws);socketToUid.delete(ws);
         socketToDeviceId.delete(ws);
         socketToPcToken.delete(ws);
         socketToPcValidatedAt.delete(ws);

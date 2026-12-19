@@ -376,3 +376,29 @@ body::selection,body *::selection { background:var(--ps-selection);color:var(--p
 /* Honest offline indicator; no overlay over controls or content. */
 .ps-offline-notice {display:flex;align-items:center;gap:7px;flex-shrink:0;padding:8px 12px;font-size:12px;line-height:1.4;color:var(--ps-text);background:var(--ps-selected);border-bottom:1px solid var(--ps-line);}
 .ps-offline-notice>span {width:7px;height:7px;flex:none;border-radius:50%;background:var(--ps-accent);}
+
+/* Online-only Reels player. Playback surfaces are separate from saved statuses. */
+.ps-reel-viewer{position:fixed;inset:0;z-index:2147483000;background:#090b0e;color:#fff;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:contain;touch-action:pan-x;padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
+.ps-reel-top{display:flex;align-items:center;gap:14px;min-height:64px;padding:8px 16px;background:#11151a;flex-shrink:0}
+.ps-reel-top strong{font-size:20px;flex:1}
+.ps-reel-viewer button{border:0;color:inherit;background:rgba(255,255,255,.13);border-radius:12px;min-height:42px;padding:8px 12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.ps-reel-viewer button:disabled{opacity:.35;cursor:default}
+.ps-reel-viewer button:focus-visible{outline:2px solid white;outline-offset:2px}
+.ps-reel-modes{display:flex;border-radius:14px;padding:3px;background:#24282f;gap:3px}
+.ps-reel-modes button{background:transparent;min-height:36px;padding:6px 12px;font-size:14px}
+.ps-reel-modes button[aria-pressed=true]{background:#f4f7f5;color:#101714;font-weight:700}
+.ps-reel-stage{position:relative;overflow:hidden;flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+.ps-reel-stage video{width:100%;height:100%;object-fit:contain;cursor:pointer;display:block}
+.ps-reel-note{max-width:380px;padding:24px;display:flex;flex-direction:column;gap:14px;align-items:center;text-align:center;line-height:1.5}
+.ps-reel-note progress{width:min(250px,65vw);accent-color:#75d8a8}
+.ps-reel-note p,.ps-reel-note span{color:#ccd1d6}
+.ps-reel-spinner{border:3px solid #454b50;border-top-color:#fff;border-radius:50%;width:32px;height:32px;animation:ps-reel-spin 1s linear infinite}
+@keyframes ps-reel-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.ps-reel-spinner{animation:none}}
+.ps-reel-actions{position:absolute;right:16px;bottom:110px;display:flex;flex-direction:column;gap:10px}
+.ps-reel-actions button{background:rgba(18,22,26,.76);backdrop-filter:blur(10px);width:46px;height:46px;border-radius:50%}
+.ps-reel-caption{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,rgba(0,0,0,.85));padding:40px 74px 20px 20px;pointer-events:none;display:flex;flex-direction:column;gap:5px;overflow-wrap:anywhere}
+.ps-reel-caption small{color:#d1e9d9}
+.ps-reel-caption p{max-width:640px;font-size:14px}
+.ps-reel-caption button{margin-left:8px;pointer-events:auto;min-height:32px;font-size:12px}
+@media(min-width:800px){.ps-reel-stage video{max-width:900px}.ps-reel-caption{padding-left:max(24px,calc((100vw - 900px)/2 + 24px))}.ps-reel-actions{right:max(24px,calc((100vw - 900px)/2 + 24px))}}

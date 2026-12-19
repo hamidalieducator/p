@@ -97,3 +97,12 @@ test('status audience permits exactly the chosen viewers independently of live l
   assert.equal(isStatusPacket({kind:'location_query',at:Date.now()}),false);
   assert.equal(isStatusPacket({kind:'status_sync',at:Date.now()}),true);
 });
+
+import {statusViewAllowed,validStatusViewPolicy} from '../src/services/socialProtocol';
+test('status viewing preference independently filters contacts, strangers and blocked authors',()=>{
+  assert(validStatusViewPolicy('everyone'));assert(validStatusViewPolicy('contacts'));assert(validStatusViewPolicy('nobody'));assert(!validStatusViewPolicy('selected'));
+  assert(statusViewAllowed('everyone',false,false));assert(statusViewAllowed('everyone',true,false));
+  assert(statusViewAllowed('contacts',true,false));assert(!statusViewAllowed('contacts',false,false));
+  assert(!statusViewAllowed('nobody',true,false));assert(!statusViewAllowed('nobody',false,false));
+  for(const scope of ['everyone','contacts','nobody'] as const)assert(!statusViewAllowed(scope,true,true));
+});

@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createEncryptedFileManifest,encryptFileChunk,encodeEncryptedChunk,FILE_CHUNK_BYTES} from '../src/services/paksapFileTransfer';
+import {statusSourceConversation} from '../src/services/statusFiles';
+import {TemporaryReelBuffer,isReelAuthorReady,validReelDuration,validReelDescriptor,REEL_ONLINE_MS,REEL_MAX_BYTES} from '../src/services/reels';
+import {parseSocialPacket,SOCIAL_PREFIX,statusViewAllowed,statusAllowed} from '../src/services/socialProtocol';
+test('online author eligibility, exact one-minute duration and independent audience/view rules',()=>{
+  const start=1000000;
+  assert.equal(isReelAuthorReady(start,start+REEL_ONLINE_MS-1),false);
+  assert.equal(isReelAuthorReady(start,start+REEL_ONLINE_MS),true);
+  assert.equal(isReelAuthorReady(0,Date.now()),false);
+  for(const n of [0,-1,NaN,Infinity,60.001,'60'])assert.equal(validReelDuration(n),false);
+  assert.equal(validReelDuration(60),true);
+  assert.equal(statusAllowed({audience:'nobody'},'viewer',true,false),false);
+  assert.equal(statusAllowed({audience:'contacts'},'viewer',false,false),false);
+  assert.equal(statusAllowed({audience:'everyone'},'viewer',true,true),false);
+  assert.equal(statusViewAllowed('nobody',true,false),false);
+  assert.equal(statusViewAllowed('contacts',false,false),false);
+});
+test('reel manifest binding and encrypted temporary playback buffer verify every chunk before releasing a blob',async()=>{
+  const owner='creator',data=new Uint8Array(FILE_CHUNK_BYTES+37).fill(17);
+  const file=new File([data],'reel.mp4',{type:'video/mp4'});
+  const manifest=await createEncryptedFileManifest({file,conversationId:statusSourceConversation(owner),senderUid:owner,recipientUid:'status',compact:true});
+  const meta={revision:Date.now(),caption:'Hello',category:'Entertainment',duration:60,attachment:manifest};
+  assert.ok(validReelDescriptor(meta,owner));assert.equal(validReelDescriptor(meta,'imposter'),false);
+  for(const invalid of [{...meta,duration:61},{...meta,category:'Unknown'},{...meta,attachment:{...manifest,size:REEL_MAX_BYTES+1}},{...meta,caption:'a'.repeat(301)}])assert.equal(validReelDescriptor(invalid),false);
+  assert.equal(parseSocialPacket(SOCIAL_PREFIX+JSON.stringify({kind:'reel_meta',reel:meta}))?.kind,'reel_meta');
+  assert.equal(parseSocialPacket(SOCIAL_PREFIX+JSON.stringify({kind:'reel_meta',reel:{...meta,duration:61}})),null);
+  const buffer=new TemporaryReelBuffer(manifest);
+  const a=encodeEncryptedChunk(await encryptFileChunk(file,manifest,0)),b=encodeEncryptedChunk(await encryptFileChunk(file,manifest,1));
+  assert.equal(await buffer.accept(1,b),false);
+  assert.throws(()=>buffer.takeBlob());
+  await assert.rejects(()=>buffer.accept(0,(a[0]==='A'?'B':'A')+a.slice(1))); // invalid authenticated ciphertext
+  assert.equal(await buffer.accept(0,a),true);assert.equal(await buffer.accept(0,a),true);
+  assert.equal(buffer.done,false);assert.throws(()=>buffer.takeBlob());
+  assert.equal(await buffer.accept(1,b),true);assert.equal(buffer.done,true);
+  const blob=buffer.takeBlob();assert.equal(blob.type,'video/mp4');assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),data);
+  assert.equal(await buffer.accept(1,b),true);
+  assert.throws(()=>buffer.takeBlob());
+  buffer.dispose();assert.equal(await buffer.accept(0,a),false);
+});

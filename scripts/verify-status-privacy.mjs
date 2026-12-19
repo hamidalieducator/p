@@ -59,6 +59,15 @@ try {
    await until(()=>browser.eval('!document.querySelector(".paksap-startup-permissions")'),'permissions dismissed');
    await click(browser,'[data-nav=updates]');
  }
+ // Real UI checks: the full-viewport reel player opens from Updates and
+ // manual/auto playback preferences work even with no online clips.
+ await until(()=>c.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Watch reels'&&!e.disabled&&e.getClientRects().length)`),'reels section ready');
+ await textClick(c,'Watch reels');
+ await until(()=>c.eval('!!document.querySelector("[aria-label=\"Reels full screen\"]")'),'full-screen reels open');
+ await textClick(c,'Manual');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Manual')`),'Manual reel mode selected');
+ await textClick(c,'Auto');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Auto')`),'Auto reel mode selected');
+ await click(c,'[aria-label="Close reels"]');await until(()=>c.eval('!document.querySelector("[aria-label=\"Reels full screen\"]")'),'reels return to Updates');
+
  const publish=async(browser,text,withFile=false)=>{
    await browser.eval(`(()=>{const el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
    if(withFile)await browser.eval(`(()=>{const input=document.querySelector('.ps-updates-page input[type=file]'),dt=new DataTransfer();dt.items.add(new File([new Uint8Array([11,22,33,44])],'public-sample.bin'));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -84,6 +93,31 @@ try {
  await c.eval(`(()=>{window.saved={bytes:[],closed:false};window.showSaveFilePicker=async()=>({createWritable:async()=>({write:async x=>window.saved.bytes.push(...new Uint8Array(x)),close:async()=>window.saved.closed=true})});})()`);
  await textClick(c,'Save to device');await until(()=>c.eval('window.saved.closed'),'public attachment export');
  check(await c.eval('window.saved.bytes.join(",")==="11,22,33,44"'),'Public non-contact received and decrypted exact original bytes');
+ async function setViewPolicy(browser,scope){
+   await click(browser,'[data-nav=settings]');
+   await until(()=>browser.eval(`!!document.querySelector('[aria-label="Updates viewing privacy"]')&&!document.querySelector('[aria-label="Updates viewing privacy"]').disabled`),'viewing privacy settings awake');
+   await browser.eval(`(()=>{const s=document.querySelector('[aria-label="Updates viewing privacy"]');s.value=${JSON.stringify(scope)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   await until(()=>has(browser,'Viewing preference saved.'),'viewing privacy persisted');
+   check(await browser.eval(`document.querySelector('[aria-label="Status privacy"]').value==='contacts'`),'Viewing policy did not change publication policy');
+   await click(browser,'[data-nav=updates]');
+ }
+ // Real UI checks: the full-viewport reel player opens from Updates and
+ // manual/auto playback preferences work even with no online clips.
+ await until(()=>c.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Watch reels'&&!e.disabled&&e.getClientRects().length)`),'reels section ready');
+ await textClick(c,'Watch reels');
+ await until(()=>c.eval('!!document.querySelector("[aria-label=\"Reels full screen\"]")'),'full-screen reels open');
+ await textClick(c,'Manual');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Manual')`),'Manual reel mode selected');
+ await textClick(c,'Auto');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Auto')`),'Auto reel mode selected');
+ await click(c,'[aria-label="Close reels"]');await until(()=>c.eval('!document.querySelector("[aria-label=\"Reels full screen\"]")'),'reels return to Updates');
+
+ await setViewPolicy(c,'contacts');
+ await until(async()=>!(await has(c,'Public original attachment fixture')),'contacts viewing hides unfamiliar author');
+ await setViewPolicy(c,'nobody');
+ await until(()=>has(c,'Updates are hidden'),'no-one viewing hides feed');
+ await setViewPolicy(c,'everyone');
+ await c.eval('document.querySelector(".ps-updates-header button").click()');
+ await until(()=>has(c,'Public original attachment fixture'),'everyone viewing resumes public discovery',45000);
+ check(true,'Viewing privacy independently hides and restores public feed');
  await setPolicy(a,'selected',bp.uid);
  await until(()=>has(b,'Public original attachment fixture'),'selected contact retained current update');
  await until(async()=>!(await has(c,'Public original attachment fixture')),'non-selected viewer removal',45000);check(true,'One-person policy removes existing update from other reachable viewers');
@@ -94,7 +128,44 @@ try {
  await a.send('Page.reload',{ignoreCache:false});await until(()=>a.eval('!!document.querySelector(".paksap-workspace-header")'),'privacy reload');
  await click(a,'[data-nav=settings]');await until(()=>a.eval(`document.querySelector('[aria-label="Status privacy"]')?.value==="nobody"`),'privacy persists');
  check(true,'Policy persisted on the owner device across reload');
- console.log('Status privacy regression: PASS');
+ // End-to-end browser workflow: personal accounts are not promoted until a
+ // business owner explicitly publishes, and searchers opt in independently.
+ async function setField(browser,label,value){
+   await browser.eval(`(()=>{const e=document.querySelector('[aria-label='+JSON.stringify(${JSON.stringify(label)})+']');if(!e)throw Error('Missing field '+${JSON.stringify(label)});const proto=e instanceof HTMLSelectElement?HTMLSelectElement.prototype:e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e instanceof HTMLSelectElement?'change':'input',{bubbles:true}));})()`);
+ }
+ await until(()=>a.eval(`!!document.querySelector('[aria-label="Account use"]')`),'business profile loaded');
+ await setField(a,'Account use','business');
+ await until(()=>a.eval(`!!document.querySelector('[aria-label="Business name"]')`),'business fields open');
+ await setField(a,'Business name','Fixture Learning Company');
+ await setField(a,'Business category','Education & tutoring');
+ await setField(a,'Business country','Pakistan');
+ await setField(a,'Business city','Rawalpindi');
+ await setField(a,'Business description','Tutoring and language lessons');
+ await setField(a,'Promotion offer','Introductory offer');
+ await setField(a,'Promotion publishing privacy','city');
+ await textClick(a,'Save account use & promotion');
+ await until(()=>store.promotions.own(ap.uid).business.audience==='city','city-only listing saved');
+ await click(c,'[data-nav=updates]');
+ await click(c,'[aria-label="Promotion"]>button');
+ await until(()=>c.eval(`!!document.querySelector('[aria-label="Promotion viewing privacy"]')`),'promotion preferences loaded');
+ await setField(c,'Promotion viewing privacy','worldwide');
+ await textClick(c,'Save promotion preference');
+ await until(()=>store.promotions.own(cp.uid).view.scope==='worldwide','viewer opted in');
+ await until(()=>c.eval(`!!document.querySelector('[aria-label="Search country"]')`),'search enabled');
+ await textClick(c,'Search businesses');
+ await until(()=>has(c,'No listed businesses match'),'city listing absent from worldwide result');
+ await setField(c,'Search country','Pakistan');
+ await until(()=>c.eval(`!document.querySelector('[aria-label="Search city"]').disabled`),'city search enabled');
+ await setField(c,'Search city','Rawalpindi');
+ await setField(c,'Search business category','Education & tutoring');
+ await textClick(c,'Search businesses');
+ await until(()=>has(c,'Fixture Learning Company'),'city-qualified business found');
+ check(await has(c,'Introductory offer')&&await has(c,ap.paksapCode),'Business offer and PAKSAP contact shown');
+ await setField(c,'Promotion viewing privacy','nobody');
+ await textClick(c,'Save promotion preference');
+ await until(()=>has(c,'Promotions are off.'),'viewing off hides promotion results');
+ check(!(await has(c,'Fixture Learning Company')),'No-one promotion preference hides listing');
+ console.log('Status and promotion privacy regression: PASS');
 }finally{
  for(const entry of browsers){entry.socket?.close();entry.proc.kill('SIGTERM');}
  wss?.clients.forEach(c=>c.terminate());wss?.close();

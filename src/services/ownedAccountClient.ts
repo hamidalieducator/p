@@ -171,6 +171,10 @@ export async function lookupOwnedPeer(user:OwnedUser,kind:'code'|'uid',value:str
   return (await authorized<{profile:UserPublicProfile}>(user,'/directory/'+kind+'/'+encodeURIComponent(value))).profile;
 }
 
+export async function getPromotionSettings(user:OwnedUser):Promise<import('./promotionDirectory').PromotionSettings>{return authorized(user,'/promotion/settings');}
+export async function savePromotionSettings(user:OwnedUser,updates:Partial<import('./promotionDirectory').PromotionSettings>):Promise<import('./promotionDirectory').PromotionSettings>{return authorized(user,'/promotion/settings',{method:'PATCH',body:JSON.stringify(updates)});}
+export async function searchPromotionDirectory(user:OwnedUser,query:import('./promotionDirectory').PromotionQuery):Promise<import('./promotionDirectory').PromotionResults>{return authorized(user,'/promotion/search',{method:'POST',body:JSON.stringify(query)});}
+
 export interface OwnedWorkspace {
   profileMedia?:import('./profileMedia').ProfileMedia;
   contacts:ContactEntry[];

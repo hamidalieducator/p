@@ -191,6 +191,18 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
       res.json({profile});
     }catch(error){errorResponse(res,error);}
   });
+  router.get('/promotion/settings',(req,res)=>{
+    if(!safeRequest(req)){res.status(403).json({error:'Same-origin request required.'});return;}
+    try{const session=store.verify(bearer(req)||sessionCookie(req));if(!session)throw new AccountError(401,'Sign in required.');res.json(store.promotions.own(session.account.uid));}catch(error){errorResponse(res,error);}
+  });
+  router.patch('/promotion/settings',(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON required.'});return;}
+    try{const session=store.verify(bearer(req)||sessionCookie(req));if(!session)throw new AccountError(401,'Sign in required.');if(!store.rateLimit('promotion-update',session.account.uid,30,60000))throw new AccountError(429,'Please retry shortly.');res.json(store.promotions.update(session.account.uid,req.body));}catch(error){errorResponse(res,error);}
+  });
+  router.post('/promotion/search',(req,res)=>{
+    if(!safeRequest(req)||!req.is('application/json')){res.status(403).json({error:'Same-origin JSON required.'});return;}
+    try{const session=store.verify(bearer(req)||sessionCookie(req));if(!session)throw new AccountError(401,'Sign in required.');if(!store.rateLimit('promotion-search',session.account.uid,90,60000))throw new AccountError(429,'Please retry shortly.');res.json(store.promotions.search(session.account.uid,req.body));}catch(error){errorResponse(res,error);}
+  });
   router.get('/directory/:kind/:value', (req,res) => {
     try {
       const session=store.verify(bearer(req)||sessionCookie(req));

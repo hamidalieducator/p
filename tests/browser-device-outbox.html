@@ -8,6 +8,8 @@ import {setupRelayFixture,relayCallTest,closeRelayFixture} from './browser-relay
 Object.assign(window,{setupRelayFixture,relayCallTest,closeRelayFixture});
 import {createRoot} from 'react-dom/client';
 import {CallOverlay} from '../src/components/CallOverlay.tsx';
+import {ReactionPicker,MessageReaction} from '../src/components/ReactionPicker.tsx';
+import {isCustomReaction} from '../src/services/customReactions.ts';
 import {GroupCallsPanel} from '../src/components/GroupCallsPanel.tsx';
 import {GROUP_UPDATE_PREFIX,groupTicketPayload,newGroupRoomId,receiveGroupUpdate,loadSavedGroups} from '../src/services/managedGroups.ts';
 import {signCallPayload} from '../src/crypto/paksapCallCrypto.ts';
@@ -25,6 +27,20 @@ window.fixtureBootId = crypto.randomUUID();
 const owner = 'outbox_browser_alice', peer = 'outbox_browser_bob', conversationId = 'browser_test_chat';
 const check = (value, message) => { if (!value) throw new Error(message); };
 const read = () => readLocalMessages(conversationId, owner);
+window.mountReactionFixture=()=>{
+  const host=document.createElement('div');host.id='reaction-fixture';document.body.prepend(host);
+  const root=createRoot(host);
+  window.reactionFixtureValue='';
+  function Fixture(){
+    const [value,setValue]=React.useState('');
+    return React.createElement(React.Fragment,null,
+      React.createElement(ReactionPicker,{busy:false,onSelect:async next=>{window.reactionFixtureValue=next;setValue(next);}}),
+      React.createElement(MessageReaction,{value}));
+  }
+  root.render(React.createElement(Fixture));
+  window.closeReactionFixture=()=>{root.unmount();host.remove();};
+  window.reactionFixtureValid=()=>isCustomReaction(window.reactionFixtureValue);
+};
 window.queueTest = async () => {
   const alice = await generateIdentityBundle();
   const bob = await generateIdentityBundle();

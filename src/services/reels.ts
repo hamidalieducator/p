@@ -1,0 +1,50 @@
+import {isStatusSourceManifest} from './statusFiles';
+import {verifyEncryptedFileChunk,type PaksapFileManifest} from './paksapFileTransfer';
+export const STATUS_CATEGORIES=['General','Entertainment','Education','News & information','Sports','Music','Art & creativity','Travel','Food','Technology','Business','Lifestyle','Community','Other'] as const;
+export type StatusCategory=typeof STATUS_CATEGORIES[number];
+export const isStatusCategory=(value:unknown):value is StatusCategory=>typeof value==='string'&&(STATUS_CATEGORIES as readonly string[]).includes(value);
+export const REEL_ONLINE_MS=180_000;
+export const REEL_MAX_SECONDS=60;
+export const REEL_MAX_BYTES=20*1024*1024;
+export const validReelDuration=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)&&value>0&&value<=REEL_MAX_SECONDS;
+export function isReelAuthorReady(connectedAt:number,now=Date.now()){return Number.isFinite(connectedAt)&&connectedAt>0&&now-connectedAt>=REEL_ONLINE_MS;}
+export const validReelMime=(mime:unknown):mime is string=>typeof mime==='string'&&/^video\/(mp4|webm|quicktime|ogg|x-m4v)$/i.test(mime);
+export type ReelDescriptor={revision:number;category:StatusCategory;caption:string;duration:number;attachment:PaksapFileManifest};
+export type ReelAuthor={uid:string;displayName:string;revision:number};
+export function validReelDescriptor(value:unknown,author?:string):value is ReelDescriptor{
+  if(!value||typeof value!=='object')return false;
+  const r=value as ReelDescriptor;
+  return Number.isSafeInteger(r.revision)&&r.revision>0&&isStatusCategory(r.category)&&typeof r.caption==='string'&&r.caption.length<=300&&validReelDuration(r.duration)&&isStatusSourceManifest(r.attachment,author)&&r.attachment.size<=REEL_MAX_BYTES&&validReelMime(r.attachment.mimeType);
+}
+export async function probeReelDuration(blob:Blob):Promise<number>{
+  if(!blob.size||blob.size>REEL_MAX_BYTES||!validReelMime(blob.type))throw Error('Choose a supported video up to 20 MB.');
+  const url=URL.createObjectURL(blob),video=document.createElement('video');video.preload='metadata';video.muted=true;
+  try{return await new Promise<number>((resolve,reject)=>{
+    const timer=window.setTimeout(()=>reject(Error('Could not read this video. Try MP4 or WebM.')),15000);
+    video.onloadedmetadata=()=>{clearTimeout(timer);if(!video.videoWidth||!video.videoHeight||!validReelDuration(video.duration))reject(Error('Reels must be a video of 60 seconds or less.'));else resolve(video.duration);};
+    video.onerror=()=>{clearTimeout(timer);reject(Error('This video format cannot be played on this device.'));};video.src=url;
+  });}finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
+}
+export class TemporaryReelBuffer{
+  private chunks:ArrayBuffer[]=[];
+  private cancelled=false;
+  private completed=false;
+  private position=0;
+  constructor(readonly manifest:PaksapFileManifest){if(manifest.size>REEL_MAX_BYTES||!validReelMime(manifest.mimeType))throw Error('Invalid reel size or format.');}
+  get next(){return this.position;}
+  get done(){return this.completed;}
+  async accept(index:number,encoded:string):Promise<boolean>{
+    if(this.cancelled||!Number.isSafeInteger(index)||index<0||index>=this.manifest.chunkCount||index>this.position)return false;
+    if(index<this.position)return true;
+    const plain=await verifyEncryptedFileChunk(this.manifest,index,encoded);
+    if(this.cancelled||index!==this.position)return false;
+    this.chunks.push(plain);this.position++;
+    this.completed=this.position===this.manifest.chunkCount;return true;
+  }
+  takeBlob():Blob{
+    if(this.cancelled||!this.completed||this.chunks.length!==this.manifest.chunkCount)throw Error('Reel is not fully buffered.');
+    const blob=new Blob(this.chunks,{type:this.manifest.mimeType});this.chunks=[];return blob;
+  }
+  dispose(){this.cancelled=true;this.chunks=[];}
+}
+export type ReelTransferTarget={manifest:PaksapFileManifest;accept:(index:number,encoded:string)=>Promise<boolean>};

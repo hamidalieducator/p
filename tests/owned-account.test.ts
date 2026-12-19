@@ -158,6 +158,21 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     const bSeesA=waitMessage(wsB,'presence:update',m=>m.uid===alice.account.uid&&m.online===true);
     ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid,b.nonce,bobKeys)));await ready;
     assert.equal((await aSeesB).hidden,false);assert.equal((await bSeesA).hidden,false);
+    // Online reel discovery uses the authenticated socket's uninterrupted age,
+    // not a time asserted by an author. Simulate 3 minutes without waiting.
+    const discoverReels=async()=>{const result=waitMessage(wsB,'reel:discovery');wsB.send(JSON.stringify({type:'reel:discover',offset:0}));return (await result).authors as any[];};
+    const stamp=Date.now(),realNow=Date.now;
+    const announce=(audience:string)=>wsA.send(JSON.stringify({type:'reel:announce',enabled:true,revision:stamp,audience}));
+    const flushAuthor=async()=>{const pong=waitMessage(wsA,'presence:pong');wsA.send(JSON.stringify({type:'presence:ping'}));await pong;};
+    announce('everyone');await flushAuthor();assert.equal((await discoverReels()).length,0);
+    try{
+      Date.now=()=>realNow()+180500;
+      announce('everyone');await flushAuthor();
+      const live=await discoverReels();assert.equal(live.length,1);assert.equal(live[0].uid,alice.account.uid);assert.equal('attachment' in live[0],false);
+      const checked=waitMessage(wsB,'reel:checked');wsB.send(JSON.stringify({type:'reel:check',ids:[alice.account.uid]}));assert.equal(((await checked).available as any[]).length,1);
+      const invalidated=waitMessage(wsB,'reel:invalidate');announce('nobody');assert.equal((await invalidated).uid,alice.account.uid);assert.equal((await discoverReels()).length,0);
+    }finally{Date.now=realNow;}
+
     // A different authenticated browser on the same account can revoke this
     // account session even without access to its encryption keys.
     const sameAccount=await (await request('/api/account/login',undefined,'POST',credentials,{'User-Agent':'Android Chrome'})).json();
@@ -351,4 +366,69 @@ test('private account numbers increase across restart and deletion without chang
     assert.equal(q.accountNumber,'2');assert.notEqual(p.paksapCode,q.paksapCode);
     assert.equal(store.profiles.update(b.account.uid,{displayName:'Renamed'}).accountNumber,'2');
   }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('promotion directory requires opt-in business profiles and enforces both geographic policies',async()=>{
+  const store=new OwnedAccountStore(':memory:');
+  const app=await createPaksapApp({},store);
+  await new Promise<void>(r=>app.server.listen(0,'127.0.0.1',r));
+  const origin='http://127.0.0.1:'+(app.server.address() as AddressInfo).port+'/api/account';
+  const request=(route:string,token?:string,method='GET',body?:unknown,headers?:Record<string,string>)=>fetch(origin+route,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{}),...headers},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+  const make=async(name:string)=>{
+    const session=await store.register({...credentials,username:'promo_'+name,displayName:'Private account '+name});
+    const profile=store.profiles.publish(session.account.uid,session.account.displayName,generateKeys(session.account.uid).publicFields);
+    return {...session,profile};
+  };
+  const business=(name:string,city:string,audience:string,country='PK')=>({kind:'business',name,category:'Education & tutoring',description:'Language lessons and writing support',offer:'Introductory lesson',country,city,audience});
+  const settings='/promotion/settings',search='/promotion/search';
+  const set=async(token:string,body:unknown)=>{const response=await request(settings,token,'PATCH',body);assert.equal(response.status,200,await response.clone().text());return response.json();};
+  const find=async(token:string,body:unknown):Promise<import('../src/services/promotionDirectory').PromotionResults>=>{const response=await request(search,token,'POST',body);assert.equal(response.status,200,await response.clone().text());return response.json();};
+  try{
+    const [viewer,world,country,city,hidden,foreign]=await Promise.all(['viewer','world','country','city','hidden','foreign'].map(make));
+    assert.equal((await request(settings)).status,401);
+    assert.equal((await request(search,undefined,'POST',{})).status,401);
+    assert.equal((await request(settings,viewer.token,'PATCH',{view:{scope:'worldwide'}},{Origin:'https://evil.invalid'})).status,403);
+    assert.equal((await request(settings,viewer.token,'PATCH',{uid:world.account.uid})).status,400);
+    assert.equal((await (await request(settings,viewer.token)).json()).business.kind,'personal');
+    assert.equal((await (await request(settings,viewer.token)).json()).view.scope,'nobody');
+    await set(world.token,{business:business('Global Learning','Rawalpindi','worldwide')});
+    await set(country.token,{business:business('Country Learning','Lahore','country')});
+    await set(city.token,{business:business('City Learning','Karachi','city')});
+    await set(hidden.token,{business:business('Hidden Business','Private City','nobody')});
+    await set(foreign.token,{business:business('Foreign Learning','London','worldwide','GB')});
+    assert.deepEqual((await find(viewer.token,{})).listings,[]);
+    await set(viewer.token,{view:{scope:'worldwide',country:'',city:''}});
+    const global=await find(viewer.token,{});
+    assert.deepEqual(global.listings.map(x=>x.name).sort(),['Foreign Learning','Global Learning']);
+    const pakistan=await find(viewer.token,{country:'PK'});
+    assert.deepEqual(pakistan.listings.map(x=>x.name).sort(),['Country Learning','Global Learning']);
+    assert(pakistan.cities.includes('Karachi'));assert(!pakistan.cities.includes('Private City'));
+    const karachi=await find(viewer.token,{country:'PK',city:'karachi',category:'Education & tutoring',query:'LEARNING'});
+    assert.deepEqual(karachi.listings.map(x=>x.name),['City Learning']);
+    assert.equal(karachi.listings[0].code,city.profile.paksapCode);
+    assert.deepEqual(Object.keys(karachi.listings[0]).sort(),['uid','code','name','category','description','offer','country','city'].sort());
+    assert(!JSON.stringify(karachi).includes(city.account.username));
+    assert.equal((await find(viewer.token,{country:'PK',city:'karachi',category:'Food & restaurants'})).listings.length,0);
+    await set(viewer.token,{view:{scope:'country',country:'PK',city:''}});
+    assert((await find(viewer.token,{country:'GB'})).listings.every(x=>x.country==='PK'));
+    await set(viewer.token,{view:{scope:'city',country:'PK',city:'Karachi'}});
+    assert.deepEqual((await find(viewer.token,{country:'GB',city:'London'})).listings.map(x=>x.name),['City Learning']);
+    await set(city.token,{business:{...business('City Learning','Karachi','nobody')}});
+    assert.deepEqual((await find(viewer.token,{})).listings,[]);
+    await set(world.token,{business:{kind:'personal'}});
+    assert.equal(store.promotions.own(world.account.uid).business.kind,'personal');
+    await set(viewer.token,{view:{scope:'worldwide',country:'',city:''}});
+    assert(!JSON.stringify(await find(viewer.token,{})).includes('Global Learning'));
+    await set(viewer.token,{view:{scope:'nobody',country:'',city:''}});
+    assert.deepEqual(await find(viewer.token,{country:'PK'}),{listings:[],cities:[],nextPage:null});
+    assert.equal((await request(settings,city.token,'PATCH',{business:business('Bad','Karachi','worldwide','XX')})).status,400);
+    assert.equal((await request(settings,city.token,'PATCH',{business:{...business('Bad','Karachi','worldwide'),contactList:['someone']}})).status,400);
+    assert.equal((await request(search,viewer.token,'POST',{country:'PK',page:-1})).status,400);
+    assert.equal((await request(settings,viewer.token,'PATCH',{view:{scope:'city',country:'PK',city:''}})).status,400);
+  }finally{
+    for(const client of app.wss.clients)client.terminate();
+    await new Promise<void>(resolve=>app.wss.close(()=>resolve()));
+    app.server.closeAllConnections();await new Promise<void>(resolve=>app.server.close(()=>resolve()));
+    store.close();
+  }
 });
