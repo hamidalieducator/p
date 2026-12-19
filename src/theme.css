@@ -401,7 +401,7 @@ body::selection,body *::selection { background:var(--ps-selection);color:var(--p
 .ps-reel-caption small{color:#d1e9d9}
 .ps-reel-caption p{max-width:640px;font-size:14px}
 .ps-reel-caption button{margin-left:8px;pointer-events:auto;min-height:32px;font-size:12px}
-@media(min-width:800px){.ps-reel-stage video{max-width:900px}.ps-reel-caption{padding-left:max(24px,calc((100vw - 900px)/2 + 24px))}.ps-reel-actions{right:max(24px,calc((100vw - 900px)/2 + 24px))}}
+@media(min-width:800px){.ps-reel-stage video{max-width:none}.ps-reel-caption{padding-left:max(24px,calc((100vw - 900px)/2 + 24px))}.ps-reel-actions{right:max(24px,calc((100vw - 900px)/2 + 24px))}}
 
 /* Reels uses its own navigation page and library, separate from Updates. */
 .ps-reel-page{background:var(--ps-canvas);color:var(--ps-text)}

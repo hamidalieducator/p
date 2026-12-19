@@ -72,6 +72,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [minimized, setMinimized] = useState(false);
+  const [expandedVideo,setExpandedVideo]=useState(false);
   const miniRef=useRef<HTMLDivElement>(null);
   const [miniPosition,setMiniPosition]=useState<{left:number;top:number}|null>(null);
   const dragRef=useRef<{pointer:number;x:number;y:number;left:number;top:number}|null>(null);
@@ -86,6 +87,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [screenShareNotice,setScreenShareNotice]=useState('');
   const [floatingNotice,setFloatingNotice]=useState('');
   useAppBackLayer(Boolean(call&&!minimized),50,()=>{
+    if(expandedVideo){setExpandedVideo(false);return true;}
     if(showSasInfo){setShowSasInfo(false);return true;}
     if(showNetworkDetails){setShowNetworkDetails(false);return true;}
     // Do not turn the system Back action into a decline/hangup.
@@ -96,7 +98,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [trackState,setTrackState]=useState(0);
   useEffect(()=>{const tracks=remoteStream?.getVideoTracks()||[];const update=()=>setTrackState(n=>n+1);tracks.forEach(t=>{t.addEventListener('mute',update);t.addEventListener('unmute',update);t.addEventListener('ended',update);});return()=>tracks.forEach(t=>{t.removeEventListener('mute',update);t.removeEventListener('unmute',update);t.removeEventListener('ended',update);});},[remoteStream]);
   useEffect(()=>{
-    setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);setMiniPosition(null);
+    setVideoLayout('focus');setFocusedVideo('remote');setMinimized(false);setExpandedVideo(false);setMiniPosition(null);
     setShowSasInfo(false);setShowNetworkDetails(false);setScreenShareNotice('');
   },[call?.callId]);
   const connectionQuality=callStats.quality;
@@ -327,7 +329,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const cameraTarget=currentFacing==='user'?'back':'front';
 
   return (
-    <><audio ref={remoteAudioRef} autoPlay playsInline className="hidden" /><div className="paksap-call-overlay fixed inset-0 z-50 bg-[#0B141A] flex flex-col min-w-0 overflow-hidden">
+    <><audio ref={remoteAudioRef} autoPlay playsInline className="hidden" /><div data-expanded-video={videoStage&&expandedVideo} className="paksap-call-overlay fixed inset-0 z-50 bg-[#0B141A] flex flex-col min-w-0 overflow-hidden">
 
       {/* Top Scrim Header */}
       <header className="relative z-20 flex items-center justify-between gap-2 px-2 sm:px-5 py-3 bg-gradient-to-b from-black/80 to-transparent">
@@ -445,7 +447,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
       {reconnectNotice&&<p role="status" className="paksap-reconnect-notice text-center text-xs py-2 px-3 bg-[var(--ps-control)] text-[var(--ps-warning)]">{reconnectNotice} Your call is still open.</p>}
       {/* Main Stage: Video Stream or Acoustic Voice Stage */}
-      <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+      <div className="paksap-call-main-stage relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+        {videoStage&&<button type="button" aria-label={expandedVideo?'Exit full screen video':'Full screen video'} title={expandedVideo?'Exit full screen':'Full screen'} className="paksap-call-expand" onClick={()=>setExpandedVideo(v=>!v)}>{expandedVideo?<Minimize2 size={18}/>:<Maximize2 size={18}/>}</button>}
         {videoStage ? (
           <div className="paksap-video-stage" data-layout={videoLayout} data-focus={focusedVideo}>
             <button type="button" className="paksap-video-tile" data-video-tile="remote"

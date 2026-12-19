@@ -309,6 +309,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     concurrency:
       group: paksap-public-downloads
       cancel-in-progress: false
@@ -379,3 +380,24 @@ jobs:
           fi
           gh release upload downloads --repo "$GITHUB_REPOSITORY" release-files/* --clobber
           gh release edit downloads --repo "$GITHUB_REPOSITORY" --title "PAKSAP direct-install downloads" --prerelease --notes "Windows: unsigned self-contained WebView2 desktop client. Android: paksap-android.apk retains its prior signer until the permanent release certificate is configured. Commit-specific paksap-android-preview-*.apk packages are verified test builds with disposable signers, not in-place updates: keep your previous installation and verify encrypted backup recovery before any removal. See https://paksap-production.up.railway.app/downloads.html for installation guidance."
+
+      - name: Publish verified packages to the official PAKSAP website
+        if: steps.current.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="https://paksap-production.up.railway.app/api/downloads/publish"
+          publish() {
+            local file="$1" name="$2" digest token
+            digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            token="$(curl --fail --silent --show-error --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=paksap-production-download-publisher" | jq -er .value)"
+            echo "::add-mask::$token"
+            curl --fail --silent --show-error --retry 4 --retry-delay 5 --retry-all-errors --max-time 180 -H "Authorization: Bearer $token" -H "X-Package-SHA256: $digest" -H "Content-Type: application/octet-stream" --upload-file "$file" "$endpoint/$name"
+          }
+          for file in paksap-windows.zip paksap-android.apk; do
+            if [[ -f "checksums/$file" ]]; then publish "checksums/$file" "$file"; fi
+          done
+          shopt -s nullglob
+          for file in release-files/paksap-android-preview-*.apk; do
+            publish "$file" paksap-android-preview.apk
+          done

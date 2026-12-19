@@ -230,3 +230,15 @@ html[data-paksap-native-pip="true"] .paksap-call-overlay [data-video-tile="remot
 @keyframes paksap-request-glow { 0%,100% { outline-color:#2479e7; box-shadow:0 0 0 2px #2479e733; } 50% { outline-color:#159a65; box-shadow:0 0 0 3px #159a6533; } }
 @keyframes paksap-request-dot { 0%,100% { background:#2479e7; } 50% { background:#159a65; } }
 @media (prefers-reduced-motion:reduce) { .paksap-request-pulse,.paksap-request-dot { animation:none; } }
+
+/* Expanded calls use the whole viewport, without stretching or clipping media.
+   Controls remain above the video and the same streams stay mounted. */
+.paksap-call-expand{position:absolute;z-index:22;left:8px;top:8px;display:grid;place-items:center;width:40px;height:40px;border:1px solid #567197;border-radius:10px;color:#fff;background:#0b192cbb}
+.paksap-call-overlay[data-expanded-video="true"] .paksap-call-main-stage{position:absolute;inset:0;z-index:1}
+.paksap-call-overlay[data-expanded-video="true"] .paksap-video-stage{padding:0}
+.paksap-call-overlay[data-expanded-video="true"] .paksap-video-stage[data-layout=focus] .paksap-video-tile{inset:0;border:0;border-radius:0}
+.paksap-call-overlay[data-expanded-video="true"] .paksap-video-stage[data-layout=focus][data-focus=remote] [data-video-tile=local],
+.paksap-call-overlay[data-expanded-video="true"] .paksap-video-stage[data-layout=focus][data-focus=local] [data-video-tile=remote]{inset:auto 10px max(110px,env(safe-area-inset-bottom)) auto;border:2px solid #8ebfff;border-radius:14px}
+.paksap-call-overlay[data-expanded-video="true"] .paksap-call-expand{top:calc(env(safe-area-inset-top) + 70px)}
+.paksap-call-overlay[data-expanded-video="true"] footer{margin-top:auto}
+html[data-paksap-native-pip="true"] .paksap-call-expand{display:none!important}

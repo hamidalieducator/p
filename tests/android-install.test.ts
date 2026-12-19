@@ -10,7 +10,8 @@ test('direct APK and browser-managed installation are separate choices; no silen
   const page=read('public/downloads.html');
   const script=read('public/install-app.js');
   const manifest=read('android/app/src/main/AndroidManifest.xml');
-  assert.match(page,/id="download-android-apk" href="https:\/\/github\.com\/hamidalieducator\/p\/releases\/download\/downloads\/paksap-android\.apk"/);
+  assert.match(page,/id="download-android-apk" href="\/downloads\/files\/paksap-android\.apk"/);
+  assert.doesNotMatch(page,/github\.com/i);
   assert.match(page,/id="install-web-app" type="button"/);
   assert.match(script,/document\.addEventListener\('click'/);
   assert.match(script,/await prompt\.prompt\(\)/);
