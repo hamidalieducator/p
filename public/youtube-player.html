@@ -1,80 +1,118 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin"><title>Reels</title><link rel="preconnect" href="https://www.youtube-nocookie.com"><link rel="preconnect" href="https://www.youtube.com">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin"><title>Reels discovery</title><link rel="preconnect" href="https://www.youtube-nocookie.com"><link rel="preconnect" href="https://www.youtube.com">
 <style>
-*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}body{background:#080e18;color:#fff;font:15px system-ui;display:flex;flex-direction:column}main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:0}#player{height:100%;width:min(calc(100% - 28px),calc((100dvh - 48px)*.5625));min-width:200px;display:flex}iframe{width:100%;height:100%;border:0;min-height:200px}.swipe-edge{height:100%;flex:1;min-width:14px;touch-action:none}footer{display:flex;align-items:center;justify-content:center;gap:8px;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom));touch-action:none;background:#111c2d}button{border:1px solid #355278;border-radius:10px;background:#152947;color:#fff;padding:9px 14px;font:inherit;cursor:pointer}button:disabled{opacity:.4}#message{font-size:12px;text-align:center;margin:0;padding:4px}#message:empty{display:none}#count{color:#a8b9d2;font-size:11px}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{--bg:#0b1422;--panel:#101d30;--control:#192b42;--line:#36516e;--text:#f0f5fd;--muted:#b2c3d7;--accent:#89bfff;--on-accent:#081b34;color:var(--text);background:var(--bg);font:14px system-ui;display:flex;flex-direction:column;overflow:auto}body.light{--bg:#fff;--panel:#fff;--control:#f0f5fb;--line:#c8d7e7;--text:#142a43;--muted:#4e647c;--accent:#1d5caf;--on-accent:#fff}button,input{font:inherit}button{min-height:40px;border:1px solid var(--line);border-radius:11px;background:var(--control);color:var(--text);padding:8px 13px;cursor:pointer;font-weight:650;white-space:nowrap}button:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}.search,.topics,footer{width:100%;max-width:980px;margin-inline:auto}.search{display:flex;gap:8px;padding:8px 12px}.search input{min-width:0;flex:1;min-height:42px;border:1px solid var(--line);border-radius:11px;padding:10px 12px;background:var(--panel);color:var(--text);font-size:16px}.topics{display:flex;gap:6px;overflow:auto;padding:0 12px 9px;scrollbar-width:none;flex-shrink:0}.topics button{min-height:34px;border-radius:999px;padding:6px 13px;font-size:12px}.topics::-webkit-scrollbar{display:none}main{flex:1;min-height:220px;background:#050b17;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;width:100%;margin:auto}#player{align-self:stretch;position:relative;flex:0 1 960px;min-width:200px;display:flex;align-items:center;justify-content:center}iframe{position:absolute;inset:0;width:100%;height:100%;border:0;min-height:200px;display:block}.swipe-edge{height:100%;flex:1;min-width:0;touch-action:none}#empty{display:grid;place-content:center;gap:12px;text-align:center;padding:20px;color:#d6e4ff;max-width:320px;line-height:1.5}#empty[hidden]{display:none}footer{display:grid;gap:8px;padding:9px 12px max(10px,env(safe-area-inset-bottom));background:var(--bg);flex-shrink:0}.meta,.nav{display:flex;align-items:center;justify-content:space-between;gap:8px}.meta>div{display:grid;gap:3px}.meta strong{font-size:14px}.meta small{font-size:12px;color:var(--muted)}.nav{touch-action:pan-x}.nav button{flex:1}.toggle{font-size:12px}#message{font-size:12px;color:var(--muted);text-align:left;margin:0;line-height:1.4;overflow-wrap:anywhere}#message:empty{display:none}#replay[hidden]{display:none}@media(min-width:750px){main{max-width:980px;border-radius:14px;border:1px solid var(--line)}}@media(max-height:450px){main{min-height:220px}}@media(max-width:350px){button{padding:8px;font-size:12px}.meta{gap:4px}}
 </style></head>
-<body><main><div class="swipe-edge" aria-hidden="true"></div><div id="player"></div><div class="swipe-edge" aria-hidden="true"></div></main><p id="message" role="status">Loading reels…</p><footer aria-label="Reel controls"><button id="prev" aria-label="Previous reel">↑ Previous</button><button id="next" aria-label="Next reel">Next ↓</button></footer>
+<body>
+<form class="search" id="search-form"><input id="query" type="search" maxlength="80" placeholder="Search topics or creators" aria-label="Search public reels"><button class="primary" type="submit">Search</button><button type="button" id="refresh" aria-label="Refresh discovery">Refresh</button></form>
+<div class="topics" aria-label="Popular topics"><button data-topic="" aria-pressed="true">All</button><button data-topic="music">Music</button><button data-topic="travel">Travel</button><button data-topic="education">Education</button><button data-topic="technology">Technology</button><button data-topic="sports">Sports</button><button data-topic="food">Food</button></div>
+<main><div class="swipe-edge" aria-hidden="true"></div><div id="player"><div id="empty">Finding reels…</div></div><div class="swipe-edge" aria-hidden="true"></div></main>
+<footer aria-label="Reel controls"><div class="meta"><div><strong>YouTube discovery</strong><small id="count">Loading videos…</small></div><button id="mute" class="toggle" aria-pressed="false">Unmute</button><button id="auto" class="toggle" aria-pressed="true">Auto next</button></div><p id="message" role="status">Loading reels…</p><div class="nav"><button id="prev" aria-label="Previous reel">‹ Previous</button><button id="replay" hidden>Watch again</button><button id="next" class="primary" aria-label="Next reel">Next ›</button></div></footer>
 <script>
 (function(){
 'use strict';
 const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{11}$/.test(v);
+const normalize=v=>String(v||'').trim().replace(/\s+/g,' ').slice(0,80).toLowerCase();
+if(new URLSearchParams(location.search||'').get('theme')==='light')document.body.classList.add('light');
 let ids=[...new Set(location.hash.slice(1).split(',').filter(valid))].slice(0,50);
-const seen=new Set(ids);
-const host=document.getElementById('player'),message=document.getElementById('message'),prev=document.getElementById('prev'),next=document.getElementById('next');
-let index=0,player,frame,apiReady=false,playerReady=false,generation=0,serial=0,advancing=false,failures=0,muted=true,resume=false;
-let cursor=0,pending=null,retryAt=0;
-function controls(){prev.disabled=index===0;next.disabled=!ids.length;}
+let seen=new Set(ids);
+const get=id=>document.getElementById(id),host=get('player'),message=get('message'),prev=get('prev'),next=get('next'),count=get('count'),mute=get('mute'),auto=get('auto'),replay=get('replay'),input=get('query'),form=get('search-form'),refresh=get('refresh');
+let index=0,player,frame,apiReady=false,playerReady=false,generation=0,serial=0,advancing=false,muted=true,autoNext=true,resume=false,visible=false,started=false;
+let cursor=0,pending=null,retryAt=0,query='',source='starter',searchGeneration=0,controller=null,observer=null;
+function say(text){message.textContent=text;}
+function controls(){
+  prev.disabled=index===0;next.disabled=advancing||(!ids.length&&cursor===null)||(ids.length>0&&index===ids.length-1&&cursor===null);
+  next.textContent=advancing?'Loading…':index>=ids.length-1&&cursor!==null?'Load more ›':'Next ›';
+  replay.hidden=!(ids.length&&index===ids.length-1&&cursor===null);
+  count.textContent=ids.length?(index+1)+' of '+ids.length+' loaded · '+(source==='starter'?'Starter selection':'Search results'):'No videos loaded';
+}
 function loadPage(){
   if(cursor===null||Date.now()<retryAt)return Promise.resolve();
   if(pending)return pending;
-  const page=cursor;
+  const page=cursor,token=searchGeneration;
+  const requestController=new AbortController();controller=requestController;const signal=requestController.signal;
+  const timer=setTimeout(()=>requestController.abort(),10000);
   pending=(async()=>{
     try{
-      const r=await fetch('/api/reels/youtube?page='+page,{cache:'no-store',signal:AbortSignal.timeout(8000)});
+      const r=await fetch('/api/reels/youtube?page='+page+(query?'&q='+encodeURIComponent(query):''),{cache:'no-store',signal});
       if(!r.ok)throw Error('Feed unavailable');
       const data=await r.json();
-      if(!Array.isArray(data.ids)||!(data.next===null||Number.isSafeInteger(data.next)))throw Error('Invalid feed');
+      if(token!==searchGeneration||signal.aborted)return;
+      if(!Array.isArray(data.ids)||!(data.next===null||Number.isSafeInteger(data.next)&&data.next>=0))throw Error('Invalid feed');
       for(const id of data.ids.slice(0,50))if(valid(id)&&!seen.has(id)){seen.add(id);ids.push(id);}
-      cursor=data.next;
+      source=data.source==='starter'?'starter':'search';cursor=data.next;
       if(cursor===page)retryAt=Date.now()+Math.max(1000,Number(data.retryAfterMs)||15000);
-      if(!ids.length&&cursor===null)message.textContent='No reels available. Connect to the internet and try again.';
-    }catch{retryAt=Date.now()+10000;}
-  })().finally(()=>{pending=null;});
+      if(typeof data.notice==='string')say(data.notice.slice(0,200));
+      else if(cursor===page)say('Discovery is temporarily limited. Try again later.');
+      else if(!ids.length&&cursor===null)say('No matching videos. Try another search.');
+      controls();
+    }catch{if(token===searchGeneration){retryAt=Date.now()+10000;say('Discovery unavailable. Check your connection, then retry.');}}
+    finally{clearTimeout(timer);}
+  })().finally(()=>{if(token===searchGeneration)pending=null;});
   return pending;
 }
 async function prefetch(){
-  // Load only lightweight IDs ahead of time; never preload multiple video players.
   if(ids.length-index>6||Date.now()<retryAt||cursor===null)return;
-  const before=ids.length;
-  await loadPage();
-  if(ids.length===before&&cursor!==null&&Date.now()>=retryAt)await loadPage();
-  if(!before&&ids.length)show();
+  await loadPage();controls();
 }
+function playVisible(){if(playerReady&&player&&visible&&!document.hidden&&!started){started=true;try{player.playVideo();}catch{}}}
 function attach(){
   if(!apiReady||!frame||player)return;
   const token=generation;
   try{player=new YT.Player(frame,{events:{
-    onReady:e=>{if(token!==generation)return;playerReady=true;if(muted)e.target.mute();if(!document.hidden)e.target.playVideo();else e.target.pauseVideo();},
-    onStateChange:e=>{if(token!==generation)return;if(e.data===1){failures=0;message.textContent='';}if(e.data===0&&!document.hidden){const id=e.target.getVideoData?.().video_id;if(!id||id===ids[index])void step(1);}},
-    onError:()=>{if(token!==generation)return;message.textContent='Reel unavailable.';const current=serial;if(++failures<Math.min(ids.length,8))setTimeout(()=>{if(token===generation&&current===serial)void step(1);},200);else message.textContent='Playback unavailable. Tap Next to retry.';},
-    onAutoplayBlocked:()=>{if(token===generation)message.textContent='Tap the video to play.';}
+    onReady:e=>{if(token!==generation)return;playerReady=true;if(muted)e.target.mute();else e.target.unMute();playVisible();},
+    onStateChange:e=>{if(token!==generation)return;if(e.data===1){started=true;say('');}if(e.data===0&&autoNext&&!document.hidden){const id=e.target.getVideoData?.().video_id;if(!id||id===ids[index])void step(1);}},
+    onError:()=>{if(token!==generation)return;say('This video cannot play here. Choose Next or another topic.');},
+    onAutoplayBlocked:()=>{if(token===generation)say('Tap Play in the player to start.');}
   }});}catch{player=null;playerReady=false;}
 }
+function destroy(){
+  ++generation;playerReady=false;started=false;try{player&&player.destroy();}catch{}player=null;frame=null;host.replaceChildren();
+}
 function show(){
-  const id=ids[index];if(!id){controls();message.textContent='Loading reels…';void prefetch();return;}
-  serial++;controls();message.textContent='';void prefetch();
-  if(playerReady&&player){try{muted=player.isMuted();player.loadVideoById(id);if(muted)player.mute();else player.unMute();if(document.hidden)player.pauseVideo();return;}catch{}}
-  ++generation;playerReady=false;try{player&&player.destroy();}catch{}player=null;
-  frame=document.createElement('iframe');frame.title='Reel';frame.referrerPolicy='strict-origin-when-cross-origin';frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.src='https://www.youtube-nocookie.com/embed/'+id+'?enablejsapi=1&playsinline=1&autoplay=1&mute=1&origin='+encodeURIComponent(location.origin);
+  const id=ids[index];controls();
+  if(!id){destroy();const empty=document.createElement('div');empty.id='empty';empty.textContent='Search or refresh to find reels.';host.replaceChildren(empty);return;}
+  serial++;say('');void prefetch();
+  if(playerReady&&player){try{
+    muted=player.isMuted();mute.textContent=muted?'Unmute':'Mute';mute.setAttribute('aria-pressed',String(!muted));
+    if(visible&&!document.hidden)player.loadVideoById(id);else if(player.cueVideoById)player.cueVideoById(id);else{destroy();throw Error('Manual player');}
+    if(muted)player.mute();else player.unMute();started=visible&&!document.hidden;return;
+  }catch{}}
+  destroy();frame=document.createElement('iframe');frame.title='YouTube video player';frame.referrerPolicy='strict-origin-when-cross-origin';frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.src='https://www.youtube-nocookie.com/embed/'+id+'?enablejsapi=1&playsinline=1&autoplay=0&origin='+encodeURIComponent(location.origin);
   host.replaceChildren(frame);attach();
 }
 async function step(direction){
-  if(advancing||!ids.length)return;
+  if(advancing)return;
   if(direction<0){if(index>0){index--;show();}return;}
   if(index+1<ids.length){index++;show();return;}
-  advancing=true;
+  if(cursor===null){say('You’re caught up. Search for something new or watch again.');controls();return;}
+  if(Date.now()<retryAt){say('More reels are temporarily unavailable. Try again later.');return;}
+  const token=searchGeneration,had=ids.length;
+  advancing=true;controls();say('Loading more reels…');
   try{
-    if(cursor!==null&&Date.now()>=retryAt){message.textContent='Loading more reels…';await prefetch();}
-    if(index+1<ids.length)index++;else index=0;
-    show();
-  }finally{advancing=false;}
+    await loadPage();if(token!==searchGeneration)return;
+    if(!had&&ids.length){index=0;show();}
+    else if(index+1<ids.length){index++;show();}
+    else if(cursor===null)say('You’re caught up. Search for something new or watch again.');
+    else if(Date.now()>=retryAt)say('No new videos on this page. Tap Load more to continue.');
+  }finally{if(token===searchGeneration){advancing=false;controls();}}
 }
-prev.onclick=()=>{failures=0;void step(-1);};next.onclick=()=>{failures=0;void step(1);};
-document.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowRight'){e.preventDefault();void step(1);}else if(e.key==='ArrowUp'||e.key==='ArrowLeft'){e.preventDefault();void step(-1);}});
-let wheelAt=0;document.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>20&&Date.now()-wheelAt>500){wheelAt=Date.now();void step(e.deltaY>0?1:-1);}},{passive:true});
-let startY=null;for(const edge of document.querySelectorAll('.swipe-edge,footer')){edge.addEventListener('touchstart',e=>{startY=e.touches[0]?.clientY??null;},{passive:true});edge.addEventListener('touchend',e=>{if(startY===null)return;const delta=startY-(e.changedTouches[0]?.clientY??startY);startY=null;if(Math.abs(delta)>35){e.preventDefault();failures=0;void step(delta>0?1:-1);}},{passive:false});}
-document.addEventListener('visibilitychange',()=>{if(!playerReady)return;try{if(document.hidden){resume=[1,3].includes(player.getPlayerState());player.pauseVideo();}else if(resume){resume=false;player.playVideo();}}catch{}});
+async function search(value){
+  query=normalize(value);input.value=value;searchGeneration++;controller?.abort();pending=null;cursor=0;retryAt=0;index=0;ids=[];seen=new Set();advancing=false;source='search';destroy();say('Finding reels…');controls();
+  for(const b of document.querySelectorAll('[data-topic]'))b.setAttribute('aria-pressed',String(b.dataset.topic===query));
+  const token=searchGeneration;await loadPage();if(token!==searchGeneration)return;show();
+}
+prev.onclick=()=>void step(-1);next.onclick=()=>void step(1);replay.onclick=()=>{index=0;show();};
+mute.onclick=()=>{muted=!muted;mute.textContent=muted?'Unmute':'Mute';mute.setAttribute('aria-pressed',String(!muted));try{if(playerReady){if(muted)player.mute();else player.unMute();}}catch{}};
+auto.onclick=()=>{autoNext=!autoNext;auto.setAttribute('aria-pressed',String(autoNext));auto.textContent=autoNext?'Auto next':'Manual';};
+form.onsubmit=e=>{e.preventDefault();void search(input.value);};refresh.onclick=()=>void search(query);
+for(const b of document.querySelectorAll('[data-topic]'))b.onclick=()=>void search(b.dataset.topic);
+document.addEventListener('keydown',e=>{if(e.target?.closest?.('input,button,textarea,select,a'))return;if(e.key==='ArrowDown'||e.key==='ArrowRight'){e.preventDefault();void step(1);}else if(e.key==='ArrowUp'||e.key==='ArrowLeft'){e.preventDefault();void step(-1);}});
+let wheelAt=0;for(const edge of document.querySelectorAll('.swipe-edge,.nav')){edge.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>20&&Date.now()-wheelAt>500){wheelAt=Date.now();void step(e.deltaY>0?1:-1);}},{passive:true});let startY=null;edge.addEventListener('touchstart',e=>{startY=e.touches[0]?.clientY??null;},{passive:true});edge.addEventListener('touchend',e=>{if(startY===null)return;const delta=startY-(e.changedTouches[0]?.clientY??startY);startY=null;if(Math.abs(delta)>35){e.preventDefault();void step(delta>0?1:-1);}},{passive:false});}
+if(typeof IntersectionObserver==='function'){observer=new IntersectionObserver(entries=>{visible=!!entries[0]&&entries[0].intersectionRatio>.5;if(visible)playVisible();else if(playerReady)player.pauseVideo();},{threshold:[0,.5,.51,1]});observer.observe(host);}
+document.addEventListener('visibilitychange',()=>{if(!playerReady)return;try{if(document.hidden){resume=[1,3].includes(player.getPlayerState());player.pauseVideo();}else if(resume&&visible){resume=false;player.playVideo();}else if(!document.hidden)playVisible();}catch{}});
 window.onYouTubeIframeAPIReady=()=>{apiReady=true;attach();};
-show();void loadPage();const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.referrerPolicy='strict-origin-when-cross-origin';script.onerror=()=>{message.textContent='Use Next to watch more reels.';};document.head.append(script);
+if(ids.length){show();void loadPage();}else{void loadPage().then(()=>{if(ids.length)show();else controls();});}
+const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.referrerPolicy='strict-origin-when-cross-origin';script.onerror=()=>say('Use the embedded player controls or try another reel.');document.head.append(script);
 })();
 </script></body></html>

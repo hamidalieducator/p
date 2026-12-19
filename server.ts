@@ -1,6 +1,7 @@
 import express from 'express';
 import {installSiteDownloads} from './src/server/siteDownloads.ts';
 import {createYouTubeReelsFeed} from './src/server/youtubeReels.ts';
+import {configuredReelsSponsor} from './src/services/reelsSponsor.ts';
 import type { Request, Response } from 'express';
 import http from 'http';
 import crypto from 'node:crypto';
@@ -267,6 +268,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         durablePairing,
         ownedAccounts: Boolean(accountStore),
         turnRelay: turnConfigured,
+        reelsDiscovery: Boolean(process.env.YOUTUBE_DATA_API_KEY?.trim()),
+        reelsSponsorship: Boolean(configuredReelsSponsor(process.env.PAKSAP_REELS_SPONSOR)),
       },
       warnings: [
         ...(!durablePairing ? [deviceOnly?'Linked sessions are deliberately temporary and expire on server restart.':'Persistent pairing database is not configured.'] : []),
@@ -306,7 +309,15 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
   installSiteDownloads(app);
   const youtubeReelsFeed=createYouTubeReelsFeed();
-  app.get('/api/reels/youtube',async (req,res)=>res.json(await youtubeReelsFeed(Number(req.query.page||0))));
+  app.get('/api/reels/youtube',async (req,res)=>{
+    res.set('Cache-Control','no-store');
+    if((req.query.q!==undefined&&typeof req.query.q!=='string')||(req.query.page!==undefined&&typeof req.query.page!=='string'))return res.status(400).json({error:'Invalid discovery query.'});
+    return res.json(await youtubeReelsFeed(Number(req.query.page||0),req.query.q));
+  });
+  app.get('/api/reels/sponsor',(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    res.json({sponsor:configuredReelsSponsor(process.env.PAKSAP_REELS_SPONSOR)});
+  });
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 
   const server = http.createServer(app);

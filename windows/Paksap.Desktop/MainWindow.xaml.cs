@@ -30,7 +30,7 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
             Browser.CoreWebView2.Settings.UserAgent += " PAKSAPDesktop/1";
             Browser.CoreWebView2.PermissionRequested += CoreWebView2_PermissionRequested;
-            await Browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top===window && location.origin==='https://paksap-production.up.railway.app') window.PaksapReels={open:()=>{window.chrome.webview.postMessage({type:'paksap:reels'});return true;}};");
+            await Browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top===window && location.origin==='https://paksap-production.up.railway.app') window.PaksapReels={open:()=>{window.chrome.webview.postMessage({type:'paksap:reels'});return true;},discover:(theme)=>{window.chrome.webview.postMessage({type:'paksap:reels-discover',theme:theme==='light'?'light':'dark'});return true;}};");
             Browser.CoreWebView2.WebMessageReceived += (_, args) =>
             {
                 try
@@ -49,6 +49,7 @@ public partial class MainWindow : Window
                         else if (ongoingCall == id) ongoingCall = null;
                     }
                     else if (type == "paksap:reels") _ = OpenReelsAsync();
+                    else if (type == "paksap:reels-discover") _ = OpenReelsAsync(true, message.TryGetProperty("theme", out var theme) && theme.GetString() == "light");
                     else if (type == "paksap:background-call" && ongoingCall != null) WindowState = WindowState.Minimized;
                 }
                 catch { /* Ignore other or invalid web messages. */ }
@@ -84,11 +85,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task OpenReelsAsync()
+    private async Task OpenReelsAsync(bool discovery = false, bool light = false)
     {
         if (reelsWindow != null) { reelsWindow.Activate(); return; }
         var viewer = new Microsoft.Web.WebView2.Wpf.WebView2();
-        var close = new System.Windows.Controls.Button { Content = "Close Reels", Height = 36 };
+        var close = new System.Windows.Controls.Button { Content = "Close Reels", Height = 40,
+            Background = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(light ? "#F0F5FB" : "#192B42")),
+            Foreground = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(light ? "#18549F" : "#89BFFF")) };
         var layout = new System.Windows.Controls.DockPanel();
         System.Windows.Controls.DockPanel.SetDock(close, System.Windows.Controls.Dock.Top);
         layout.Children.Add(close); layout.Children.Add(viewer);
@@ -118,10 +121,12 @@ public partial class MainWindow : Window
             core.NavigationStarting += (_, e) => {
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https" || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
                 { e.Cancel = true; return; }
+                if (discovery) { e.Cancel = !(uri.Host == "paksap-production.up.railway.app" && uri.AbsolutePath == "/youtube-player.html"); return; }
                 if (uri.Host == "consent.youtube.com" || uri.Host == "consent.google.com") return;
                 e.Cancel = !((uri.Host == "www.youtube.com" || uri.Host == "m.youtube.com") && (uri.AbsolutePath == "/shorts" || uri.AbsolutePath.StartsWith("/shorts/", StringComparison.Ordinal)));
             };
-            core.Navigate("https://www.youtube.com/shorts");
+            if (discovery) core.Navigate("https://paksap-production.up.railway.app/youtube-player.html?theme=" + (light ? "light" : "dark"));
+            else core.Navigate("https://www.youtube.com/shorts");
         }
         catch { if (reelsWindow == shown) { shown.Close(); MessageBox.Show(this, "Reels could not load. Please try again."); } }
     }

@@ -557,7 +557,8 @@ public class MainActivity extends Activity {
     }
     // Top-level, isolated browser for the live Shorts site. No video IDs or
     // application/account bridge is present in this external browsing context.
-    private void showLiveReels(){
+    private void showLiveReels(){showReels(false,"dark");}
+    private void showReels(boolean discovery,String theme){
         if(!foreground||!screenCapturePage||!trustedPage||web==null||isFinishing())return;
         dismissYouTube();
         final WebView player=new WebView(this);
@@ -574,6 +575,7 @@ public class MainActivity extends Activity {
                 Uri url=request.getUrl();
                 if(url==null||!"https".equals(url.getScheme())||url.getUserInfo()!=null||(url.getPort()!=-1&&url.getPort()!=443))return true;
                 String host=url.getHost(),path=url.getPath();
+                if(discovery)return !(trusted(url)&&"/youtube-player.html".equals(path));
                 if("consent.youtube.com".equals(host)||"consent.google.com".equals(host))return false;
                 return !(("www.youtube.com".equals(host)||"m.youtube.com".equals(host))&&path!=null&&(path.equals("/shorts")||path.startsWith("/shorts/")));
             }
@@ -584,7 +586,11 @@ public class MainActivity extends Activity {
         });
         android.widget.LinearLayout layout=new android.widget.LinearLayout(this);
         layout.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.widget.Button close=new android.widget.Button(this);close.setText("Close Reels");
+        boolean light="light".equals(theme);
+        layout.setBackgroundColor(android.graphics.Color.parseColor(light?"#FFFFFF":"#0B1422"));
+        android.widget.Button close=new android.widget.Button(this);close.setText("Close Reels");close.setAllCaps(false);
+        close.setTextColor(android.graphics.Color.parseColor(light?"#18549F":"#89BFFF"));
+        close.setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor(light?"#F0F5FB":"#192B42")));
         layout.addView(close,new android.widget.LinearLayout.LayoutParams(-1,-2));
         layout.addView(player,new android.widget.LinearLayout.LayoutParams(-1,0,1));
         AlertDialog shown=new AlertDialog.Builder(this).setView(layout).create();
@@ -594,9 +600,14 @@ public class MainActivity extends Activity {
         });
         shown.show();
         if(shown.getWindow()!=null){shown.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK));shown.getWindow().setLayout(-1,-1);shown.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);}
-        player.loadUrl("https://m.youtube.com/shorts");
+        if(discovery)player.loadUrl(APP_URL+"youtube-player.html?theme="+("light".equals(theme)?"light":"dark"));
+        else player.loadUrl("https://m.youtube.com/shorts");
     }
     private final class ReelsBridge {
+        @JavascriptInterface public boolean discover(String theme){
+            if(!foreground||!screenCapturePage||!trustedPage)return false;
+            runOnUiThread(()->showReels(true,"light".equals(theme)?"light":"dark"));return true;
+        }
         @JavascriptInterface public boolean open(){
             if(!foreground||!screenCapturePage||!trustedPage)return false;
             runOnUiThread(()->showLiveReels());return true;

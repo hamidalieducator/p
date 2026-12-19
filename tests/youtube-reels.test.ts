@@ -45,3 +45,52 @@ test('API failure returns retry delay without consuming extra quota',async()=>{
  const result=await feed(first);assert.equal(result.next,first);assert.ok(result.retryAfterMs!>0);
  assert.deepEqual(await feed(first),result);assert.equal(count,1);
 });
+
+test('live topic search is bounded, paginated and cached by normalized query',async()=>{
+ let count=0,time=1;
+ const feed=createYouTubeReelsFeed('key',async input=>{
+   const u=new URL(String(input));count++;
+   assert.equal(u.searchParams.get('q'),'travel #shorts');
+   return u.searchParams.has('pageToken')?Response.json({items:[{id:{videoId:'bbbbbbbbbbb'}}]}):Response.json({items:[{id:{videoId:'aaaaaaaaaaa'}}],nextPageToken:'second'});
+ },()=>time,2);
+ assert.deepEqual((await feed(1,'travel')).ids,[]);assert.equal(count,0);
+ const first=await feed(0,' Travel ');assert.deepEqual(first.ids,['aaaaaaaaaaa']);assert.equal(first.next,1);
+ assert.deepEqual(await feed(0,'travel'),first);assert.equal(count,1);
+ time+=1001;const last=await feed(1,'travel');assert.deepEqual(last.ids,['bbbbbbbbbbb']);assert.equal(last.next,null);
+ assert.match((await feed(0,'sports')).notice!,/search limit/);assert.equal(count,2);
+ assert.deepEqual(await feed(0,'travel'),first);
+});
+test('unconfigured query is honest and does not consume network quota',async()=>{
+ const feed=createYouTubeReelsFeed('',async()=>{throw Error('unexpected request');});
+ const page=await feed(0,'travel');assert.deepEqual(page.ids,[]);assert.equal(page.next,null);assert.match(page.notice!,/API key/);
+});
+
+import {configuredReelsSponsor,parseReelsSponsor,sponsorBreakDue} from '../src/services/reelsSponsor.ts';
+test('sponsor campaign requires valid HTTPS link and approved configuration',()=>{
+ const sample={name:'Partner',headline:'Campaign',description:'Approved copy',cta:'Learn more',url:'https://example.org/campaign'};
+ assert.deepEqual(configuredReelsSponsor(JSON.stringify(sample)),sample);
+ assert.equal(configuredReelsSponsor(undefined),null);
+ assert.equal(configuredReelsSponsor('{'),null);
+ assert.equal(parseReelsSponsor({...sample,url:'javascript:alert(1)'}),null);
+ assert.equal(parseReelsSponsor({...sample,url:'https://name:pass@example.org'}),null);
+ assert.equal(parseReelsSponsor({...sample,name:''}),null);
+});
+test('one native sponsor break after five organic reel advances only when allowed',()=>{
+ assert.equal(sponsorBreakDue(true,true,false,5,true),true);
+ for(const args of [[false,true,false,5,true],[true,false,false,5,true],[true,true,true,5,true],[true,true,false,4,true],[true,true,false,5,false]] as const)assert.equal(sponsorBreakDue(args[0],args[1],args[2],args[3],args[4]),false);
+});
+
+import {readFileSync} from 'node:fs';
+test('native discovery uses isolated browser and the public viewer never includes sponsor data',()=>{
+ const read=(p:string)=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const android=read('android/app/src/main/java/com/paksap/app/MainActivity.java');
+ const windows=read('windows/Paksap.Desktop/MainWindow.xaml.cs');
+ const viewer=read('src/components/YouTubeReels.tsx');
+ assert.match(android,/public boolean discover\(String theme\)/);
+ assert.match(android,/player\.loadUrl\(APP_URL\+"youtube-player\.html\?theme="/);
+ assert.doesNotMatch(android,/player\.addJavascriptInterface/);
+ assert.match(windows,/paksap:reels-discover/);
+ assert.match(windows,/core\.Settings\.IsWebMessageEnabled = false/);
+ assert.match(viewer,/\(live\|\|bridge\)\?/);
+ assert.doesNotMatch(read('public/youtube-player.html'),/\/api\/reels\/sponsor/);
+});

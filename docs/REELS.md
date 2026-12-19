@@ -1,0 +1,18 @@
+# Paksap Reels: discovery, privacy and revenue
+## Product behavior
+- Native Paksap reels are separate from status updates: local encrypted library (100 reels, 60 seconds/20 MB each), audience and viewing privacy, online creators, search/filter, current/next encrypted transfer window, and a full-screen blue light/dark player. Video remains on creator devices and is not durably hosted by the server.
+- Discover uses official YouTube short-video search and the unmodified embed; it is not the personalized Shorts catalogue. Search submits only the entered terms, never contacts, chats, geography, profiles or private updates. The user can choose previous/next, auto/manual, mute and watch again. Search results do not silently loop at their end.
+- The existing default starter catalogue remains available even without an API key, beyond the original 19-video limit. Configured deployments can request additional pages and search by topic. Shared page cache, sequential pagination, global per-process quota and backoff protect cost and capacity. Actual results may be finite, unavailable, or limited by quota.
+- Updated Android and Windows wrappers open the official discovery page in a dedicated isolated browser, separate from the authenticated Paksap view and without app/account interfaces. Existing installed wrappers retain the live Shorts option. Web embeds use the same discovery page. Playback contacts the external video provider, which retains its own attribution, controls and ads.
+
+## Enable independent revenue
+1. In Google Cloud, enable YouTube Data API v3, create a restricted server-side key and enter it in Railway as **YOUTUBE_DATA_API_KEY** (not a VITE_ variable or committed file). Without it, topic search reports unconfigured rather than displaying unrelated content.
+2. Set **PAKSAP_REELS_DAILY_SEARCH_LIMIT** to a conservative share of the actual upstream allocation (default 60 uncached search/page requests per rolling 24 hours per process). Maintain a shared cache/rate limiter before expanding replicas; counters reset on process restart. Monitor quota in Google Cloud.
+3. Arrange a direct, fixed-fee sponsorship with a real approved advertiser. Configure Railway's **PAKSAP_REELS_SPONSOR** to a JSON object containing name, headline, description, cta, and HTTPS url (limits in src/services/reelsSponsor.ts). Remove the variable to stop the placement. The sponsor card appears separately after advancing through five distinct native videos, at most once per viewing session with a subsequent organic reel available. Only worldwide promotion opt-in and Everyone reel viewing privacy are eligible. No placement appears in a personal library, restricted feed, or external Discover. Users can immediately skip it.
+4. There is no ad SDK, forced viewing, user targeting, tracking pixel, payment processor or fabricated income. Sponsors pay Paksap directly under an agreed contract. The external advertiser link sends no referrer. Do not post unauthorized content or conflate embedded-video creator revenue with Paksap revenue. Obtain permission and appropriate privacy/advertising review before any additional paid network integration or measurement.
+5. Check /api/health capability flags, and run npm run lint, npm test, npm run build, npm run test:social. Use updated signed Android and Windows packages for the isolated topic-search bridge. Validate external video playback and sponsor CTA on actual devices with valid configuration.
+
+Official policies:
+- https://developers.google.com/youtube/terms/developer-policies
+- https://developers.google.com/youtube/terms/required-minimum-functionality
+- https://developers.google.com/youtube/v3/docs/search/list

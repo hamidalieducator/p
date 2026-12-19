@@ -24,3 +24,8 @@ export function validYouTubeId(value:unknown):value is string{return typeof valu
 export function youtubeIds(value:unknown):string[]{return Array.isArray(value)?[...new Set(value.filter(validYouTubeId))].slice(0,50):[];}
 export function youtubeReelsAllowed(ready:boolean,online:boolean,view:string):boolean{return ready&&online&&view==='everyone';}
 export const STARTER_CLIPS:YouTubeClip[]=STARTER_SHORTS.map(id=>({id,title:'YouTube Short',channel:'YouTube'}));
+
+export const REELS_QUERY_MAX=80;
+export function normalizeReelsQuery(value:unknown):string{
+  return typeof value==='string'?value.trim().replace(/\s+/g,' ').slice(0,REELS_QUERY_MAX).toLowerCase():'';
+}
