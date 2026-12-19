@@ -1,3 +1,4 @@
+import {statusDiscoveryMeta,validStatusDiscoveryMeta,validStatusBrowse,matchesStatusBrowse,type StatusDiscoveryMeta} from './src/services/statusDiscovery.ts';
 import express from 'express';
 import type { Request, Response } from 'express';
 import http from 'http';
@@ -65,7 +66,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   // Transient reverse presence subscribers: no scan of every account at each update.
   const presenceSubscribers=new Map<string,Set<string>>();
   // Presence-only index of explicitly public updates; no content or audience lists.
-  const publicUpdates=new Map<string,number>();
+  const publicUpdates=new Map<string,{revision:number;meta:StatusDiscoveryMeta}>();
   const rooms = new Map<string, Map<string, RoomPeer>>();
   const socketToUid = new Map<WebSocket, string>();
   const socketToDeviceId = new Map<WebSocket, string>();
@@ -598,14 +599,16 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       if(type==='status:announce'||type==='status:discover'){
         const token=socketToOwnedToken.get(ws);if(!token||!accountStore?.verify(token))return;
         if(type==='status:announce'){
-          if(msg.enabled===true&&Number.isSafeInteger(msg.revision)&&Number(msg.revision)>0&&Number(msg.revision)<=Date.now()+300000)publicUpdates.set(senderUid,Number(msg.revision));
+          if(msg.enabled===true&&Number.isSafeInteger(msg.revision)&&Number(msg.revision)>0&&Number(msg.revision)<=Date.now()+300000)publicUpdates.set(senderUid,{revision:Number(msg.revision),meta:validStatusDiscoveryMeta(msg.meta)?statusDiscoveryMeta(msg.meta):{}});
           else publicUpdates.delete(senderUid);
         }else{
           // A bounded online index, paged rather than broadcasting to every user.
           const offset=Number.isSafeInteger(msg.offset)&&Number(msg.offset)>=0?Math.min(1000000,Number(msg.offset)):0;
+          const filter=validStatusBrowse(msg.filter)?msg.filter:undefined;
           const authors=[];let cursor=0;
-          for(const [uid,revision] of publicUpdates){
+          for(const [uid,{revision,meta}] of publicUpdates){
             if(cursor++<offset)continue;
+            if(filter&&!matchesStatusBrowse(meta,filter))continue;
             if(uid===senderUid||isBlockedEitherWay(senderUid,uid)||![...(users.get(uid)?.sockets||[])].some(s=>socketToOwnedToken.has(s)&&s.readyState===WebSocket.OPEN))continue;
             const profile=accountStore.profiles.own(uid);
             if(profile)authors.push({uid,displayName:profile.displayName,revision,identityKeyPub:profile.identityKeyPub,ecdhKeyPub:profile.ecdhKeyPub,keyFingerprint:profile.keyFingerprint});

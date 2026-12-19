@@ -97,3 +97,18 @@ test('status audience permits exactly the chosen viewers independently of live l
   assert.equal(isStatusPacket({kind:'location_query',at:Date.now()}),false);
   assert.equal(isStatusPacket({kind:'status_sync',at:Date.now()}),true);
 });
+
+test('geographic update metadata survives signed packet parsing; invalid reel metadata fails closed',async()=>{
+  const area={country:'PK',region:'Punjab',city:'Rawalpindi'};
+  const status={revision:now,createdAt:now,text:'Local update',photo:'',area,kind:'update' as const};
+  assert.deepEqual(parseSocialPacket(packet({kind:'status',status}),now),{kind:'status',status});
+  assert.equal(parseSocialPacket(packet({kind:'status',status:{...status,area:{...area,country:'XX'}}}),now),null);
+  assert.equal(parseSocialPacket(packet({kind:'status',status:{...status,kind:'reel',category:'Education'}}),now),null);
+  const {createEncryptedFileManifest}=await import('../src/services/paksapFileTransfer');
+  const {statusSourceConversation}=await import('../src/services/statusFiles');
+  const author='pk_'+'a'.repeat(32);
+  const attachment=await createEncryptedFileManifest({file:new File([new Uint8Array(1024)],'clip.mp4',{type:'video/mp4'}),conversationId:statusSourceConversation(author),senderUid:author,recipientUid:'status',compact:true});
+  const reel={...status,kind:'reel' as const,category:'Education',attachment};
+  assert.deepEqual(parseSocialPacket(packet({kind:'status',status:reel}),now),{kind:'status',status:reel});
+  assert.equal(parseSocialPacket(packet({kind:'status',status:{...reel,category:'Unknown'}}),now),null);
+});

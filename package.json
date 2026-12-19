@@ -17,7 +17,7 @@
     "test:p2p-hook": "node --import tsx --test tests/p2p-hook-integration.test.ts",
     "release:readiness": "node scripts/release-readiness.mjs",
     "test:p2p-file": "node --import tsx --test tests/p2p-file-transfer.test.ts",
-    "test": "node --import tsx --test tests/paksap-qr-pairing.test.ts tests/pairing-storage.test.ts tests/p2p-*.test.ts tests/server-hardening.test.ts tests/firebase-user-verification.test.ts tests/sqlite-persistence.test.ts tests/owned-account.test.ts tests/device-backup.test.ts tests/account-form.test.ts tests/android-install.test.ts tests/chat-export.test.ts tests/theme.test.ts tests/social-protocol.test.ts tests/incoming-status-privacy.test.ts",
+    "test": "node --import tsx --test tests/paksap-qr-pairing.test.ts tests/pairing-storage.test.ts tests/p2p-*.test.ts tests/server-hardening.test.ts tests/firebase-user-verification.test.ts tests/sqlite-persistence.test.ts tests/owned-account.test.ts tests/device-backup.test.ts tests/account-form.test.ts tests/android-install.test.ts tests/chat-export.test.ts tests/theme.test.ts tests/social-protocol.test.ts tests/incoming-status-privacy.test.ts tests/status-discovery.test.ts",
     "test:owned-account": "node --import tsx --test tests/owned-account.test.ts",
     "test:browser": "node --import tsx scripts/verify-browser.mjs",
     "test:social": "node --import tsx scripts/verify-social.mjs",
