@@ -161,8 +161,7 @@ window.ownedCreateTest = async () => {
   const capability = await ownedAccountCapability();
   check(capability.enabled && !capability.legacyGoogle, 'Owned-only account service not configured');
   const user = await authenticateOwned({username:'browser_fixture',displayName:'Browser Fixture',password:'Fixture-only passphrase 2026'},true);
-  const bundle = await generateIdentityBundle();
-  await saveOwnedIdentity(user.uid,bundle);
+  const bundle = await loadOwnedIdentity(user.uid);
   const profile=await publishOwnedProfile(user,bundle);
   check(profile.identityKeyPub===bundle.identitySignPub && profile.ecdhKeyPub===bundle.ecdhPub,'Directory key mismatch');
   const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/ws');

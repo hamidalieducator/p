@@ -66,7 +66,7 @@ function validateMetadata(input: Record<string,unknown>, profile: UserPublicProf
 /** Minimal public directory only. No messages, contacts, private settings,
  * call records, or private key material are accepted or stored. */
 export class OwnedProfileStore {
-  constructor(private db: DatabaseSync) {
+  constructor(private db: DatabaseSync, private deviceOnly=false) {
     db.exec(`CREATE TABLE IF NOT EXISTS account_profiles(
       uid TEXT PRIMARY KEY REFERENCES accounts(uid) ON DELETE CASCADE,
       code TEXT UNIQUE NOT NULL, profile TEXT NOT NULL
@@ -88,12 +88,17 @@ export class OwnedProfileStore {
     if(typeof sign!=='string'||typeof exchange!=='string') throw new AccountError(400,'Public device keys are required.');
     checkProof(uid,sign,exchange,input.proof);
     const profile:UserPublicProfile={
-      uid,displayName,paksapCode:'PK-'+randomBytes(12).toString('hex').toUpperCase(),about:'',
+      uid,displayName,paksapCode:this.deviceOnly?'PK-'+BigInt('0x'+uid.slice(3)).toString().padStart(6,'0'):'PK-'+randomBytes(12).toString('hex').toUpperCase(),about:'',
       photoUrl:'',identityKeyPub:sign,ecdhKeyPub:exchange,
       keyFingerprint:createHash('sha256').update(sign+':'+exchange).digest('hex').slice(0,32).toUpperCase(),
       // Conservative defaults: users decide whether to expose personal data.
       privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true
     };
+    if(this.deviceOnly){
+      profile.accountNumber=BigInt('0x'+uid.slice(3)).toString();
+      this.db.prepare('INSERT INTO account_profiles(uid,code,profile) VALUES(?,?,?)').run(uid,profile.paksapCode,JSON.stringify(profile));
+      return profile;
+    }
     // Serial allocation and profile creation commit together. Store the integer
     // as decimal text, so it never wraps at JS/SQLite's integer limits.
     this.db.exec('BEGIN IMMEDIATE');
@@ -145,7 +150,7 @@ export class OwnedProfileStore {
   }
 
   byCode(code:string,viewer:string):UserPublicProfile|null {
-    if (!CODE.test(code)) return null;
+    if (!(this.deviceOnly ? /^PK-[0-9]{6,39}$/ : CODE).test(code)) return null;
     const row=this.db.prepare('SELECT profile FROM account_profiles WHERE code=?').get(code);
     return row ? this.mask(JSON.parse(String(row.profile)),viewer) : null;
   }

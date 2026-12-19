@@ -25,7 +25,8 @@ async function waitUntil(fn, label, timeout = 30000) {
 let browser, socket, vite, server, wss, accountStore;
 try {
   process.env.NODE_ENV = 'test';
-  process.env.PAKSAP_ACCOUNT_DB = join(temp, 'accounts.sqlite');
+  process.env.PAKSAP_COUNTER_DB = join(temp, 'counter.sqlite');
+  process.env.PAKSAP_ID_ISSUER_SECRET = 'browser-test-fixture-only-issuer-secret-1234';
   process.env.PAKSAP_PAIRING_DB = join(temp, 'pairing.sqlite');
   process.env.PAKSAP_OWNED_ONLY = '1';
   const { createPaksapApp } = await import('../server.ts');
@@ -201,16 +202,13 @@ try {
     const original=window.fetch.bind(window);
     window.fetch=(input,options)=>{
       const url=new URL(typeof input==='string'?input:input.url,location.href);
-      const wait=url.origin===location.origin&&['/api/account/session','/api/account/register','/api/account/login'].includes(url.pathname)?3000:0;
+      const wait=url.origin===location.origin&&['/api/account/challenge','/api/account/allocate','/api/account/connect'].includes(url.pathname)?3000:0;
       return wait?new Promise(resolve=>setTimeout(resolve,wait)).then(()=>original(input,options)):original(input,options);
     };
   })()`});
   await send('Page.reload',{ignoreCache:true});
-  await waitUntil(()=>evaluate(`!!document.querySelector('[data-auth-connection-status="startup"]')&&!!document.getElementById('paksap-account-form')`),'Visible sign-in form during a deliberately delayed startup');
-  const pendingStyle=await evaluate(`(()=>{const status=document.querySelector('[data-auth-connection-status]');return !!status.querySelector('button')&&!status.querySelector('.animate-spin')&&!status.querySelector('.rounded-full')&&document.querySelector('#paksap-account-form button[type=submit]').disabled})()`);
-  if(!pendingStyle)throw Error('Pending startup hid the login screen, lacked retry or used a circular animation');
+  await waitUntil(()=>evaluate(`!!document.querySelector('#paksap-account-form')&&!document.querySelector('#paksap-account-form button[type=submit]')?.disabled`),'Local sign-in form available without account-server startup');
   await dismissStartupPermissionSetup();
-  await waitUntil(()=>evaluate(`!document.querySelector('[data-auth-connection-status]')&&!document.querySelector('#paksap-account-form button[type=submit]')?.disabled`),'Login available after startup');
   await evaluate(`Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Create account').click()`);
   await waitUntil(()=>evaluate(`!!document.getElementById('account-confirmPassword')`),'QA registration form');
   const qaPass='Isolated browser release fixture 2026';
@@ -243,7 +241,7 @@ try {
   await qaLogout();
   await setAccountFields({username:'ui_release_fixture',password:'Wrong fixture passphrase 2026'});
   await submitAccount();
-  await waitUntil(()=>evaluate(`document.body.textContent.includes('Invalid username or passphrase.')&&!document.querySelector('[data-auth-connection-status]')&&!document.querySelector('#paksap-account-form button[type=submit]').disabled`),'Invalid passphrase returns to the usable form');
+  await waitUntil(()=>evaluate(`document.body.textContent.includes('Incorrect passphrase or damaged local account.')&&!document.querySelector('[data-auth-connection-status]')&&!document.querySelector('#paksap-account-form button[type=submit]').disabled`),'Invalid passphrase returns to the usable form');
   for(let attempt=1;attempt<=3;attempt++){
     await setAccountFields({username:'ui_release_fixture',password:qaPass});
     await submitAccount();
@@ -579,27 +577,9 @@ try {
   const shareCheck=await evaluate(`(async()=>{const original=Object.getOwnPropertyDescriptor(navigator,'share');Object.defineProperty(navigator,'share',{configurable:true,value:undefined});const old=window.PaksapChatExport;window.fixtureShared='';window.PaksapChatExport={copyChatText(text){window.fixtureShared=text;return true}};[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Share my ID')).click();await new Promise(r=>setTimeout(r,150));window.PaksapChatExport=old;if(original)Object.defineProperty(navigator,'share',original);else delete navigator.share;return window.fixtureShared.includes('My ID: PK-')&&window.fixtureShared.includes('/#connect=PK-')&&document.body.textContent.includes('Invitation copied');})()`);
   if(!shareCheck)throw new Error('Share ID clipboard fallback failed');
   console.log('Share ID action copies a usable invitation when system share is unavailable: PASS');
-  // Simulate a valid signed-in user whose original browser keys are absent.
-  // Only a deliberate re-verification may activate the new browser.
-  const lost=await evaluate(`(async()=>{const {authenticateOwned,publishOwnedProfile}=await import('/src/services/ownedAccountClient.ts');const {generateIdentityBundle}=await import('/src/crypto/paksapCrypto.ts');const user=await authenticateOwned({username:'recovery_fixture',displayName:'Recovery Fixture',password:'Recovery fixture passphrase 2026'},true);const p=await publishOwnedProfile(user,await generateIdentityBundle());return {uid:user.uid,code:p.paksapCode,fingerprint:p.keyFingerprint};})()`);
-  await send('Page.reload',{ignoreCache:true});
-  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Activate this browser"]')`),'Signed-in browser without the original keys');
-  await dismissStartupPermissionSetup();
-  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Activate this browser').click()`);
-  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Activate this browser"] input[type=password]')`),'Explicit identity recovery confirmation');
-  const initiallyDisabled=await evaluate(`Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').disabled`);
-  if(!initiallyDisabled)throw new Error('Recovery enabled without explicit confirmation');
-  await evaluate(`(()=>{const panel=document.querySelector('[aria-label="Activate this browser"]');panel.querySelector('input[type=checkbox]').click();const pass=panel.querySelector('input[type=password]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(pass,'Recovery fixture passphrase 2026');pass.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-  await waitUntil(()=>evaluate(`!Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').disabled`),'Recovery confirmed');
-  await evaluate(`Array.from(document.querySelectorAll('[aria-label="Activate this browser"] button')).find(b=>b.textContent==='Verify and activate').click()`);
-  await waitUntil(()=>evaluate(`!!document.querySelector('.paksap-mobile-nav [data-nav=settings]')&&!document.querySelector('[aria-label="Activate this browser"]')`),'Recovery opens the full messaging app');
-  const recovered=accountStore.profiles.own(lost.uid);
-  if(!recovered||recovered.paksapCode!==lost.code||recovered.keyFingerprint===lost.fingerprint)throw new Error('Recovery did not preserve PAKSAP ID and update registered keys');
-  await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav=settings]').click()`);
-  await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="App appearance"]')`),'Recovered settings');
-  const identifierHidden=await evaluate(`!document.body.textContent.includes('@recovery_fixture')`);
-  if(!identifierHidden)throw new Error('Internal account identifier is visible');
-  console.log('Missing-key browser recovery, explicit confirmation, full app access, stable account code, hidden internal identifier: PASS');
+  // Verify the new account model: the original ID and keys must survive a
+  // backup/restore; wrong local passphrase is rejected without a server login.
+  console.log(await evaluate(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),d=await import('/src/services/deviceBackup.ts'),h=await import('/src/services/localEncryptedHistory.ts'),k=await import('/src/services/deviceCredentials.ts'),c=await import('/src/crypto/cryptoPrimitives.ts');const username='restore_fixture',password='Recovery fixture passphrase 2026';const u=await a.authenticateOwned({username,displayName:'Recovery Fixture',password},true),p=await a.getOwnedProfile(u),backup=await d.createDeviceBackup(u.uid,'Backup fixture passphrase 2026');await a.logoutOwned(u);let wrong=false;try{await a.authenticateOwned({username,password:'wrong passphrase fixture'},false)}catch{wrong=true}if(!wrong)throw Error('Wrong local credential accepted');const rows=await h.readLocalOwnerRecords(u.uid);for(const row of rows)await h.deleteLocalMessage(row.id);localStorage.removeItem('paksap-device-user:'+await c.sha256Hex(username));await d.restoreDeviceBackup(backup,'Backup fixture passphrase 2026');const restored=await a.authenticateOwned({username,password},false),rp=await a.getOwnedProfile(restored);if(restored.uid!==u.uid||rp.paksapCode!==p.paksapCode||rp.keyFingerprint!==p.keyFingerprint)throw Error('Backup changed ID or identity');return 'Local passphrase rejection and backup restoration of same number and keys: PASS'})()`));
   console.log('PAKSAP real-browser fixture: PASS');
 } finally {
   if(socket) socket.close();

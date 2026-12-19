@@ -8,8 +8,6 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { BackgroundCallPush } from './backgroundCallPush.ts';
 import { OwnedRetentionStore } from './ownedRetentionStore.ts';
-import {OwnedBackupStore} from './ownedBackupStore.ts';
-import {OwnedReelStore} from './ownedReelStore.ts';
 import {OwnedPromotionStore} from './ownedPromotionStore.ts';
 import { OwnedProfileStore } from './ownedProfileStore.ts';
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
@@ -60,19 +58,18 @@ function publicAccount(row: AccountRow): OwnedAccount {
 function tokenHash(token: string) { return createHash('sha256').update(token).digest('hex'); }
 
 export class OwnedAccountStore {
-  private readonly db: DatabaseSync;
+  protected readonly db: DatabaseSync;
   readonly profiles: OwnedProfileStore;
   readonly promotions:OwnedPromotionStore;
-  readonly reels:OwnedReelStore;
-  readonly backups:OwnedBackupStore;
   readonly retention: OwnedRetentionStore;
   private callPush?:BackgroundCallPush;
   backgroundCallPush(){return this.callPush??=new BackgroundCallPush(this.db,this.now);}
   private kdfInFlight = 0;
   private readonly kdfWaiters: (()=>void)[] = [];
   private lastCleanup = 0;
-  constructor(filename: string, private readonly now: () => number = Date.now) {
+  constructor(filename: string, protected readonly now: () => number = Date.now, private readonly deviceOnly = false) {
     if (filename !== ':memory:') {
+      if(process.env.NODE_ENV==='production')throw Error('Legacy account databases are disabled in production.');
       if (!isAbsolute(filename)) throw new Error('Account database requires an absolute path.');
       mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
     }
@@ -81,6 +78,7 @@ export class OwnedAccountStore {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
+      PRAGMA temp_store=MEMORY;
       PRAGMA busy_timeout = 5000;
       PRAGMA secure_delete = ON;
       PRAGMA foreign_keys = ON;
@@ -110,10 +108,8 @@ export class OwnedAccountStore {
       if (!cols.includes('device_label')) this.db.exec("ALTER TABLE account_sessions ADD COLUMN device_label TEXT NOT NULL DEFAULT 'Existing device'");
       this.db.exec("UPDATE account_sessions SET session_id=lower(hex(randomblob(16))) WHERE session_id IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS account_sessions_public_id ON account_sessions(session_id);");
     });
-    this.profiles = new OwnedProfileStore(this.db);
-    this.promotions = new OwnedPromotionStore(this.db);
-    this.reels = new OwnedReelStore(this.db,this.now);
-    this.backups = new OwnedBackupStore(this.db,this.now);
+    this.profiles = new OwnedProfileStore(this.db, deviceOnly);
+    this.promotions = new OwnedPromotionStore(this.db,deviceOnly);
     this.retention = new OwnedRetentionStore(this.db,this.now);
   }
 
@@ -167,10 +163,10 @@ export class OwnedAccountStore {
     return this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as AccountRow | undefined;
   }
 
-  private mintSession(account: OwnedAccount, ua = ''): OwnedSession {
+  protected mintSession(account: OwnedAccount, ua = ''): OwnedSession {
     const token = 'paksap_account.' + randomBytes(32).toString('base64url');
     const now = this.now();
-    const expiresAt = now + SESSION_TTL;
+    const expiresAt = now + (this.deviceOnly?15*60_000:SESSION_TTL);
     this.tx(() => {
       this.db.prepare('DELETE FROM account_sessions WHERE owner=? AND expires_at<=?').run(account.uid, now);
       this.db.prepare('INSERT INTO account_sessions(token_hash,owner,created_at,expires_at,session_id,device_label) VALUES(?,?,?,?,?,?)')
@@ -251,8 +247,8 @@ export class OwnedAccountStore {
   // tokens can never be recreated here; no password is retained by the browser.
   refresh(token:string):OwnedSession|null {
     const current=this.verify(token);
-    if(!current||current.expiresAt-this.now()>RENEW_WITHIN)return current;
-    const expiresAt=this.now()+SESSION_TTL;
+    if(!current||current.expiresAt-this.now()>(this.deviceOnly?10*60_000:RENEW_WITHIN))return current;
+    const expiresAt=this.now()+(this.deviceOnly?15*60_000:SESSION_TTL);
     const updated=this.db.prepare('UPDATE account_sessions SET expires_at=? WHERE token_hash=? AND expires_at>?').run(expiresAt,tokenHash(token),this.now());
     return updated.changes?{...current,expiresAt}:null;
   }
@@ -320,7 +316,9 @@ export class OwnedAccountStore {
   }
 }
 
+/** Legacy regression/migration utility; never used by the production app. */
 export function openConfiguredAccountStore(): OwnedAccountStore | undefined {
+  if(process.env.NODE_ENV==='production')throw Error('Legacy persistent account storage is disabled.');
   const filename = process.env.PAKSAP_ACCOUNT_DB;
   if (!filename) return undefined;
   const production = process.env.NODE_ENV === 'production';

@@ -2,10 +2,10 @@ name: PAKSAP CI
 
 on:
   push:
-    branches: [main, master, free]
+    branches: [main, master, free, 'device-only/**']
     tags: ['v*']
   pull_request:
-    branches: [main, master]
+    branches: [main, master, free]
   workflow_dispatch:
 
 permissions:
@@ -97,6 +97,9 @@ jobs:
 
       - name: Two-account location and status browser tests
         run: npm run test:social
+
+      - name: Counter-only offline browser regression and reconnect
+        run: npm run test:offline
 
       - name: Pairing storage tests
         run: npm run test:pairing-storage

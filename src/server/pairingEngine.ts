@@ -86,6 +86,7 @@ export interface PairingEngineOptions {
   onDeviceRevokedPush?: (uid: string, deviceId: string) => void;
   onSnapshotUpdatedPush?: (uid: string, targetDeviceId: string, encryptedSnapshot: string) => void;
   storage?: PairingStorage;
+  ephemeralDeviceOnly?:boolean;
 }
 
 function safeCompare(a: string, b: string): boolean {
@@ -113,10 +114,10 @@ export class PairingEngine {
       throw new Error('PAKSAP_SESSION_SECRET must be configured with at least 32 characters in production.');
     }
     const dbPath = process.env.PAKSAP_PAIRING_DB;
-    if (production && (!dbPath || !path.isAbsolute(dbPath) || dbPath === ':memory:')) {
+    if (production && !options.ephemeralDeviceOnly && (!dbPath || !path.isAbsolute(dbPath) || dbPath === ':memory:')) {
       throw new Error('Set PAKSAP_PAIRING_DB to an absolute path on a persistent volume.');
     }
-    if (production && process.env.RAILWAY_ENVIRONMENT_ID && (
+    if (production && !options.ephemeralDeviceOnly && process.env.RAILWAY_ENVIRONMENT_ID && (
       !process.env.RAILWAY_VOLUME_MOUNT_PATH ||
       !path.resolve(dbPath!).startsWith(path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) + path.sep)
     )) throw new Error('Production Railway pairing database must reside inside the mounted volume.');
@@ -124,7 +125,7 @@ export class PairingEngine {
     this.verifyFirebaseToken = options.verifyFirebaseIdToken ?? (async()=>{throw new Error('External authentication is disabled.');});
     this.options = options;
     this.storage = options.storage ?? (dbPath ? new SqlitePairingStorage(dbPath) : new InMemoryPairingStorage());
-    if (production && !(this.storage instanceof SqlitePairingStorage)) {
+    if (production && !options.ephemeralDeviceOnly && !(this.storage instanceof SqlitePairingStorage)) {
       throw new Error('Production pairing requires durable transactional storage.');
     }
   }

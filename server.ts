@@ -9,11 +9,14 @@ import dotenv from 'dotenv';
 import { cloudflareRelayConfig,cloudflareRelayConfigured,createCloudflareTurnBroker } from './src/server/turnCredentials.ts';
 import {MANAGED_ROOM_ID,groupTicketPayload} from './src/services/managedGroups.ts';
 import {verifyCallPayload} from './src/crypto/paksapCallCrypto.ts';
+import {isReelAuthorReady,isStatusCategory,validReelDuration,reelKey,reelSearchMatches} from './src/services/reels.ts';
+import { DeviceTransferRooms } from './src/server/deviceTransferRooms.ts';
 import { GroupCallRooms } from './src/server/groupCallRooms.ts';
-import {isReelAuthorReady} from './src/services/reels.ts';
 import { isVoiceRecallPacket } from './src/services/voiceRecall.ts';
 import { canRelayEnvelope, isLiveFilePacket, LIVE_MAX_FRAME_BYTES, LIVE_SOCKET_BUFFER_BYTES } from './src/services/liveDelivery.ts';
-import { openConfiguredAccountStore, type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
+import { type OwnedAccountStore } from './src/server/ownedAccountStore.ts';
+import { DeviceOnlyAccountStore } from './src/server/deviceOnlyAccountStore.ts';
+import { InMemoryPairingStorage } from './src/server/inMemoryPairingStorage.ts';
 import { createOwnedAccountRouter } from './src/server/ownedAccountRouter.ts';
 import { DirectCallRouter } from './src/server/directCallRouter.ts';
 import { verifyOwnedSocketProof } from './src/server/ownedProfileStore.ts';
@@ -69,17 +72,20 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const publicUpdates=new Map<string,number>();
   // Online-only reel discovery: no media or durable reel data on the server.
   const reelConnectedAt=new WeakMap<WebSocket,number>();
-  const reels=new Map<string,{socket:WebSocket;revision:number;audience:string;selectedUid?:string;at:number}>();
+  type OnlineReel={uid:string;socket:WebSocket;revision:number;audience:string;at:number;category:import('./src/services/reels.ts').StatusCategory;caption:string;duration:number};
+  const reels=new Map<string,Map<WebSocket,OnlineReel>>();
   const reelWatchers=new Map<WebSocket,Set<string>>();
-  function revokeReel(uid:string,source?:WebSocket){
-    const old=reels.get(uid);if(!old||source&&old.socket!==source)return;
-    reels.delete(uid);
-    for(const [viewer,watched] of reelWatchers)if(watched.delete(uid))safeSend(viewer,{type:'reel:invalidate',uid,revision:old.revision});
+  function revokeReel(uid:string,source?:WebSocket,keep=new Set<string>()){
+    for(const [key,sources] of reels){if(!key.startsWith(uid+':')||keep.has(key))continue;
+      if(source)sources.delete(source);else sources.clear();
+      if(!sources.size){reels.delete(key);for(const [viewer,watched] of reelWatchers)if(watched.delete(key))safeSend(viewer,{type:'reel:invalidate',uid,revision:Number(key.split(':')[1])});}
+    }
   }
-  function eligibleReel(viewer:string,uid:string){
-    const entry=reels.get(uid),author=users.get(uid);
-    if(!entry||!author||uid===viewer||isBlockedEitherWay(viewer,uid)||entry.socket.readyState!==WebSocket.OPEN||socketToUid.get(entry.socket)!==uid||!socketToOwnedToken.has(entry.socket)||!isReelAuthorReady(reelConnectedAt.get(entry.socket)||0)||Date.now()-entry.at>35000)return;
-    if(entry.audience==='everyone'||entry.audience==='contacts'&&author.contacts.has(viewer)||entry.audience==='selected'&&entry.selectedUid===viewer&&author.contacts.has(viewer))return entry;
+  function eligibleReel(viewer:string,key:string){
+    for(const entry of reels.get(key)?.values()||[]){const {uid,socket}=entry,author=users.get(uid);
+      if(!author||uid===viewer||isBlockedEitherWay(viewer,uid)||socket.readyState!==WebSocket.OPEN||socketToUid.get(socket)!==uid||!socketToOwnedToken.has(socket)||!isReelAuthorReady(reelConnectedAt.get(socket)||0)||Date.now()-entry.at>35000)continue;
+      if(entry.audience==='everyone'||entry.audience==='contacts'&&author.contacts.has(viewer))return entry;
+    }
   }
 
   const rooms = new Map<string, Map<string, RoomPeer>>();
@@ -118,6 +124,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     return false;
   }
 
+  const deviceTransfers=new DeviceTransferRooms(safeSend);
   const groupCalls=new GroupCallRooms<WebSocket>(safeSend,isBlockedEitherWay);
   const directCalls=new DirectCallRouter<WebSocket>(safeSend,socket=>socket.readyState===WebSocket.OPEN&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES);
 
@@ -151,6 +158,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     if(record.sockets.size)return;
     record.lastSeenAt=Date.now();revokeReel(record.uid);broadcastPresenceToContacts(record.uid);
     replaceContactSubscriptions(record,new Set());users.delete(record.uid);publicUpdates.delete(record.uid);
+    if(accountStore instanceof DeviceOnlyAccountStore)accountStore.setOnline(record.uid,false);
   }
 
   // Railway terminates TLS at its proxy. Trust the single platform proxy so
@@ -169,11 +177,15 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   });
   app.use(express.json({ limit: '128kb' }));
 
-  const accountStore = configuredAccountStore ?? openConfiguredAccountStore();
-  const callPush=accountStore?.backgroundCallPush();
+  const counterPath=process.env.PAKSAP_COUNTER_DB;
+  const secret=process.env.PAKSAP_ID_ISSUER_SECRET;
+  if(process.env.NODE_ENV==='production'&&process.env.RAILWAY_ENVIRONMENT_ID&&(!process.env.RAILWAY_VOLUME_MOUNT_PATH||!counterPath||!path.resolve(counterPath).startsWith(path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH)+path.sep)))throw Error('PAKSAP_COUNTER_DB must reside on the persistent Railway volume.');
+  const accountStore = configuredAccountStore ?? (counterPath&&secret?new DeviceOnlyAccountStore(counterPath,secret):undefined);
+  const deviceOnly=accountStore instanceof DeviceOnlyAccountStore;
+  const callPush=deviceOnly?undefined:accountStore?.backgroundCallPush();
   // Only explicit isolated legacy protocol fixtures can inject a verifier.
   const ownOnly = !(process.env.NODE_ENV !== 'production' && pairingOptions.verifyFirebaseIdToken && process.env.PAKSAP_OWNED_ONLY !== '1');
-  if (ownOnly && !accountStore && process.env.NODE_ENV === 'production') throw new Error('Production requires PAKSAP_ACCOUNT_DB.');
+  if (ownOnly && !deviceOnly && process.env.NODE_ENV === 'production') throw new Error('Production requires PAKSAP_COUNTER_DB and PAKSAP_ID_ISSUER_SECRET.');
   if (accountStore) app.use('/api/account', createOwnedAccountRouter(accountStore, (uid,recovered)=>{
     const sockets=users.get(uid)?.sockets;
     if(!sockets)return;
@@ -190,6 +202,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
   const pairingEngine = new PairingEngine({
     ...pairingOptions,
+    ...(deviceOnly ? {storage:new InMemoryPairingStorage(),ephemeralDeviceOnly:true,sessionSecret:crypto.randomBytes(32).toString('hex')} : {}),
     ...(ownOnly ? { verifyFirebaseIdToken: async () => { throw new Error('Legacy Firebase sessions are disabled.'); } } : {}),
     ...(accountStore ? {allowLinkedSession:(uid:string,issuedAt:number)=>(!ownOnly||/^pk_[a-f0-9]{32}$/.test(uid))&&accountStore.linkedSessionAllowed(uid,issuedAt),verifyOwnedAccountToken: async (token: string) => {
       const session = accountStore.verify(token);
@@ -237,20 +250,22 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       (process.env.TURN_SHARED_SECRET?.trim() || (process.env.TURN_USERNAME?.trim() && process.env.TURN_CREDENTIAL?.trim()))
     );
     const production = process.env.NODE_ENV === 'production';
-    const durablePairing = !production || Boolean(process.env.PAKSAP_PAIRING_DB);
+    const durablePairing = !deviceOnly && (!production || Boolean(process.env.PAKSAP_PAIRING_DB));
     res.json({
       ok: true,
       service: 'paksap-signaling',
       capabilities: {
         websocketSignaling: true,
-        qrPairing: durablePairing,
+        qrPairing: deviceOnly||durablePairing,
+        counterOnly:deviceOnly,
+        offlineBackgroundCalls:!deviceOnly,
         durablePairing,
         ownedAccounts: Boolean(accountStore),
         turnRelay: turnConfigured,
       },
       warnings: [
-        ...(!durablePairing ? ['Persistent pairing database is not configured.'] : []),
-        ...(production && !process.env.PAKSAP_SESSION_SECRET ? ['PAKSAP_SESSION_SECRET is missing; the service cannot start safely.'] : []),
+        ...(!durablePairing ? [deviceOnly?'Linked sessions are deliberately temporary and expire on server restart.':'Persistent pairing database is not configured.'] : []),
+        ...(production && !deviceOnly && !process.env.PAKSAP_SESSION_SECRET ? ['PAKSAP_SESSION_SECRET is missing; the service cannot start safely.'] : []),
         ...(!turnConfigured ? ['TURN is not configured; calls may fail on restrictive networks.'] : []),
       ],
     });
@@ -322,6 +337,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
       const type = typeof msg.type === 'string' ? msg.type : '';
+      if(deviceTransfers.handle(ws,msg))return;
 
       // Re-check persisted linked-PC authorization on every subsequent message,
       // not only at WebSocket connection time. Revocation/expiry therefore
@@ -476,6 +492,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         record.sockets.add(ws);
 
         users.set(uid, record);
+        if(accountStore instanceof DeviceOnlyAccountStore)accountStore.setOnline(uid,true);
         if(socketToUid.get(ws)!==uid||!reelConnectedAt.has(ws))reelConnectedAt.set(ws,Date.now());
         socketToUid.set(ws, uid);
         for(const socket of record.sockets)groupCalls.enforcePrivacy(socket,uid);
@@ -616,30 +633,29 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         const token=socketToOwnedToken.get(ws);if(!token||!accountStore?.verify(token))return;
         if(type==='reel:stop'){reelWatchers.delete(ws);return;}
         if(type==='reel:announce'){
-          const audience=String(msg.audience||'');
-          if(msg.enabled!==true||!['everyone','contacts','selected'].includes(audience)||!Number.isSafeInteger(msg.revision)||Number(msg.revision)<=0||Number(msg.revision)>Date.now()+300000||audience==='selected'&&(!/^pk_[a-f0-9]{32}$/.test(String(msg.selectedUid||''))||!sender.contacts.has(String(msg.selectedUid)))){revokeReel(senderUid,ws);return;}
-          const previous=reels.get(senderUid),selectedUid=audience==='selected'?String(msg.selectedUid):undefined;
-          if(previous&&(previous.socket!==ws||previous.revision!==Number(msg.revision)||previous.audience!==audience||previous.selectedUid!==selectedUid))revokeReel(senderUid);
-          reels.set(senderUid,{socket:ws,revision:Number(msg.revision),audience,selectedUid,at:Date.now()});return;
+          const audience=String(msg.audience||''),keep=new Set<string>();
+          if(['everyone','contacts'].includes(audience)&&Array.isArray(msg.items))for(const item of msg.items.slice(0,100)){
+            if(!item||!Number.isSafeInteger(item.revision)||item.revision<=0||item.revision>Date.now()+300000||!isStatusCategory(item.category)||!validReelDuration(item.duration)||typeof item.caption!=='string'||item.caption.length>300)continue;
+            const key=reelKey(senderUid,item.revision);keep.add(key);let sources=reels.get(key);if(!sources){sources=new Map();reels.set(key,sources);}
+            sources.set(ws,{uid:senderUid,socket:ws,revision:item.revision,audience,category:item.category,caption:item.caption,duration:item.duration,at:Date.now()});
+          }
+          revokeReel(senderUid,ws,keep);return;
         }
         if(type==='reel:check'){
-          const ids=Array.isArray(msg.ids)?[...new Set(msg.ids.filter((x):x is string=>typeof x==='string'&&/^pk_[a-f0-9]{32}$/.test(x)))].slice(0,150):[];
-          const available=ids.flatMap(uid=>{const reel=eligibleReel(senderUid,uid);return reel?[{uid,revision:reel.revision}]:[];});
-          reelWatchers.set(ws,new Set(available.map(x=>x.uid)));
-          safeSend(ws,{type:'reel:checked',ids,available});return;
+          const ids=Array.isArray(msg.ids)?[...new Set(msg.ids.filter((x):x is string=>typeof x==='string'&&/^pk_[a-f0-9]{32}:[0-9]{1,16}$/.test(x)))].slice(0,150):[];
+          const available=ids.filter(key=>!!eligibleReel(senderUid,key));
+          reelWatchers.set(ws,new Set(available));safeSend(ws,{type:'reel:checked',ids,available});return;
         }
         const offset=Number.isSafeInteger(msg.offset)&&Number(msg.offset)>=0?Math.min(1000000,Number(msg.offset)):0;
-        let cursor=0;const authors=[];const watched=reelWatchers.get(ws)||new Set<string>();
-        for(const [uid] of reels){
-          if(cursor++<offset)continue;
-          const reel=eligibleReel(senderUid,uid);if(!reel)continue;
-          const profile=accountStore.profiles.own(uid);if(!profile)continue;
-          authors.push({uid,displayName:profile.displayName,revision:reel.revision,identityKeyPub:profile.identityKeyPub,ecdhKeyPub:profile.ecdhKeyPub,keyFingerprint:profile.keyFingerprint});
-          if(watched.size<150)watched.add(uid);
-          if(authors.length>=30)break;
+        const query=typeof msg.query==='string'?msg.query.slice(0,100):'', category=isStatusCategory(msg.category)?msg.category:'';
+        const matches=[];for(const [key] of reels){
+          const reel=eligibleReel(senderUid,key);if(!reel)continue;
+          const profile=accountStore.profiles.own(reel.uid);if(!profile||!reelSearchMatches({...reel,displayName:profile.displayName},query,category))continue;
+          matches.push({uid:reel.uid,displayName:profile.displayName,revision:reel.revision,category:reel.category,caption:reel.caption,duration:reel.duration,identityKeyPub:profile.identityKeyPub,ecdhKeyPub:profile.ecdhKeyPub,keyFingerprint:profile.keyFingerprint});
         }
-        reelWatchers.set(ws,watched);
-        safeSend(ws,{type:'reel:discovery',authors,offset,nextOffset:cursor<reels.size?cursor:null});return;
+        matches.sort((a,b)=>b.revision-a.revision);const authors=matches.slice(offset,offset+30),watched=reelWatchers.get(ws)||new Set<string>();
+        for(const r of authors)if(watched.size<150)watched.add(reelKey(r.uid,r.revision));
+        reelWatchers.set(ws,watched);safeSend(ws,{type:'reel:discovery',authors,offset,query,category,nextOffset:offset+authors.length<matches.length?offset+authors.length:null});return;
       }
       if(type==='status:announce'||type==='status:discover'){
         const token=socketToOwnedToken.get(ws);if(!token||!accountStore?.verify(token))return;
@@ -762,6 +778,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       // plaintext accepted. Sender keeps its local outbox until a peer receipt.
       if(type==='chat:live-envelope'){
         const e=msg.envelope as Record<string,unknown>|undefined;
+        if(deviceOnly&&e?.msgType!=='status_update'&&e?.msgType!=='social_update')return;
         if(!e||typeof e!=='object'||e.senderUid!==senderUid||e.recipientUid!==targetUid||
             !canRelayEnvelope(e)||e.status!=='sent'||typeof e.id!=='string'||!ID_REGEX.test(e.id)||
             !['iv','ephemeralPub','signature'].every(k=>typeof e[k]==='string'&&(e[k] as string).length>0&&(e[k] as string).length<=512)||
@@ -777,6 +794,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         return;
       }
       if(type==='chat:live-file'){
+        if(deviceOnly)return;
         const p=msg.packet as Record<string,unknown>|undefined;
         if(!p||!isLiveFilePacket(p,senderUid,targetUid))return;
         const fields=p.kind==='paksap:file-ack:v1'?['kind','fileId','index']:['kind','conversationId','senderUid','recipientUid','fileId','index','chunkCount','data'];
@@ -943,7 +961,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     revalidate.unref();
     ws.on('error', () => ws.terminate());
     ws.on('close', (code) => {
-      directCalls.disconnect(ws,code===4003||code===4001);
+      deviceTransfers.leave(ws);directCalls.disconnect(ws,code===4003||code===4001);
       groupCalls.leave(ws);
       clearInterval(revalidate);clearInterval(pingTimer);reelWatchers.delete(ws);reelConnectedAt.delete(ws);socketToOwnedToken.delete(ws);
       socketToPcToken.delete(ws);
@@ -988,9 +1006,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
 async function startServer() {
   if(process.env.NODE_ENV!=='production'){
-    process.env.PAKSAP_ACCOUNT_DB ||= path.resolve('.paksap-data/accounts.sqlite');
-    process.env.PAKSAP_PAIRING_DB ||= path.resolve('.paksap-data/pairing.sqlite');
+    process.env.PAKSAP_COUNTER_DB ||= path.resolve('.paksap-data/id-counter.sqlite');
   }
+  if(!process.env.PAKSAP_ID_ISSUER_SECRET)throw Error('Configure PAKSAP_ID_ISSUER_SECRET before starting; keep this deployment secret stable.');
   const { app, server } = await createPaksapApp();
 
   if (process.env.NODE_ENV !== 'production') {

@@ -160,16 +160,16 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     assert.equal((await aSeesB).hidden,false);assert.equal((await bSeesA).hidden,false);
     // Online reel discovery uses the authenticated socket's uninterrupted age,
     // not a time asserted by an author. Simulate 3 minutes without waiting.
-    const discoverReels=async()=>{const result=waitMessage(wsB,'reel:discovery');wsB.send(JSON.stringify({type:'reel:discover',offset:0}));return (await result).authors as any[];};
+    const discoverReels=async(query='',category='')=>{const result=waitMessage(wsB,'reel:discovery');wsB.send(JSON.stringify({type:'reel:discover',offset:0,query,category}));return (await result).authors as any[];};
     const stamp=Date.now(),realNow=Date.now;
-    const announce=(audience:string)=>wsA.send(JSON.stringify({type:'reel:announce',enabled:true,revision:stamp,audience}));
+    const announce=(audience:string)=>wsA.send(JSON.stringify({type:'reel:announce',items:[{revision:stamp,category:'Art & creativity',caption:'Watercolor',duration:40},{revision:stamp+1,category:'Sports',caption:'Football',duration:20}],audience}));
     const flushAuthor=async()=>{const pong=waitMessage(wsA,'presence:pong');wsA.send(JSON.stringify({type:'presence:ping'}));await pong;};
     announce('everyone');await flushAuthor();assert.equal((await discoverReels()).length,0);
     try{
       Date.now=()=>realNow()+180500;
       announce('everyone');await flushAuthor();
-      const live=await discoverReels();assert.equal(live.length,1);assert.equal(live[0].uid,alice.account.uid);assert.equal('attachment' in live[0],false);
-      const checked=waitMessage(wsB,'reel:checked');wsB.send(JSON.stringify({type:'reel:check',ids:[alice.account.uid]}));assert.equal(((await checked).available as any[]).length,1);
+      const live=await discoverReels();assert.equal(live.length,2);assert.equal((await discoverReels('watercolor','Art & creativity')).length,1);assert.equal((await discoverReels('watercolor','Sports')).length,0);assert.equal(live[0].uid,alice.account.uid);assert.equal('attachment' in live[0],false);
+      const checked=waitMessage(wsB,'reel:checked');wsB.send(JSON.stringify({type:'reel:check',ids:[alice.account.uid+':'+stamp]}));assert.equal(((await checked).available as any[]).length,1);
       const invalidated=waitMessage(wsB,'reel:invalidate');announce('nobody');assert.equal((await invalidated).uid,alice.account.uid);assert.equal((await discoverReels()).length,0);
     }finally{Date.now=realNow;}
 

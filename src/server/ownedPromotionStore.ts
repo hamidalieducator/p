@@ -10,7 +10,7 @@ const checked=<T>(fn:()=>T):T=>{try{return fn();}catch(err){throw new AccountErr
  * Business descriptions are public advertisements, never private chat data.
  * Contacts, credentials, device keys and personal profiles are never enumerated. */
 export class OwnedPromotionStore{
-  constructor(private db:DatabaseSync){
+  constructor(private db:DatabaseSync,private liveOnly=false){
     db.exec(`CREATE TABLE IF NOT EXISTS account_promotions(
       uid TEXT PRIMARY KEY REFERENCES accounts(uid) ON DELETE CASCADE,
       business TEXT NOT NULL, view_preference TEXT NOT NULL,
@@ -44,7 +44,7 @@ export class OwnedPromotionStore{
     // Audience targets the explicitly selected search area, not IP or GPS.
     // A city-only business cannot be enumerated from a worldwide/country search.
     const base='p.uid<>? AND p.audience<>\'nobody\'';
-    const rules=[base,"(p.audience='worldwide' OR (p.audience='country' AND p.country=? AND ?<>'') OR (p.audience='city' AND p.country=? AND p.city_key=? AND ?<>''))"];
+    const rules=[base,...(this.liveOnly?['EXISTS (SELECT 1 FROM online_directory online WHERE online.uid=p.uid)']:[]),"(p.audience='worldwide' OR (p.audience='country' AND p.country=? AND ?<>'') OR (p.audience='city' AND p.country=? AND p.city_key=? AND ?<>''))"];
     const cityKey=locationKey(q.city),params:SQLInputValue[]=[uid,q.country,q.country,q.country,cityKey,cityKey];
     if(q.country){rules.push('p.country=?');params.push(q.country);}
     if(q.city){rules.push('p.city_key=?');params.push(cityKey);}
@@ -59,7 +59,7 @@ export class OwnedPromotionStore{
     // City suggestions contain place names only, not business records or
     // contact codes. Never include an unpublished listing's location.
     const cities=q.country?(view.scope==='city'?[view.city]:this.db.prepare(`SELECT json_extract(business,'$.city') AS city FROM account_promotions
-      WHERE uid<>? AND audience<>'nobody' AND country=? GROUP BY city_key ORDER BY city_key LIMIT 200`).all(uid,q.country).map(row=>String(row.city))):[];
+      WHERE uid<>? AND audience<>'nobody' AND country=? ${this.liveOnly?'AND EXISTS (SELECT 1 FROM online_directory online WHERE online.uid=account_promotions.uid)':''} GROUP BY city_key ORDER BY city_key LIMIT 200`).all(uid,q.country).map(row=>String(row.city))):[];
     return {listings,cities,nextPage:rows.length>PAGE_SIZE&&q.page<10000?q.page+1:null};
   }
 }

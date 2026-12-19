@@ -1,122 +1,62 @@
-# Paksap
+# PAKSAP — counter-only accounts (release candidate)
 
-Paksap is a React + TypeScript encrypted messaging application with Firebase Authentication, Firestore, WebRTC signalling, and QR-based linked-device pairing.
-
-See [Authentication and request flow](docs/AUTHENTICATION.md) for token handling and [Release verification](docs/RELEASE.md) for current readiness.
+Device-first encrypted messaging. The active account implementation does not use Google or Firebase authentication.
 
 ## Local development
 
-Prerequisites: Node.js 24.12+ and npm 10+.
+Requires Node.js 24.12+ and npm 10+. From the extracted repository:
 
-1. Use Node.js 24.12+ and install dependencies: `npm ci`
-2. Copy `.env.example` to `.env` and configure the required local secrets.
-3. Configure `firebase-applet-config.json` with the Firebase project's web configuration.
-4. Run the application: `npm run dev`
-5. Build the web app and Railway server bundle: `npm run build`
-6. Type-check: `npm run lint`
-7. Run signalling and pairing tests: `npm run test:pairing`
-8. Before building Android, run `npx cap sync android`.
+```sh
+npm ci
+npm run setup:local
+npm run dev
+```
 
-## QR linked-device login
+Open http://localhost:3000. The setup command generates a local deployment signing secret **once** in the ignored `.env` file. Preserve it and the counter database together; never use the test secret for production. Use HTTPS when accessing the app from another device (WebCrypto and camera require a secure origin).
 
-The current source includes the PC QR display, mobile camera scanner, explicit approval/rejection, one-time claim, short QR expiry, per-PC key identity, linked-device listing, and device revocation UI. The PC QR code does not contain a Firebase token, browser-binding token, or private key. The mobile account must authenticate with Firebase before scanning and approving a PC.
+## Account model
 
-### Production deployment notes
+- On registration, the device locally creates its encryption/signing keys and unlock credentials. A server endpoint accepts **only** a fresh proof of possession and public keys. It atomically increments the single durable counter and returns a device-held ID certificate. A lost registration response or failed device save can leave an unused number; numbers are never reused. The account number and contact code are the same number (shown as, e.g., `PK-000001`, `PK-000002`).
+- Name, username, passphrase-protected credential record, identity keys, full profile, contacts, messages, files, user settings and promotion preferences are kept in encrypted device storage. Passphrases and usernames are never submitted to the server. Local usernames need only be unique on the device.
+- During login the device checks the passphrase locally. During network connection it proves ownership of the certified ID with a fresh, one-use signed challenge. A number alone cannot authenticate. The issuer's deployment-wide secret is configuration, not a user record.
+- **Only the latest issued number is persisted by the application backend**: one row in `id_counter`. No account database, directory, session database or persistent QR-pairing database is opened in production. SQLite transactions prevent simultaneous allocations of the same number.
+- The server necessarily processes temporary routing data in memory: online IDs, public keys, sockets, public display names and opted-in public listings, short-lived sessions, rate limits and signaling. No private credentials, private encryption keys or permanent user directory. RAM state is lost on restart. External hosting access logs and network/relay providers are outside this application's storage guarantee.
+- Contact discovery by sequential number accepts a plain numeric ID or the displayed code, for currently online users. Existing contacts keep their keys locally and can queue locally while the peer is offline. All devices must connect for live delivery. No offline server mailbox.
+- Profile and promotion preferences are saved on-device; opt-in listings are discoverable only while the owner is connected. A server restart does not change the account number; primary devices reconnect with their certificate and keys.
+- Keep an encrypted `.paksap` backup. It now includes the credential vault and full profile and status privacy preferences (not expired/ephemeral status or location data) as well as identity keys and supported workspace/history/attachments. On a different device, restore the file locally, then unlock with the original username and account passphrase. No central password reset or key recovery; if all copies of the key and backup are lost, the number is unrecoverable.
+- QR linking uses temporary encrypted pairing state. A server restart requires linked devices to re-link. Remote revocations apply to live sessions, not permanent bans on a copied primary identity certificate. Background wake-up push is disabled because it requires persistent per-device subscriptions. For group-call authentication after a restart, the admin may need to reconnect to republish their public key. Shared retention metadata and deletion notices are volatile: device retention/tombstones remain local, but cross-device policies/notices cannot be guaranteed while peers are offline across server restarts.
 
-Railway runs the Express web server and WebSocket signalling. Production startup requires a stable session secret and Firebase Admin credentials. The pairing engine uses a transactional Firestore store; the production guard prevents falling back to process-local sessions. Deployment is not considered verified until credentials, rules, and health checks have been tested against the intended Firebase project.
+## Deployment
 
-For Railway, configure:
+Set the following server-only configuration on your persistent host:
 
 - `NODE_ENV=production`
-- `PAKSAP_SESSION_SECRET` with a random secret of at least 32 characters
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (or `FIREBASE_SERVICE_ACCOUNT_JSON_BASE64`) for Firebase Admin token verification; alternatively provide Google Application Default Credentials
-- `TURN_URLS`, `TURN_USERNAME`, and `TURN_CREDENTIAL` from a TURN provider for reliable calls across restrictive networks
+- `PAKSAP_ID_ISSUER_SECRET`: a stable randomly generated high-entropy secret
+- `PAKSAP_COUNTER_DB`: absolute path on a durable writable volume (for example `/data/id-counter.sqlite`)
+- Optional TURN credentials: `TURN_URLS` and `TURN_SHARED_SECRET` or username/credential; see `.env.example`.
 
-The web app and the server must use the same Firebase project and named Firestore database as `firebase-applet-config.json`. Keep all service-account and TURN credentials in Railway Variables; never add them to the repository or Vite client variables. Railway uses the `railway.json` build, start, and `/api/health` health-check settings. Inspect `/api/health` after deployment: `qrPairing: false` means QR-linked login is not available, and `turnRelay: false` means calls are STUN-only and may fail across some carrier NATs/firewalls.
+Use one running server replica for real-time routing. Build with `npm run build`, start with `npm start`, and check `/api/health` for `counterOnly: true`, `ownedAccounts: true`, and the TURN capability. All live transport metadata is ephemeral. Never include the issuer secret, counter database, old account data, backup files or logs in Git.
 
-Keep the Railway service at one replica for now: WebSocket presence and call signalling are held in process memory. Scaling to multiple replicas requires a shared realtime adapter.
+**Do not replace an existing deployment without a migration plan.** The old server-backed accounts use different identities, and their backups do not automatically include the new certificate/credential vault. The new counter defaults to 0 only for a genuinely new installation. For migration preserve the existing highest issued number before issuing any new IDs, and preserve old encrypted backups. With the old service stopped, `npm run migrate:counter -- <old-account-db> <new-counter-db>` copies only the old allocator high-water mark into a fresh counter. This does not migrate the old users or their identities. Never restore a stale counter: doing so can issue duplicate numbers. The counter-only backend refuses to open an old account database path. This revision does not delete or migrate existing user records, and a deployment must not retain the old accounts/pairing database for serving traffic. Decide how to migrate or re-enroll current users before switching.
 
-### GitHub and Railway deployment
+## Verification
 
-1. Push this project to your GitHub repository.
-2. In Railway, create a project from that GitHub repository.
-3. Add the environment variables listed above in Railway Variables.
-4. Set `NODE_ENV` to `production`; Railway reads `railway.json`, builds the app, and starts `dist-server/server.mjs`.
-5. Wait for the `/api/health` health check to pass before using the public domain.
+```sh
+npm run lint
+npm run test:device-only
+npm test
+npm run build
+```
 
-The repository contains an Android Capacitor project. It does not currently contain an iOS Xcode project or a signed Android release APK/IPA. Android release builds require the Android SDK and signing configuration; iOS builds and signing require macOS with Xcode and Apple signing credentials. Do not publish a download link until a signed release artifact is actually generated and hosted.
+The device-only tests check ID allocation, database contents, tampered/signed proofs, restart recovery, local credential encryption, live directory visibility and signaling. Legacy protocol fixtures are preserved for regression tests only; they do not enable the production legacy account path. Real-browser fixtures require Chromium: `npm run test:browser`, `npm run test:social`, `npm run test:offline`. Test on physical Android/iOS devices and sign native releases separately. Passing source tests is not a production security audit or a guarantee of glitch-free operation.
 
-## Phone-number authentication status
-
-The current app still uses Firebase Google Sign-In. It does **not** implement phone-number authentication or carrier-based silent verification. A normal browser cannot reliably read a SIM phone number or prove control of it. Silent verification requires a supported carrier/provider integration and, depending on provider, a native Android/iOS application or an approved network flow. Do not fake this by reading device metadata or trusting a typed number. Choose a provider and obtain its server credentials before implementation.
-
-Firebase Phone Authentication is an SMS-OTP flow; it is not silent verification. It should not be substituted if the product requirement is explicitly no SMS.
-
-## Security notes
-
-- HTTPS is required for camera access and secure sessions.
-- Configure Express proxy trust only for the actual trusted reverse-proxy topology.
-- Never put private keys, Firebase ID tokens, or permanent session credentials in QR payloads.
-- Keep the Firebase Admin service account and `PAKSAP_SESSION_SECRET` server-side.
-- Review `security_spec.md` before deployment.
+See `DEVICE_ONLY_RELEASE_NOTES.md` for exact verification status and operational limitations.
 
 
-## Direct P2P messaging and calling deployment notes
-
-- Text, voice-note, and file messages use authenticated WebRTC DataChannels and are stored in encrypted local IndexedDB history. Message bodies and attachment chunks are not written to Firestore or relayed through the WebSocket server. Both peers must be online and directly connected; there is no offline message queue.
-- Firestore remains in use for account/contact metadata and selected conversation settings, including disappearing-message configuration. Deploy the current `firestore.rules` to the same Firebase project and named database used by `firebase-applet-config.json`.
-- The WebSocket service is used for authentication, presence, and WebRTC signaling; it does not relay chat payloads or file bytes.
-- Cross-network WebRTC calls and file transfers require TURN in addition to public STUN for networks where direct ICE paths cannot be established. Configure `TURN_URLS` with `TURN_SHARED_SECRET` (recommended, time-limited TURN REST credentials), or a provider-specific `TURN_USERNAME` and `TURN_CREDENTIAL` on the signaling server. Guests receive STUN only. Do not put TURN credentials in frontend code.
-- QR-linked PC sessions use persistent transactional Firestore storage in production. The production guard in `PairingEngine` is intentionally retained.
-
-
-## Direct encrypted P2P file attachments
-
-Attachments are sent only over the authenticated WebRTC DataChannel. The sender computes per-chunk SHA-256 hashes, encrypts each 128 KiB chunk with AES-256-GCM, and stores encrypted chunks locally in IndexedDB before transmission. The encrypted manifest (including the file key and chunk hashes) is carried inside the normal end-to-end encrypted, signature-verified message envelope. The receiver accepts chunks only after the corresponding signed file descriptor has been saved locally, stores ciphertext in IndexedDB, and acknowledges each chunk. The sender uses bounded DataChannel buffering, per-chunk acknowledgements, and up to three retries. The sender can resume an interrupted transfer from its local encrypted cache using the **Resume sending** action. The receiver verifies AES-GCM authentication and SHA-256 for every downloaded chunk.
-
-Files are retained as ciphertext in local device storage, not in a cloud attachment bucket or server mailbox. Small files can use the bounded online-only encrypted signaling fallback; larger files use the WebRTC DataChannel. The sender can queue a file locally while the recipient is offline, but actual delivery needs both devices to be connected. Attachments have a 1 TiB (1 TB displayed) protocol ceiling and are constrained by both devices’ available application storage. The legacy signed per-chunk hash format remains through 5 GiB; beyond it, compact v2 manifests authenticate each chunk via AES-GCM with file ID, index, and size bound to the encryption. Resume uses the currently connected receiver’s persisted contiguous chunk checkpoint. Both clients must use the updated app for large attachments. Large downloads stream to disk through a supported browser without allocating a whole-file Blob. Large DataChannel messages are split into bounded frames and reassembled by the peer. Device/browser local storage quota and network stability still apply. A receiver can download only after all chunks have arrived; if the transfer is incomplete, the download reports the missing chunk. Clearing a local chat also clears that conversation's locally cached encrypted file chunks. Expired attachment chunks are removed during an open conversation or on next load.
-
-Run `npm test` for the local crypto, HTTP, WebSocket and transport suite. Run `npm run test:p2p-file` for the file protocol checks. These checks do not replace a real two-device transfer test, especially across restrictive NATs and native Android devices.
-
-
-## Native platform builds
-
-- Android: the CI workflow builds a debug APK from the checked-in Capacitor Android project. A signed Play Store release still requires Android signing configuration.
-- iOS: the macOS CI workflow installs the declared Capacitor iOS platform, generates the Xcode project, and builds an unsigned iOS Simulator `.app`. A signed device IPA/TestFlight release still requires an Apple Developer team, signing certificate, provisioning profile, and App Store Connect configuration.
-- Windows: `windows/Paksap.Desktop` is a WPF/WebView2 desktop client. It connects to the deployed PAKSAP HTTPS server URL entered at first launch; it does not host the backend itself. The CI workflow builds a self-contained Windows client, but code signing and installer distribution remain release tasks.
-
-Do not treat simulator/debug/unsigned CI artifacts as production releases.
-
-### Background calls
-Opt in from Settings → Device permissions → Notifications on supported secure browsers or installed web apps. Registered first-party account sessions (including Google-linked PAKSAP accounts) can receive a generic Web Push call notification when the page is closed; a known caller’s short-lived offer and ICE are held only in server memory for up to 30 seconds. Push routing stores browser subscription capabilities and keyed hashes of permitted contacts, not messages or attachment bytes. Browser/OS permission, connectivity, session validity, and push delivery apply. On iOS use an installed Home Screen web app. Native Android WebView and iOS native background ringing require platform-specific push integration; screen capture is available only where the platform exposes getDisplayMedia.
-
-### Device-first workspace updates
-
-The workspace menu contains backup/restore, linked devices, ID sharing and bulk contact selection. Contact invitations use a PAKSAP `#connect=PK-…` URL, open the corresponding conversation after authentication, and respect the recipient's blocking settings. OS installation still requires user confirmation. Group owners can remove groups; members can leave; bulk selection works on the device's saved groups. Contact removal preserves locally stored chat history.
-
-Profile images and cover images are resized on the device, stored in the encrypted local workspace and optionally delivered as encrypted updates to known contacts. There is no public media bucket. Updates and removals are eventual, and a peer that stays offline can keep an older cached copy.
-
-Text edits are allowed before the receiver views the text. Unattempted outbox messages may be changed atomically on the sender device; otherwise a verified response from the recipient is required. Read receipts must be enabled for a remote edit; older clients/legacy messages without known view state do not imply permission to edit. Reactions apply only to verified, non-disappearing text received from another contact, are local-first, and travel as signed encrypted controls. Open a message’s smile button and choose Emoji, Picture (select and preview a supported local image under 20 MB), or Draw (use a finger, mouse or stylus, choose a color and brush size, undo or clear, then send). Custom reactions are resized to static PNG thumbnails of at most 192 pixels per edge and 48,000 encoded characters, with no external image host; a new reaction replaces your previous one and Remove reaction clears it. Both devices need an updated client to display custom images.
-
-### Updates and Promotion
-
-Reels is now a separate navigation tab, with Discover and My reels, independent publishing and viewing privacy, keyword/creator/category search, and a full-viewport auto/manual viewer. Each account can publish up to 100 short clips (60 seconds and 20 MiB each; 1 GiB combined). Uploading a new reel never replaces the previous one. A published reel stays in the first-party account database and is available to authenticated permitted viewers even when its creator is offline. Its original encrypted chunks are persisted, manifests are wrapped using the stable PAKSAP_REEL_STORAGE_SECRET (or PAKSAP_SESSION_SECRET), and the authenticated server enforces audience, contact and block rules on every download. The server can unwrap the media key to authorize playback; these hosted reels are encrypted at rest, not end-to-end private chat content. Caption, category, creator and hashed contact/block membership are retained for the selected Reel privacy and search. Viewer playback buffers remain temporary; access is checked again periodically. Earlier local-only reels remain on their original device until their owner explicitly publishes them. Maintain a stable Reel storage secret and durable database volume, and back up the database; losing either may make hosted media unavailable.
-
-Account sessions do not impose a fixed device limit. My reels follows the account ID across signed-in devices. To open encrypted chats and identity on a new device, restore an original backup rather than rotating the primary identity. The encrypted backup panel supports optional first-party recovery snapshots (five separately retained snapshots, up to 64 MiB each), using the existing authenticated client-side backup encryption and a separate owner-chosen recovery passphrase. The server stores only the encrypted archive and its timestamp/size; it cannot decrypt the archive without the recovery passphrase. Save new snapshots after meaningful changes; this is versioned manual backup/restore, not automatic real-time chat synchronization. Existing larger local backup exports remain available. Local legacy reel attachments are included in device backups. No hosted reel can be recovered if all durable server copies and backups are lost.
-
-
-Updates privacy has two independent controls: who receives your own status (everyone, saved contacts, one selected contact, or nobody), and whose status you receive (everyone, saved contacts, or nobody). The receiving preference is kept in the encrypted device workspace; switching to a more restrictive preference removes disallowed cached statuses and stops their discovery and attachment requests. Authors' audience settings and blocks are always respected. Already exported copies cannot be recalled.
-
-My Profile includes Personal or Business account use. Business owners may add a name, category, description, optional advertisement, country and city, and choose whether to list it in Promotion searches worldwide, within their business country, within their business city or not at all. Personal accounts and private business profiles are never listed. Promotion browsing is off by default; enable worldwide, country-only or city-only in Promotion privacy. The directory searches opt-in listings by location, category and keyword, includes city suggestions from published listings, and opens normal PAKSAP contact chats. Location is manually entered; worldwide/country/city visibility refers to a selected search area, not verified residency. Exact address, private contacts and the user's physical location are not collected for this purpose.
-
-Unlike end-to-end encrypted chats and device-local statuses, explicitly published business listing details and the PAKSAP contact code are public to eligible authenticated directory searchers and stored in the first-party account database. Viewing settings remain account-private. Businesses and advertisements are self-reported and are not verified or endorsed by PAKSAP. Users must independently verify a business and its offer before paying or sharing information.
-
-The floating video preview can be repositioned using the drag handle or keyboard arrows. Background error banners in the signed-in workspace can be dismissed and automatically disappear after five seconds; account recovery information stays visible until addressed.
-
-
-### Message requests and safety controls
-
-Unsolicited normal text is placed in a separate Requests inbox. Mark a request or an existing contact as Spam to move their conversation into the quiet Spam inbox. Accepting a request enables ordinary chat, calls and attachments. Declining future messages records a device-local preference separately from the visible block list; explicitly adding the contact by ID again reverses the decline. Unknown requests are limited to text and a bounded number of messages until accepted. Existing encrypted data is preserved.
-
-The sending and receiving clients perform local, rule-based safety checks on text and text edits. High-confidence extremist recruitment and calls for violence are stopped for all contacts; targeted harassment and threats are stopped for unaccepted contacts. Neutral discussion is allowed. This is a limited English-first heuristic, not a comprehensive classifier; it cannot guarantee detection of all languages, coded speech or edited clients, and it does not inspect voice, files or live calls. The server has no plaintext message content and does not receive flagged texts. A recipient rejection does not send a read or delivery receipt.
-
+### Free branch: device-only Reels and transfer
+- Persistent service data is bounded to the first/last sequential ID in the counter database. The stable issuer secret is deployment configuration, not a user record. Live routing, account sessions and explicitly advertised directory/Reel metadata are temporary RAM state. No hosted Reel files or backup files are stored.
+- On a new device choose **Transfer account or restore backup**. Generate the receiving device code, then enter it on an already signed-in device's backup screen and send the encrypted archive. Restore with the recovery passphrase and unlock the original account. Neither credentials nor archive bytes are sent to the signaling service. This is a user-approved snapshot transfer, not continuously synchronized storage. Direct connections may fail across restrictive networks; use an encrypted backup file instead.
+- Reels are separate from status. Multiple categorized Reel files are encrypted and retained on their creator's device (up to 100 clips, 60 seconds and 20 MiB each). The public/contacts index contains only live metadata; after three minutes online viewers can request the current and next video over direct WebRTC. The receiver holds temporary verified buffers only. If every device with the clip goes offline it is unavailable. Own clips are included in encrypted account backups; the backup is limited to 256 MiB and fails rather than silently dropping data.
+- YouTube is a labeled separate source, using the official embedded player and direct API requests from the user's browser. Search requires the user's own restricted YouTube Data API key and quota, while pasted HTTPS YouTube links do not. No scraping, downloading or hosting YouTube media. ChatGPT opens the official site using the user's own account.
+- Direct P2P file delivery replaces service relay for device-only accounts; normal chat envelopes also wait for direct P2P. Small encrypted status/social signaling, authentication and presence still consume minimal service network/CPU. GitHub builds and web hosting also consume resources. Direct WebRTC STUN or optional TURN providers have their own limits; no guarantee of zero infrastructure load or off-device availability.
+- **Production migration gate:** Do not deploy over the old account service until existing users' account identities and data have been safely exported/migrated and the current ID high-water mark has been migrated to a fresh counter-only database. Configure `PAKSAP_COUNTER_DB` on the persistent volume and a stable `PAKSAP_ID_ISSUER_SECRET`. Do not start a fresh counter at zero on a service which has already allocated IDs.

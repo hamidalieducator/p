@@ -1,7 +1,7 @@
 import type { PairingRequestRecord, LinkedDeviceRecord, LinkedSessionRecord } from './pairingEngine.ts';
 import type { PairingStorage, PairingApprovalInput, StorageResult } from './pairingStorage.ts';
 
-/** Test/development-only storage. Production always uses FirestorePairingStorage. */
+/** Temporary pairing state; counter-only production deliberately uses RAM. */
 export class InMemoryPairingStorage implements PairingStorage {
   private pairings = new Map<string, PairingRequestRecord>();
   private devices = new Map<string, LinkedDeviceRecord>();
@@ -9,6 +9,9 @@ export class InMemoryPairingStorage implements PairingStorage {
   private limits = new Map<string, number[]>();
 
   async checkRateLimit(key: string, max: number, window: number, now: number): Promise<boolean> {
+    // All stored challenges are temporary; remove stale snapshots and tokens.
+    for(const [id,p] of this.pairings)if(now>Math.max(p.expiresAt,p.issuedSessionExpiresAt||0)+3600000)this.pairings.delete(id);
+    for(const [id,s] of this.sessions)if(now>=s.expiresAt+3600000)this.sessions.delete(id);
     const recent = (this.limits.get(key) || []).filter((t) => now - t < window);
     if (recent.length >= max) { this.limits.set(key, recent); return false; }
     recent.push(now); this.limits.set(key, recent); return true;

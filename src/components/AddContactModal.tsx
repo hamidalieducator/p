@@ -120,10 +120,10 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
               <label className="block text-xs text-[#8696A0] mb-1">Contact Paksap Code</label>
               <input
                 type="text"
-                maxLength={32}
+                maxLength={42}
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="e.g., PK-4K9A2B"
+                placeholder="e.g., PK-000001"
                 className="w-full px-3.5 py-2.5 bg-[#202C33] border border-[#2A3942] rounded-lg text-sm font-mono text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:border-[#00A884]"
               />
             </div>

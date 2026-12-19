@@ -1,4 +1,5 @@
 import express from 'express';
+import { DeviceOnlyAccountStore } from './deviceOnlyAccountStore.ts';
 import type { Request, Response } from 'express';
 import { AccountError, OwnedAccountStore, type OwnedSession } from './ownedAccountStore.ts';
 
@@ -35,33 +36,27 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
     else res.status(503).json({ error: 'Account service is temporarily unavailable.' });
   };
   router.use((_req, res, next) => { res.setHeader('Cache-Control','no-store'); next(); });
-  // Authenticate before allocating memory for large binary bodies. Authenticated
-  // Reel and backup endpoints never cache media or expose another owner's data.
-  const featureSession=(req:Request,scope:string,max=120)=>{
-    if(!safeRequest(req))throw new AccountError(403,'Same-origin request required.');
-    const current=store.verify(bearer(req)||sessionCookie(req));
-    if(!current)throw new AccountError(401,'Sign in required.');
-    if(!store.rateLimit(scope,current.account.uid,max,60000))throw new AccountError(429,'Please retry shortly.');
-    return current;
-  };
-  const feature=(scope:string,max:number,fn:(uid:string,req:Request,res:Response)=>unknown|Promise<unknown>)=>
-    async(req:Request,res:Response)=>{try{const session=featureSession(req,scope,max);await fn(session.account.uid,req,res);}catch(e){errorResponse(res,e);}};
-  const binaryGuard=(scope:string,max:number)=>(req:Request,res:Response,next:express.NextFunction)=>{
-    try{featureSession(req,scope,max);if(!req.is('application/octet-stream'))throw new AccountError(415,'Encrypted binary body required.');next();}catch(e){errorResponse(res,e);}
-  };
-  router.get('/reels/library',feature('reel-library',120,(uid,_req,res)=>res.json({items:store.reels.own(uid),privacy:store.reels.privacy(uid),configured:store.reels.hasPrivacy(uid)})));
-  router.patch('/reels/privacy',feature('reel-privacy',40,(uid,req,res)=>res.json(store.reels.savePrivacy(uid,req.body))));
-  router.post('/reels/search',feature('reel-search',120,(uid,req,res)=>res.json(store.reels.search(uid,req.body||{}))));
-  router.post('/reels/begin',feature('reel-begin',20,(uid,req,res)=>res.json(store.reels.begin(uid,req.body))));
-  router.put('/reels/:id/media',binaryGuard('reel-upload',20),express.raw({type:'application/octet-stream',limit:'21mb'}),feature('reel-upload-finish',20,async(uid,req,res)=>res.json(await store.reels.publish(uid,String(req.params.id),req.body))));
-  router.get('/reels/:id/descriptor',feature('reel-descriptor',120,(uid,req,res)=>res.json(store.reels.get(uid,String(req.params.id)))));
-  router.get('/reels/:id/media',feature('reel-media',90,(uid,req,res)=>res.type('application/octet-stream').send(store.reels.media(uid,String(req.params.id)))));
-  router.delete('/reels/:id',feature('reel-delete',30,(uid,req,res)=>{store.reels.remove(uid,String(req.params.id));res.json({ok:true});}));
-  router.get('/backups',feature('recovery-backup-list',60,(uid,_req,res)=>res.json({items:store.backups.list(uid)})));
-  router.post('/backups',binaryGuard('recovery-backup-upload',5),express.raw({type:'application/octet-stream',limit:'64mb'}),feature('recovery-backup-save',5,(uid,req,res)=>res.json(store.backups.add(uid,req.body))));
-  router.get('/backups/:id',feature('recovery-backup-read',15,(uid,req,res)=>res.type('application/octet-stream').send(store.backups.get(uid,String(req.params.id)))));
-  router.delete('/backups/:id',feature('recovery-backup-delete',15,(uid,req,res)=>{store.backups.remove(uid,String(req.params.id));res.json({ok:true});}));
-  router.get('/capability', (_req, res) => { res.json({ enabled: true, version: 1, legacyGoogle:false }); });
+  const deviceOnly=store instanceof DeviceOnlyAccountStore;
+  router.get('/capability', (_req, res) => { res.json({ enabled: true, version: deviceOnly?2:1, deviceOnly, epoch:deviceOnly?store.epoch:undefined, legacyGoogle:false }); });
+  if(deviceOnly){
+    router.post('/challenge',(req,res)=>{
+      try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
+      if(!store.rateLimit('challenge',req.ip||'unknown',600,60000))throw new AccountError(429,'Too many requests.');
+      res.json(store.challenge());}catch(error){errorResponse(res,error);}
+    });
+    router.post('/allocate',(req,res)=>{
+      try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
+      if(!store.rateLimit('allocate',req.ip||'unknown',120,3600000))throw new AccountError(429,'Too many registrations.');
+      res.json(store.allocate(req.body||{}));}catch(error){errorResponse(res,error);}
+    });
+    router.post('/connect',(req,res)=>{
+      try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
+      if(!store.rateLimit('connect',req.ip||'unknown',600,60000))throw new AccountError(429,'Too many connections.');
+      res.json(store.connect(req.body||{},req.get('user-agent')||''));}catch(error){errorResponse(res,error);}
+    });
+    for(const route of ['/profile/rotate','/profile/recover','/profile','/register','/login'])
+      router.post(route,(_req,res)=>res.status(410).json({error:'Use the original device or its encrypted backup. Server credential and identity replacement are disabled.'}));
+  }
   router.post('/register', async (req, res) => {
     if (!safeRequest(req) || !req.is('application/json')) { res.status(403).json({error:'Same-origin JSON requests required.'}); return; }
     try {
@@ -100,7 +95,9 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
   router.post('/logout', (req,res) => {
     if (!safeRequest(req) || !req.is('application/json')) { res.status(403).json({error:'Same-origin JSON requests required.'}); return; }
     try {
-      store.revoke(bearer(req) || sessionCookie(req));
+      const token=bearer(req)||sessionCookie(req),session=store.verify(token);
+      store.revoke(token);
+      if(session)onSessionsChanged?.(session.account.uid);
       res.clearCookie(COOKIE,cookieOptions);
       res.json({ok:true});
     } catch(error) { errorResponse(res,error); }
@@ -236,7 +233,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
       if(!store.rateLimit('directory',session.account.uid,120,60_000)) throw new AccountError(429,'Too many directory requests.');
       const profile=req.params.kind==='code'?store.profiles.byCode(req.params.value,session.account.uid):
         req.params.kind==='uid'?store.profiles.byUid(req.params.value,session.account.uid):null;
-      if(!profile) throw new AccountError(404,'Contact not found.');
+      if(!profile||(deviceOnly&&profile.uid!==session.account.uid&&!store.isOnline(profile.uid))) throw new AccountError(404,deviceOnly?'Contact not available. Ask them to open PAKSAP and try again.':'Contact not found.');
       res.json({profile});
     } catch(error) {errorResponse(res,error);}
   });

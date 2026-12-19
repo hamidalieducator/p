@@ -1,5 +1,5 @@
 import { forgetOfflineLinked, rememberOfflineLinked, restoreOfflineLinked } from '../services/offlineLinkedSession';
-import {isReelAuthorReady,type ReelAuthor,type ReelTransferTarget} from '../services/reels';
+import {isReelAuthorReady,reelKey,isStatusCategory,validReelDuration,type ReelDescriptor,type ReelAuthor,type ReelTransferTarget} from '../services/reels';
 import {isStatusSourceManifest,statusSourceConversation} from '../services/statusFiles';
 import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,isStatusPacket,type PublicStatusAuthor,type SocialPacket,type StatusPolicy} from '../services/socialProtocol';
 import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
@@ -68,7 +68,7 @@ const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
 import { OwnedUser, isOwnedUser, restoreOwnedUser, authenticateOwned, logoutOwned, checkOwnedSession, getOwnedProfile, AccountHttpError, readOfflineAccount, rememberOfflineAccount, forgetOfflineAccount, isAccountConnectivityError, getOwnedDeviceAvailability, publishOwnedProfile,
-  updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
+  updateOwnedProfile, syncDeviceRouting, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import {getConversationRetention,setConversationRetention,publishBurnNotice,getBurnNotices} from '../services/ownedAccountClient';
 import {GROUP_UPDATE_PREFIX,groupTicketPayload,receiveGroupUpdate,type ManagedGroup,type GroupUpdate} from '../services/managedGroups';
 import { isPendingDelivery, applyDeliveryReceipt, completeQueuedFile, type PaksapLocalMessage } from '../services/deviceOutbox';
@@ -126,6 +126,7 @@ export function usePaksapEngine() {
   const [statusConnectionEpoch,setStatusConnectionEpoch]=useState(0);
   const [statusDiscovery,setStatusDiscovery]=useState<{authors:PublicStatusAuthor[];nextOffset:number|null;serial:number}>({authors:[],nextOffset:null,serial:0});
   const [reelDiscovery,setReelDiscovery]=useState<{authors:ReelAuthor[];nextOffset:number|null;serial:number}>({authors:[],nextOffset:null,serial:0});
+  const reelSearch=useRef({query:'',category:''});
   const reelConnectedAt=useRef(0),reelWatching=useRef(false);
   const reelIncomingRef=useRef<((owner:string,peer:string,fileId:string)=>ReelTransferTarget|undefined)|null>(null);
   const registerIncomingReelFile=useCallback((resolve:(owner:string,peer:string,fileId:string)=>ReelTransferTarget|undefined)=>{reelIncomingRef.current=resolve;return()=>{if(reelIncomingRef.current===resolve)reelIncomingRef.current=null;};},[]);
@@ -395,7 +396,7 @@ export function usePaksapEngine() {
   const invalidateOwnedSession = useCallback((user:OwnedUser,message:string)=>{
     // A response from an older tab/request must not sign out a newer account.
     if(ownedUserRef.current!==user)return;
-    forgetOfflineAccount(user.uid);
+    user.deactivate();forgetOfflineAccount(user.uid);
     ownedUserRef.current=null;ownedWorkspaceRef.current=null;registeredWsRef.current=null;
     p2pTransportRef.current?.closeAll();cleanupCallMedia();setActiveCall(null);
     setFirebaseUser(null);setProfile(null);setIdentityBundle(null);setPrivateSettings(null);
@@ -415,7 +416,6 @@ export function usePaksapEngine() {
       if(stopped||checking)return;checking=true;
       try{
         // Expiry is enforced locally even with no network connection.
-        await user.getIdToken();
         if(!navigator.onLine)return;
         if(!await checkOwnedSession(user)&&!stopped){invalidateOwnedSession(user,'This PAKSAP login expired or was signed out on another device. Sign in again.');return;}
         // Revalidate the previously saved identity on reconnection before
@@ -458,7 +458,7 @@ export function usePaksapEngine() {
         setContacts(linked.contacts);setBlockedList(linked.blocked);setCallHistory(linked.calls);
         setIsAppLocked(Boolean(linked.settings.appLockEnabled&&linked.settings.appLockPinHash));
         setLinkedPcSession(linked.session);
-      }else if(!navigator.onLine)setAuthError('Connect to the internet once to activate this device. Previously saved data stays on this device.');
+      }else if(!navigator.onLine)setAuthError('You are offline. Sign in to a saved local account or restore your encrypted backup. Your saved data stays on this device.');
       finish();
     })().catch(()=>{if(!stopped&&authAttemptRef.current===attempt){setAuthError('Unable to connect to your saved account. Try again when online. Local data is unchanged.');finish();}});
     return()=>{stopped=true;clearTimeout(deadline);};
@@ -515,16 +515,9 @@ export function usePaksapEngine() {
           if(!bundle||bundle.identitySignPub===pending.identitySignPub){await saveOwnedIdentity(user.uid,pending);bundle=pending;await clearPendingRecovery(user.uid);}
         }
         if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
-          if(!stopped&&ownedUserRef.current===user){setRecoveryOwnerId(user.uid);setRecoveryFingerprint(remote.keyFingerprint);}
-          const online=await getOwnedDeviceAvailability(user).catch(()=>null);
-          throw new Error(online===false?'Your account is signed in. Restore an encrypted PAKSAP account backup or backup file to open this device with the original keys. No other device has been signed out.':online===true?'An existing device is online. Restore your encrypted PAKSAP account backup or scan its QR code to link this device. No other device has been signed out.':'Existing-device availability could not be checked. Restore an encrypted account backup or link through QR. Your existing devices remain signed in.');
-
+          throw new Error('Your original account keys are missing. Restore your encrypted PAKSAP backup. This ID cannot be reassigned to new keys.');
         }
-        if(!bundle){
-          bundle=await generateIdentityBundle();
-          await saveOwnedIdentity(user.uid,bundle);
-        }
-        if(!remote)remote=await publishOwnedProfile(user,bundle);
+        if(!bundle||!remote)throw Error('Restore your original account backup. New keys cannot take over an assigned ID.');
         if(!cached&&ownedUserRef.current===user){offlineProfileRef.current=null;await rememberOfflineAccount(user,remote).catch(()=>{});}
         const workspace=await loadOwnedWorkspace(user);
         if(stopped||ownedUserRef.current!==user)return;
@@ -1295,6 +1288,8 @@ export function usePaksapEngine() {
     if(challenge?.socket!==ws||!identity||!profile||activeUidRef.current!==user.uid)return;
     try{
       const deviceId=getOrCreatePrimaryDeviceId(user.uid);
+      if(!await checkOwnedSession(user))throw Error('This session was signed out. Sign in again.');
+      await syncDeviceRouting(user).catch(error=>{if(error instanceof AccountHttpError&&[401,403].includes(error.status))throw error;});
       const idToken=await user.getIdToken();
       const deviceProof=await signOwnedSocketChallenge(user,identity,deviceId,challenge.nonce);
       if(ws.readyState!==WebSocket.OPEN||wsRef.current!==ws||ownedUserRef.current!==user)return;
@@ -1431,18 +1426,18 @@ export function usePaksapEngine() {
           setReelDiscovery(old=>({...old,authors:old.authors.filter(x=>x.uid!==msg.uid||x.revision!==msg.revision),serial:old.serial+1}));return;
         }
         if(type==='reel:checked'&&reelWatching.current&&Array.isArray(msg.ids)&&Array.isArray(msg.available)){
-          const ids=new Set(msg.ids),allowed=new Map(msg.available.map((x:any)=>[x?.uid,x?.revision]));
-          setReelDiscovery(old=>({...old,authors:old.authors.filter(x=>!ids.has(x.uid)||allowed.get(x.uid)===x.revision),serial:old.serial+1}));return;
+          const ids=new Set(msg.ids),allowed=new Set(msg.available);
+          setReelDiscovery(old=>({...old,authors:old.authors.filter(x=>!ids.has(reelKey(x.uid,x.revision))||allowed.has(reelKey(x.uid,x.revision))),serial:old.serial+1}));return;
         }
-        if(type==='reel:discovery'&&reelWatching.current&&Array.isArray(msg.authors)&&ownedUserRef.current&&!sendSessionRef.current.locked){
+        if(type==='reel:discovery'&&msg.query===reelSearch.current.query&&msg.category===reelSearch.current.category&&reelWatching.current&&Array.isArray(msg.authors)&&ownedUserRef.current&&!sendSessionRef.current.locked){
           const authors:ReelAuthor[]=[];
           for(const value of msg.authors.slice(0,30)){
             const p=value as Pick<UserPublicProfile,'uid'|'displayName'|'identityKeyPub'|'ecdhKeyPub'|'keyFingerprint'>&{revision:number};
             if(!p||!/^pk_[a-f0-9]{32}$/.test(p.uid)||typeof p.displayName!=='string'||p.displayName.length>64||typeof p.identityKeyPub!=='string'||p.identityKeyPub.length>512||typeof p.ecdhKeyPub!=='string'||p.ecdhKeyPub.length>512||typeof p.keyFingerprint!=='string'||!Number.isSafeInteger(p.revision)||blockedUidSetRef.current.has(p.uid)||deletedPeerRef.current.has(p.uid))continue;
             if(statusDirectory.current.size>=600)statusDirectory.current.delete(statusDirectory.current.keys().next().value!);
-            statusDirectory.current.set(p.uid,p);authors.push({uid:p.uid,displayName:p.displayName,revision:p.revision});
+            statusDirectory.current.set(p.uid,p);authors.push({uid:p.uid,displayName:p.displayName,revision:p.revision,category:isStatusCategory(value.category)?value.category:undefined,caption:typeof value.caption==='string'?value.caption.slice(0,300):undefined,duration:validReelDuration(value.duration)?value.duration:undefined});
           }
-          setReelDiscovery(old=>{const merged=new Map(old.authors.map(a=>[a.uid,a]));for(const a of authors)merged.set(a.uid,a);const cursor=Number.isSafeInteger(msg.nextOffset)?Number(msg.nextOffset):null;return {authors:[...merged.values()].slice(-150),nextOffset:msg.offset===0&&old.authors.length>=30?old.nextOffset:cursor,serial:old.serial+1};});return;
+          setReelDiscovery(old=>{const merged=new Map((msg.offset===0?[]:old.authors).map(a=>[reelKey(a.uid,a.revision),a]));for(const a of authors)merged.set(reelKey(a.uid,a.revision),a);const cursor=Number.isSafeInteger(msg.nextOffset)?Number(msg.nextOffset):null;return {authors:[...merged.values()].slice(-150),nextOffset:cursor,serial:old.serial+1};});return;
         }
         if(type==='status:discovery'&&Array.isArray(msg.authors)&&ownedUserRef.current&&!sendSessionRef.current.locked){
           const authors:PublicStatusAuthor[]=[];
@@ -2066,7 +2061,8 @@ export function usePaksapEngine() {
     alias?: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!firebaseUser || !profile) return { ok: false, error: 'Sign in required.' };
-    const cleanCode = code.trim().toUpperCase();
+    const rawCode=code.trim().toUpperCase().replace(/^#/, '');
+    const cleanCode=/^\d{1,39}$/.test(rawCode)?'PK-'+BigInt(rawCode).toString().padStart(6,'0'):rawCode;
     if (cleanCode === profile.paksapCode) {
       return { ok: false, error: 'You cannot add your own Paksap code.' };
     }
@@ -2094,7 +2090,7 @@ export function usePaksapEngine() {
   const currentPeerKey=async(contact:ContactEntry):Promise<string|undefined>=>{
     if(!isOwnedUser(firebaseUser)||contact.isEchoBot||!navigator.onLine)return contact.ecdhKeyPub;
     const user=firebaseUser;
-    const peer=await lookupOwnedPeer(user,'uid',contact.contactUid);
+    let peer:UserPublicProfile;try{peer=await lookupOwnedPeer(user,'uid',contact.contactUid);}catch(error){if(error instanceof AccountHttpError&&error.status===404&&contact.ecdhKeyPub)return contact.ecdhKeyPub;throw error;}
     if(ownedUserRef.current!==user)throw new Error('Your account changed. Try again.');
     setPeerProfiles(prev=>({...prev,[peer.uid]:peer}));
     if(contact.verifiedFingerprint&&contact.verifiedFingerprint!==peer.keyFingerprint)throw new Error('This contact’s encryption identity changed. Open the safety code and verify before sending or calling.');
@@ -2108,13 +2104,14 @@ export function usePaksapEngine() {
     const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&(!enabled||!sendSessionRef.current.locked))ws.send(JSON.stringify({type:'status:announce',enabled,revision}));
   },[]);
   useEffect(()=>{if(isAppLocked)announcePublicStatus(false,0);},[isAppLocked,announcePublicStatus]);
-  const announceReel=useCallback((revision:number,policy:StatusPolicy)=>{
-    const ws=wsRef.current;const enabled=revision>0&&policy.audience!=='nobody'&&!sendSessionRef.current.locked;
-    if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current)ws.send(JSON.stringify({type:'reel:announce',enabled,revision,audience:policy.audience,selectedUid:policy.selectedUid}));
+  const announceReel=useCallback((items:ReelDescriptor[],policy:StatusPolicy)=>{
+    const ws=wsRef.current;const enabled=items.length>0&&policy.audience!=='nobody'&&!sendSessionRef.current.locked;
+    if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current)ws.send(JSON.stringify({type:'reel:announce',items:enabled?items.map(({revision,category,caption,duration})=>({revision,category,caption,duration})):[],audience:policy.audience}));
   },[]);
   const reelAuthorReady=useCallback(()=>!!registeredWsRef.current&&registeredWsRef.current.readyState===WebSocket.OPEN&&isReelAuthorReady(reelConnectedAt.current),[]);
-  const discoverReels=useCallback((offset=0)=>{
-    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&!sendSessionRef.current.locked){reelWatching.current=true;ws.send(JSON.stringify({type:'reel:discover',offset}));}
+  const discoverReels=useCallback((offset=0,query='',category='')=>{
+    if(query!==reelSearch.current.query||category!==reelSearch.current.category){setReelDiscovery({authors:[],nextOffset:null,serial:0});}reelSearch.current={query,category};
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&!sendSessionRef.current.locked){reelWatching.current=true;ws.send(JSON.stringify({type:'reel:discover',offset,query,category}));}
   },[]);
   const checkReels=useCallback((ids:string[])=>{
     const ws=wsRef.current;if(reelWatching.current&&ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws)ws.send(JSON.stringify({type:'reel:check',ids:ids.slice(0,150)}));
@@ -2123,7 +2120,7 @@ export function usePaksapEngine() {
     reelWatching.current=false;setReelDiscovery({authors:[],nextOffset:null,serial:0});
     const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws)ws.send(JSON.stringify({type:'reel:stop'}));
   },[]);
-  useEffect(()=>{if(isAppLocked){announceReel(0,{audience:'nobody'});stopReels();}},[isAppLocked,announceReel,stopReels]);
+  useEffect(()=>{if(isAppLocked){announceReel([],{audience:'nobody'});stopReels();}},[isAppLocked,announceReel,stopReels]);
   const getStatusIdentity=async(peer:string)=>{
     const user=ownedUserRef.current;if(!user||!/^pk_[a-f0-9]{32}$/.test(peer))return;
     const contact=contactsRef.current.find(c=>c.contactUid===peer),cached=statusDirectory.current.get(peer);
@@ -2450,7 +2447,7 @@ export function usePaksapEngine() {
         void ack.catch(() => undefined);
         try {
           const socket=wsRef.current;
-          const relay=manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
+          const relay=!ownedUserRef.current?.sessionSnapshot().certificate&&manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
           if(relay&&(preferRelay||attempt>0||!transport.isConnected(peerUid))){if(status)await new Promise(r=>setTimeout(r,65));if(status&&!status.guard())throw Error('Status sharing stopped.');socket.send(JSON.stringify({type:'chat:live-file',targetUid:peerUid,packet}));}
           else if(transport.isConnected(peerUid))await transport.sendWithBackpressure(peerUid, packet);
           else throw new Error('Waiting for the recipient to reconnect.');
@@ -2476,7 +2473,7 @@ export function usePaksapEngine() {
     if(!owner||!transport||!isStatusSourceManifest(manifest,owner)||!Number.isSafeInteger(next)||next<0||next>=manifest.chunkCount)return false;
     const current=()=>guard()&&activeUidRef.current===owner&&session===sendSessionRef.current&&!session.locked&&p2pTransportRef.current===transport&&!blockedUidSetRef.current.has(peer)&&!deletedPeerRef.current.has(peer);
     if(!current())return false;
-    const small=manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&manifest.chunkSize<=128*1024;
+    const small=false;
     if(!small&&!transport.isConnected(peer)){
       void transport.connect(peer).catch(()=>{});
       for(let i=0;i<40&&current()&&!transport.isConnected(peer);i++)await new Promise(r=>setTimeout(r,300));
@@ -2657,7 +2654,7 @@ export function usePaksapEngine() {
               try {manifest=JSON.parse(plaintext.slice('PAKSAP_FILE_V1:'.length));} catch {continue;}
               if(!manifest||!isValidFileManifest(manifest)||manifest.storagePath!==`conversations/${conversationId}/files/${owner}/${peer}/${manifest.fileId}`)continue;
             }
-            const relay=canRelayEnvelope(envelope)&&(!manifest||manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS)&&
+            const relay=!ownedUserRef.current?.sessionSnapshot().certificate&&canRelayEnvelope(envelope)&&(!manifest||manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS)&&
               socket.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
             if(!direct&&!relay)continue;
             if(envelope.msgType==='voice_note'||envelope.msgType==='text'){

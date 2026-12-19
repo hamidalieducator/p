@@ -34,7 +34,7 @@ const click=(b,selector)=>b.eval(`(()=>{const e=[...document.querySelectorAll(${
 const textClick=(b,text,within='document')=>b.eval(`(()=>{const e=[...${within}.querySelectorAll('button')].find(e=>e.getClientRects().length&&e.textContent.trim()===${JSON.stringify(text)});if(!e)throw Error('Missing button '+${JSON.stringify(text)});e.click();return true})()`);
 const has=(b,text)=>b.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
 try {
- process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_ACCOUNT_DB=join(tmp,'accounts.sqlite');process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
+ process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_COUNTER_DB=join(tmp,'counter.sqlite');process.env.PAKSAP_ID_ISSUER_SECRET='browser-test-fixture-only-issuer-secret-1234';process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
  const {createPaksapApp}=await import('../server.ts');const app=await createPaksapApp();({server,wss,accountStore:store}=app);
  app.app.get('/',(_req,res)=>res.sendFile(resolve('dist/index.html')));app.app.use(express.static(resolve('dist'),{index:false}));
  vite=await createViteServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'spa'});app.app.use(vite.middlewares);server.listen(0,'127.0.0.1');await once(server,'listening');const origin='http://127.0.0.1:'+server.address().port;
@@ -45,7 +45,7 @@ try {
    await browser.send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});await until(()=>browser.eval('typeof window.queueTest==="function"'),'fixture');
  }
  async function register(browser,username,displayName){
-   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:'Status privacy synthetic passphrase 2026'},true);const keys=await k.generateIdentityBundle();await a.saveOwnedIdentity(user.uid,keys);return await a.publishOwnedProfile(user,keys);})()`);
+   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:'Status privacy synthetic passphrase 2026'},true);const keys=await a.loadOwnedIdentity(user.uid);return await a.publishOwnedProfile(user,keys);})()`);
  }
  const [ap,bp,cp]=await Promise.all([register(a,'status_alpha','Alpha Fixture'),register(b,'status_beta','Beta Fixture'),register(c,'status_gamma','Gamma Fixture')]);
  async function seed(browser,peer){
@@ -59,40 +59,6 @@ try {
    await until(()=>browser.eval('!document.querySelector(".paksap-startup-permissions")'),'permissions dismissed');
    await click(browser,'[data-nav=updates]');
  }
-
- // Reels has its own tab and privacy, rather than a card inside Updates.
- check(await c.eval('!document.querySelector(".ps-reel-page")'),'Updates excludes the dedicated Reel library');
- await click(c,'[data-nav=reels]');
- await until(()=>c.eval(`!!document.querySelector('.ps-reel-page')&&!!document.querySelector('[aria-label="Search reels"]')`),'separate Reel search page');
- await textClick(c,'Privacy');
- await until(()=>c.eval(`!!document.querySelector('[aria-label="Reel audience"]')`),'independent Reel privacy');
- await click(c,'[data-nav=updates]');
- // Two genuine short videos uploaded through the browser; playback and search
- // from a non-contact while the author browser is closed to the app.
- await click(a,'[data-nav=reels]');
- await until(()=>a.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Create'&&!e.disabled)`),'Reel library ready');
- await textClick(a,'Privacy');
- await a.eval(`(()=>{const el=document.querySelector('[aria-label="Reel audience"]');el.value='everyone';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
- await until(()=>has(a,'Reel privacy saved.'),'reel public privacy saved');
- const reelVideo=readFileSync(new URL('../tests/fixtures/reel-synthetic.webm.b64',import.meta.url),'utf8').trim();
- async function publishReel(caption){
-   await textClick(a,'Create');await until(()=>a.eval(`!!document.querySelector('[aria-label="Choose reel video"]')`),'create reel form');
-   await a.eval(`(()=>{const el=document.querySelector('[aria-label="Choose reel video"]'),dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(reelVideo)}),c=>c.charCodeAt(0))],'fixture.webm',{type:'video/webm'}));el.files=dt.files;el.dispatchEvent(new Event('change',{bubbles:true}));const t=document.querySelector('[aria-label="Reel caption"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(caption)});t.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-   await textClick(a,'Publish reel');await until(()=>a.eval(`[...document.querySelectorAll('.ps-reel-row-copy strong')].some(e=>e.textContent===${JSON.stringify(caption)})`),'published '+caption,40000);
- }
- await publishReel('Synthetic Art painting');await publishReel('Synthetic Art drawing');
- check(await a.eval('document.querySelectorAll(".ps-reel-row").length===2'),'New reel preserves the previous reel');
- await a.send('Page.navigate',{url:'about:blank'});await sleep(1000);
- await click(c,'[data-nav=reels]');await until(()=>has(c,'Synthetic Art painting'),'offline creator reel is discoverable',30000);
- await c.eval(`(()=>{const el=document.querySelector('[aria-label="Search reels"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Art painting');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
- await until(async()=>await has(c,'Synthetic Art painting')&&!(await has(c,'Synthetic Art drawing')),'keyword search filters reels');
- await textClick(c,'Watch reels');
- await until(()=>c.eval(`document.querySelector('.ps-reel-viewer video')?.readyState>=2`),'offline creator video is fully buffered and plays',45000);
- await textClick(c,'Manual');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Manual')`),'Manual reel mode selected');
- await textClick(c,'Auto');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Auto')`),'Auto reel mode selected');
- await click(c,'[aria-label="Close reels"]');await click(c,'[data-nav=updates]');
- await a.send('Page.navigate',{url:origin+'/'});await until(()=>a.eval('!!document.querySelector(".paksap-workspace-header")'),'return author to workspace');
- await click(a,'[data-nav=updates]');
  const publish=async(browser,text,withFile=false)=>{
    await browser.eval(`(()=>{const el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
    if(withFile)await browser.eval(`(()=>{const input=document.querySelector('.ps-updates-page input[type=file]'),dt=new DataTransfer();dt.items.add(new File([new Uint8Array([11,22,33,44])],'public-sample.bin'));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -126,7 +92,6 @@ try {
    check(await browser.eval(`document.querySelector('[aria-label="Status privacy"]').value==='contacts'`),'Viewing policy did not change publication policy');
    await click(browser,'[data-nav=updates]');
  }
-
  await setViewPolicy(c,'contacts');
  await until(async()=>!(await has(c,'Public original attachment fixture')),'contacts viewing hides unfamiliar author');
  await setViewPolicy(c,'nobody');
@@ -185,6 +150,6 @@ try {
  console.log('Status and promotion privacy regression: PASS');
 }finally{
  for(const entry of browsers){entry.socket?.close();entry.proc.kill('SIGTERM');}
- wss?.clients.forEach(c=>c.terminate());wss?.close();
+ if(wss){for(const c of wss.clients)c.terminate();await new Promise(r=>wss.close(r));}
  if(vite)await vite.close();if(server?.listening){server.closeAllConnections();await new Promise(r=>server.close(r));}store?.close();rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
 }

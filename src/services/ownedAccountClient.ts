@@ -1,16 +1,22 @@
 import type { ContactEntry, BlockedEntry, CallRecord, UserPrivateSettings, UserPublicProfile } from '../types/paksap';
 import { readLocalMessages, saveLocalMessage, deleteLocalMessage } from './localEncryptedHistory';
 import { bytesToBase64Url, importEcdsaPrivate } from '../crypto/cryptoPrimitives';
-import type { StoredIdentityBundle } from '../crypto/paksapCrypto';
+import { generateIdentityBundle, type StoredIdentityBundle } from '../crypto/paksapCrypto';
+import {findLocalUid,saveDeviceCredentials,unlockDeviceCredentials,saveDeviceProfile,loadDeviceProfile,type DeviceAccount} from './deviceCredentials';
+import {DEFAULT_PROMOTION_SETTINGS,normalizeBusiness,normalizePromotionView} from './promotionDirectory';
 
 interface Session {
   account: { uid: string; username: string; displayName: string; signInMethod?:'google'|'password' };
   token: string;
   expiresAt: number;
+  certificate?:string;
+  epoch?:string;
 }
 
 export class OwnedUser {
   readonly authKind = 'owned';
+  closed=false;
+  deactivate(){this.closed=true;}
   readonly uid: string;
   readonly displayName: string;
   readonly username: string;
@@ -22,12 +28,15 @@ export class OwnedUser {
     this.uid=session.account.uid;this.displayName=session.account.displayName;this.username=session.account.username;this.signInMethod=session.account.signInMethod||(/^(google_)[a-f0-9]{20}$/.test(this.username)?'google':'password');
   }
   sessionSnapshot():Session { return this.session; }
+  replaceLiveSession(next:Session){if(next.account.uid!==this.uid)throw Error('Account changed.');this.session={...next,account:this.session.account,certificate:this.session.certificate};}
   updateSession(session:Session):void {
     if(session.account.uid!==this.uid||session.token!==this.session.token)throw new Error('Unexpected account session.');
-    this.session=session;
+    this.session={...session,account:this.session.account,certificate:this.session.certificate,epoch:this.session.epoch};
   }
   async getIdToken(): Promise<string> {
-    if (Date.now() >= this.session.expiresAt) throw new Error('Your PAKSAP session expired. Sign in again.');
+    if(this.closed)throw Error('This device has signed out.');
+    if(this.session.certificate&&(!this.session.token||Date.now()>=this.session.expiresAt)&&navigator.onLine)await reconnectDevice(this);
+    if (!this.session.token||Date.now() >= this.session.expiresAt) throw new Error('Connect to use PAKSAP online services.');
     return this.session.token;
   }
 }
@@ -50,11 +59,11 @@ export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGo
 // Store the last verified session and matching profile only in encrypted
 // IndexedDB. localStorage holds an owner selector, never credentials or keys.
 // A cached session cannot activate a new device or extend an expired login.
-const OFFLINE_OWNER='paksap-offline-owner-v1', PENDING_LOGOUT='paksap-offline-logout-v1';
+const OFFLINE_OWNER='paksap-offline-owner-v2';
 interface OfflineAccount {session:Session;profile:UserPublicProfile}
 let cacheGeneration=0;
 function localOwner(){try{return localStorage.getItem(OFFLINE_OWNER);}catch{return null;}}
-function logoutPending(){try{return localStorage.getItem(PENDING_LOGOUT)==='1';}catch{return false;}}
+
 export function isAccountConnectivityError(error:unknown):boolean {
   return error instanceof AccountHttpError ? error.status>=500 : error instanceof TypeError || (error instanceof DOMException && ['AbortError','TimeoutError','NetworkError'].includes(error.name));
 }
@@ -64,74 +73,117 @@ export function forgetOfflineAccount(uid?:string):void{
   try{localStorage.removeItem(OFFLINE_OWNER);}catch{}
 }
 export async function readOfflineAccount(uid:string):Promise<OfflineAccount|null>{
-  if(localOwner()!==uid||logoutPending())return null;
+  if(localOwner()!==uid)return null;
   const id=vaultId(uid,'offline-account');
   const value=(await readLocalMessages<OfflineAccount>(id,'offline-account:'+uid))[0]?.payload;
-  if(!value||value.session.account.uid!==uid||value.profile.uid!==uid||!value.session.token||!Number.isFinite(value.session.expiresAt)||Date.now()>=value.session.expiresAt){forgetOfflineAccount(uid);return null;}
+  if(!value||value.session.account.uid!==uid||value.profile.uid!==uid||(!value.session.certificate&&(!value.session.token||!Number.isFinite(value.session.expiresAt)||Date.now()>=value.session.expiresAt))){forgetOfflineAccount(uid);return null;}
   return value;
 }
 export async function rememberOfflineAccount(user:OwnedUser,profile:UserPublicProfile):Promise<void>{
-  if(profile.uid!==user.uid||logoutPending())return;
+  if(profile.uid!==user.uid||user.closed)return;
   const generation=cacheGeneration,id=vaultId(user.uid,'offline-account');
   await saveLocalMessage({id,conversationId:id,ownerId:'offline-account:'+user.uid,createdAt:0,payload:{session:user.sessionSnapshot(),profile} satisfies OfflineAccount});
-  if(generation===cacheGeneration&&!logoutPending())try{localStorage.setItem(OFFLINE_OWNER,user.uid);}catch{}
+  if(generation===cacheGeneration&&!user.closed)try{localStorage.setItem(OFFLINE_OWNER,user.uid);}catch{}
 }
-async function flushPendingLogout():Promise<void>{
-  if(!logoutPending())return;
-  await request('/logout',{method:'POST',body:'{}'});
-  localStorage.removeItem(PENDING_LOGOUT);
+async function signProof(bundle:StoredIdentityBundle,payload:unknown){
+  const key=await importEcdsaPrivate(bundle.identitySignPrivJwk);
+  return bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,new TextEncoder().encode(JSON.stringify(payload)))));
+}
+function routingProfile(p:UserPublicProfile){const {displayName,about,privacyLastSeen,privacyPhoto,privacyAbout,privacyCalls,readReceipts}=p;return {displayName,about:privacyAbout==='everyone'?about:'',privacyLastSeen,privacyPhoto,privacyAbout,privacyCalls,readReceipts};}
+async function connectDevice(a:DeviceAccount,bundle:StoredIdentityBundle,profile:UserPublicProfile):Promise<Session>{
+  const {nonce,epoch}=await request<{nonce:string;epoch:string}>('/challenge',{method:'POST',body:'{}'});
+  const proof=await signProof(bundle,['paksap-id-connect-v1',nonce,a.certificate]);
+  const directoryProof=await signProof(bundle,['paksap-directory-key-v1',a.uid,bundle.identitySignPub,bundle.ecdhPub]);
+  const result=await request<Session>('/connect',{method:'POST',body:JSON.stringify({nonce,certificate:a.certificate,proof,directoryProof,profile:routingProfile(profile)})});
+  if(result.account.uid!==a.uid||result.epoch!==epoch)throw new Error('Invalid assigned account session.');
+  return {...result,account:{uid:a.uid,username:a.username,displayName:a.displayName,signInMethod:'password'},certificate:a.certificate};
+}
+const reconnecting=new WeakMap<OwnedUser,Promise<void>>();
+async function reconnectDevice(user:OwnedUser):Promise<void>{
+  if(user.closed)throw Error('This device has signed out.');
+  const current=reconnecting.get(user);if(current)return current;
+  const promise=(async()=>{
+    const s=user.sessionSnapshot(),b=await loadOwnedIdentity(user.uid),p=await loadDeviceProfile(user.uid);
+    if(!s.certificate||!b||!p)throw Error('Restore the original encrypted device backup.');
+    const session=await connectDevice({...s.account,certificate:s.certificate},b,p);
+    if(user.closed){await request('/logout',{method:'POST',headers:{Authorization:'Bearer '+session.token},body:'{}'}).catch(()=>{});throw Error('This device has signed out.');}
+    user.replaceLiveSession(session);
+    await rememberOfflineAccount(user,p);
+    const promo=await localPromotion(user);
+    if(promo.business.kind==='business'&&promo.business.audience!=='nobody')await request('/promotion/settings',{method:'PATCH',headers:{Authorization:'Bearer '+user.sessionSnapshot().token},body:JSON.stringify(promo)}).catch(()=>{});
+  })();
+  reconnecting.set(user,promise);try{await promise;}finally{reconnecting.delete(user);}
 }
 export async function restoreOwnedUser():Promise<OwnedUser|null>{
-  if(logoutPending()){
-    if(typeof navigator!=='undefined'&&!navigator.onLine)return null;
-    await flushPendingLogout();return null;
+  const uid=localOwner();if(!uid)return null;
+  const saved=await readOfflineAccount(uid);if(!saved?.session.certificate)return null;
+  const user=new OwnedUser(saved.session);
+  if(navigator.onLine)try{if(!await checkOwnedSession(user)){forgetOfflineAccount(uid);return null;}}catch{/* local account remains usable offline */}
+  return user;
+}
+async function authenticateDevice(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
+  const username=input.username.trim().toLowerCase();
+  if(!/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(username))throw Error('Enter a valid username.');
+  let a:DeviceAccount,bundle:StoredIdentityBundle,profile:UserPublicProfile;
+  if(register){
+    if(!navigator.onLine)throw Error('Connect to allocate your next PAKSAP ID.');
+    if(await findLocalUid(username))throw Error('This username is already used on this device; sign in instead.');
+    const name=input.displayName?.trim()||'';
+    if(!name||[...name].length>64||/[\u0000-\u001f\u007f]/.test(name))throw Error('Enter a valid display name.');
+    if([...input.password].length<15||new TextEncoder().encode(input.password).length>256)throw Error('Choose a passphrase of at least 15 characters.');
+    bundle=await generateIdentityBundle();
+    const sign=bundle.identitySignPub,exchange=bundle.ecdhPub;
+    const {nonce}=await request<{nonce:string}>('/challenge',{method:'POST',body:'{}'});
+    const proof=await signProof(bundle,['paksap-id-allocate-v1',nonce,sign,exchange]);
+    const assigned=await request<{uid:string;number:string;certificate:string}>('/allocate',{method:'POST',body:JSON.stringify({nonce,sign,exchange,proof})});
+    if(!/^[1-9][0-9]{0,38}$/.test(assigned.number)||assigned.uid!=='pk_'+BigInt(assigned.number).toString(16).padStart(32,'0'))throw Error('Invalid ID allocation.');
+    a={uid:assigned.uid,username,displayName:name,certificate:assigned.certificate};
+    profile={uid:a.uid,displayName:name,paksapCode:'PK-'+assigned.number.padStart(6,'0'),accountNumber:assigned.number,about:'',photoUrl:'',identityKeyPub:sign,ecdhKeyPub:exchange,keyFingerprint:bundle.keyFingerprint,privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true};
+    // Save the number and keys locally before attempting any online session.
+    await saveOwnedIdentity(a.uid,bundle);await saveDeviceProfile(profile);await saveDeviceCredentials(a,input.password);
+  }else{
+    a=await unlockDeviceCredentials(username,input.password);
+    const b=await loadOwnedIdentity(a.uid),p=await loadDeviceProfile(a.uid);
+    if(!b||!p||p.identityKeyPub!==b.identitySignPub||p.ecdhKeyPub!==b.ecdhPub)throw Error('Restore your original encrypted backup before signing in.');
+    bundle=b;profile=p;
   }
-  const offline=async()=>{const uid=localOwner();const value=uid?await readOfflineAccount(uid):null;return value?new OwnedUser(value.session):null;};
-  if(typeof navigator!=='undefined'&&!navigator.onLine)return offline();
-  // Never fall back after authoritative denial. Only transport failure allows
-  // the same previously verified local device to open its encrypted workspace.
-  for(let attempt=0;attempt<2;attempt++){
-    try {const session=await request<Session>('/session',{signal:AbortSignal.timeout(5000)});if(localOwner()&&localOwner()!==session.account.uid)forgetOfflineAccount();return new OwnedUser(session);}
-    catch(error){
-      if(error instanceof AccountHttpError&&[401,403].includes(error.status)){forgetOfflineAccount();return null;}
-      if(!isAccountConnectivityError(error))throw error;
-      const saved=await offline();if(saved)return saved;
-      if(attempt===1)throw error;
-    }
-  }
-  return null;
+  let session:Session={account:{uid:a.uid,username:a.username,displayName:a.displayName,signInMethod:'password'},token:'',expiresAt:0,certificate:a.certificate};
+  if(navigator.onLine)try{session=await connectDevice(a,bundle,profile);}catch(error){if(!isAccountConnectivityError(error))throw error;}
+  forgetOfflineAccount();const user=new OwnedUser(session);
+  await rememberOfflineAccount(user,profile);
+  if(session.token){const promo=await localPromotion(user);if(promo.business.kind==='business'&&promo.business.audience!=='nobody')await request('/promotion/settings',{method:'PATCH',headers:{Authorization:'Bearer '+user.sessionSnapshot().token},body:JSON.stringify(promo)}).catch(()=>{});}
+  return user;
 }
 export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
-  if(typeof navigator!=='undefined'&&!navigator.onLine)throw Error('Connect to the internet to sign in or create an account on this device.');
-  await flushPendingLogout();
-  const session=await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)});
-  forgetOfflineAccount();return new OwnedUser(session);
+ const action=()=>authenticateDevice(input,register);
+ return typeof navigator!=='undefined'&&navigator.locks?navigator.locks.request('paksap-account-'+input.username.trim().toLowerCase(),action):action();
 }
 export async function logoutOwned(user:OwnedUser):Promise<void>{
-  // Clear local access even without connectivity. Clear the HttpOnly cookie
-  // on the next online launch before allowing an automatic sign-in.
-  const token=await user.getIdToken().catch(()=>null);
-  try{await request('/logout',{method:'POST',headers:token?{Authorization:'Bearer '+token}:{},body:'{}',signal:AbortSignal.timeout(5000)});}
-  catch(error){if(!isAccountConnectivityError(error))throw error;localStorage.setItem(PENDING_LOGOUT,'1');}
-  forgetOfflineAccount();
+  const token=user.sessionSnapshot().token;
+  user.deactivate();
+  forgetOfflineAccount(user.uid);
+  await deleteLocalMessage(vaultId(user.uid,'offline-account')).catch(()=>{});
+  if(token&&navigator.onLine)await request('/logout',{method:'POST',headers:{Authorization:'Bearer '+token},body:'{}',signal:AbortSignal.timeout(5000)}).catch(()=>{});
 }
 async function authorized<T>(user:OwnedUser,path:string,options:RequestInit={}):Promise<T>{
-  return request<T>(path,{...options,headers:{Authorization:'Bearer '+await user.getIdToken(),...options.headers}});
+  const call=async()=>request<T>(path,{...options,headers:{Authorization:'Bearer '+await user.getIdToken(),...options.headers}});
+  try{return await call();}catch(error){if(!(error instanceof AccountHttpError)||error.status!==401||!user.sessionSnapshot().certificate)throw error;if(!await checkOwnedSession(user))throw error;return call();}
 }
 export interface AccountLogin {id:string;label:string;createdAt:number;expiresAt:number;current:boolean}
 export async function checkOwnedSession(user:OwnedUser):Promise<boolean>{
-  try {
-    const before=user.sessionSnapshot().expiresAt,next=await authorized<Session>(user,'/session');
-    user.updateSession(next);
-    // The server renews active sessions. Carry forward only an authoritative
-    // renewal, so a long-running online tab can still reopen offline later.
-    if(next.expiresAt!==before){
-      const saved=await readOfflineAccount(user.uid).catch(()=>null);
-      if(saved)await rememberOfflineAccount(user,saved.profile).catch(()=>{});
+  const s=user.sessionSnapshot();
+  if(user.closed||!s.certificate)return false;
+  if(!navigator.onLine)return true;
+  if(!s.token||Date.now()>=s.expiresAt){await reconnectDevice(user);return true;}
+  try{const next=await request<Session>('/session',{headers:{Authorization:'Bearer '+s.token}});user.updateSession(next);return true;}
+  catch(error){
+    if(error instanceof AccountHttpError&&error.status===401){
+      const capability=await request<{epoch:string}>('/capability');
+      if(capability.epoch===s.epoch)return false;
+      await reconnectDevice(user);return true;
     }
-    return true;
+    throw error;
   }
-  catch(error){if(error instanceof AccountHttpError&&error.status===401)return false;if(error instanceof Error&&error.message.includes('session expired'))return false;throw error;}
 }
 export async function listOwnedSessions(user:OwnedUser):Promise<AccountLogin[]>{
   return (await authorized<{sessions:AccountLogin[]}>(user,'/sessions')).sessions;
@@ -140,23 +192,13 @@ export async function revokeOwnedSessions(user:OwnedUser,sessionId?:string):Prom
   return authorized(user,'/sessions/revoke',{method:'POST',body:JSON.stringify(sessionId?{sessionId}:{allOther:true})});
 }
 export async function getOwnedDeviceAvailability(user:OwnedUser):Promise<boolean|null>{return (await authorized<{online:boolean|null}>(user,'/device-availability')).online;}
-export async function getOwnedProfile(user:OwnedUser):Promise<UserPublicProfile|null>{
-  return (await authorized<{profile:UserPublicProfile|null}>(user,'/profile')).profile;
+export async function getOwnedProfile(user:OwnedUser):Promise<UserPublicProfile|null>{return loadDeviceProfile(user.uid);}
+export async function publishOwnedProfile(user:OwnedUser,_bundle:StoredIdentityBundle):Promise<UserPublicProfile>{
+  const profile=await loadDeviceProfile(user.uid);if(!profile)throw Error('Restore the original device backup.');return profile;
 }
-export async function publishOwnedProfile(user:OwnedUser,bundle:StoredIdentityBundle):Promise<UserPublicProfile>{
-  const {identitySignPub,ecdhPub}=bundle;
-  const proofPayload=JSON.stringify(['paksap-directory-key-v1',user.uid,identitySignPub,ecdhPub]);
-  const sign=await importEcdsaPrivate(bundle.identitySignPrivJwk);
-  const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(proofPayload))));
-  return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'POST',body:JSON.stringify({identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof})})).profile;
+export async function recoverOwnedIdentity(_user:OwnedUser,_bundle:StoredIdentityBundle,_expectedFingerprint:string,_credential:{password:string}):Promise<UserPublicProfile>{
+  throw Error('ID ownership cannot be reset remotely. Restore your original device backup or create a new number.');
 }
-export async function recoverOwnedIdentity(user:OwnedUser,bundle:StoredIdentityBundle,expectedFingerprint:string,credential:{password:string}):Promise<UserPublicProfile>{
-  const {identitySignPub,ecdhPub}=bundle,sign=await importEcdsaPrivate(bundle.identitySignPrivJwk);
-  const payload=JSON.stringify(['paksap-directory-key-v1',user.uid,identitySignPub,ecdhPub]);
-  const proof=bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sign,new TextEncoder().encode(payload))));
-  return (await authorized<{profile:UserPublicProfile}>(user,'/profile/recover',{method:'POST',body:JSON.stringify({confirm:'replace-primary',expectedFingerprint,identityKeyPub:identitySignPub,ecdhKeyPub:ecdhPub,proof,...credential})})).profile;
-}
-
 export async function signOwnedSocketChallenge(user:OwnedUser,bundle:StoredIdentityBundle,deviceId:string,nonce:string):Promise<string>{
   if(!/^[A-Za-z0-9_-]{43}$/.test(nonce))throw new Error('Invalid account socket challenge.');
   const key=await importEcdsaPrivate(bundle.identitySignPrivJwk);
@@ -164,15 +206,34 @@ export async function signOwnedSocketChallenge(user:OwnedUser,bundle:StoredIdent
   return bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,payload)));
 }
 export async function updateOwnedProfile(user:OwnedUser,updates:Partial<UserPublicProfile>):Promise<UserPublicProfile>{
-  const profile=(await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'PATCH',body:JSON.stringify(updates)})).profile;
-  await rememberOfflineAccount(user,profile).catch(()=>{});return profile;
+  const current=await loadDeviceProfile(user.uid);if(!current)throw Error('Local profile is missing.');
+  const allowed=['displayName','about','privacyLastSeen','privacyPhoto','privacyAbout','privacyCalls','readReceipts'];
+  if(Object.keys(updates).some(k=>!allowed.includes(k)))throw Error('Unsupported profile update.');
+  const profile={...current,...updates};
+  await saveDeviceProfile(profile);
+  await rememberOfflineAccount(user,profile);
+  if(navigator.onLine)await authorized(user,'/profile',{method:'PATCH',body:JSON.stringify(routingProfile(profile))}).catch(error=>{if(!isAccountConnectivityError(error))throw error;});
+  return profile;
+}
+export async function syncDeviceRouting(user:OwnedUser):Promise<void>{
+ const p=await loadDeviceProfile(user.uid);
+ if(p)await authorized(user,'/profile',{method:'PATCH',body:JSON.stringify(routingProfile(p))});
+ const promo=await localPromotion(user);
+ await authorized(user,'/promotion/settings',{method:'PATCH',body:JSON.stringify(promo)});
 }
 export async function lookupOwnedPeer(user:OwnedUser,kind:'code'|'uid',value:string):Promise<UserPublicProfile>{
   return (await authorized<{profile:UserPublicProfile}>(user,'/directory/'+kind+'/'+encodeURIComponent(value))).profile;
 }
 
-export async function getPromotionSettings(user:OwnedUser):Promise<import('./promotionDirectory').PromotionSettings>{return authorized(user,'/promotion/settings');}
-export async function savePromotionSettings(user:OwnedUser,updates:Partial<import('./promotionDirectory').PromotionSettings>):Promise<import('./promotionDirectory').PromotionSettings>{return authorized(user,'/promotion/settings',{method:'PATCH',body:JSON.stringify(updates)});}
+type PromotionSettings=import('./promotionDirectory').PromotionSettings;
+async function localPromotion(user:OwnedUser):Promise<PromotionSettings>{const id=vaultId(user.uid,'promotion');return (await readLocalMessages<PromotionSettings>(id,user.uid))[0]?.payload||structuredClone(DEFAULT_PROMOTION_SETTINGS);}
+export async function getPromotionSettings(user:OwnedUser):Promise<PromotionSettings>{return localPromotion(user);}
+export async function savePromotionSettings(user:OwnedUser,updates:Partial<PromotionSettings>):Promise<PromotionSettings>{
+ const old=await localPromotion(user);const next={business:updates.business?normalizeBusiness(updates.business):old.business,view:updates.view?normalizePromotionView(updates.view):old.view};
+ const id=vaultId(user.uid,'promotion');await saveLocalMessage({id,conversationId:id,ownerId:user.uid,createdAt:0,payload:next});
+ if(navigator.onLine)await authorized(user,'/promotion/settings',{method:'PATCH',body:JSON.stringify(next)});
+ return next;
+}
 export async function searchPromotionDirectory(user:OwnedUser,query:import('./promotionDirectory').PromotionQuery):Promise<import('./promotionDirectory').PromotionResults>{return authorized(user,'/promotion/search',{method:'POST',body:JSON.stringify(query)});}
 
 export interface OwnedWorkspace {

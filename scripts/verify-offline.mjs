@@ -34,7 +34,7 @@ const click=(b,selector)=>b.eval(`(()=>{const e=[...document.querySelectorAll(${
 const textClick=(b,text,within='document')=>b.eval(`(()=>{const e=[...${within}.querySelectorAll('button')].find(e=>e.getClientRects().length&&e.textContent.trim()===${JSON.stringify(text)});if(!e)throw Error('Missing button '+${JSON.stringify(text)});e.click();return true})()`);
 const has=(b,text)=>b.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
 try {
- process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_ACCOUNT_DB=join(tmp,'accounts.sqlite');process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
+ process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_COUNTER_DB=join(tmp,'counter.sqlite');process.env.PAKSAP_ID_ISSUER_SECRET='browser-test-fixture-only-issuer-secret-1234';process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
  const {createPaksapApp}=await import('../server.ts');const app=await createPaksapApp();({server,wss,accountStore:store}=app);
  app.app.get('/',(_req,res)=>res.sendFile(resolve('dist/index.html')));app.app.use(express.static(resolve('dist'),{index:false}));
  vite=await createViteServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'spa'});app.app.use(vite.middlewares);server.listen(0,'127.0.0.1');await once(server,'listening');const origin='http://127.0.0.1:'+server.address().port;
@@ -44,7 +44,7 @@ try {
    await browser.send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});await until(()=>browser.eval('typeof window.queueTest==="function"'),'fixture');
  }
  async function register(browser,username,displayName){
-   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:'Social test fixture passphrase 2026'},true);const keys=await k.generateIdentityBundle();await a.saveOwnedIdentity(user.uid,keys);const profile=await a.publishOwnedProfile(user,keys);return profile;})()`);
+   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:'Social test fixture passphrase 2026'},true);const keys=await a.loadOwnedIdentity(user.uid);const profile=await a.publishOwnedProfile(user,keys);return profile;})()`);
  }
  const [ap,bp]=await Promise.all([register(a,'social_alpha','Alpha Fixture'),register(b,'social_beta','Beta Fixture')]);
  check(BigInt(ap.accountNumber)!==BigInt(bp.accountNumber),'Unique sequential allocation for two accounts');
@@ -95,18 +95,18 @@ try {
  await click(a,'[data-nav=chats]');
  await until(()=>a.eval(`(()=>{const e=[...document.querySelectorAll('button')].find(e=>e.getClientRects().length&&e.textContent.includes('Beta Fixture')&&!e.textContent.includes('Alpha Fixture'));if(!e)return false;e.click();return true})()`),'open recipient');
  await until(()=>has(a,'Queued without internet fixture'),'queued delivery after reconnect',60000);check(true,'Queued message delivered after reconnection');
- const token=await b.eval(`(async()=>{const response=await fetch('/api/account/session',{cache:'no-store'});return (await response.json()).token;})()`);
+ const token=await b.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts');return (await a.restoreOwnedUser()).getIdToken();})()`);
  await b.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
  store.revoke(token);
  await b.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
- await until(()=>b.eval('!document.querySelector(".paksap-workspace-header")&&localStorage.getItem("paksap-offline-owner-v1")===null'),'revoked server session cleared upon reconnection');
+ await until(()=>b.eval('!document.querySelector(".paksap-workspace-header")&&localStorage.getItem("paksap-offline-owner-v2")===null'),'revoked server session cleared upon reconnection');
  await b.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
  await b.send('Page.reload',{ignoreCache:false});
- await until(()=>has(b,'Connect to the internet once to activate this device'),'revoked device offline login blocked');
- check(true,'Revoked account cannot reopen the offline authenticated session');
+ await until(()=>b.eval('!document.querySelector(".paksap-workspace-header")&&!!document.getElementById("paksap-account-form")'),'revoked automatic session stays signed out offline');
+ check(true,'Revoked automatic session stays signed out; local manual login remains available');
  console.log('Production offline regression: PASS');
 }finally{
  for(const entry of browsers){entry.socket?.close();entry.proc.kill('SIGTERM');}
- wss?.clients.forEach(c=>c.terminate());wss?.close();
+ if(wss){for(const c of wss.clients)c.terminate();await new Promise(r=>wss.close(r));}
  if(vite)await vite.close();if(server?.listening){server.closeAllConnections();await new Promise(r=>server.close(r));}store?.close();rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
 }

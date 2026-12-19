@@ -5,7 +5,7 @@ export interface UserPublicProfile {
   uid: string;
   displayName: string;
   paksapCode: string;
-  accountNumber?:string; // Private, monotonic allocation; contact invitations stay unguessable.
+  accountNumber?:string; // Monotonic public account number; possession of the device key proves ownership.
   about: string;
   photoUrl: string;
   coverUrl?:string;
