@@ -2,7 +2,7 @@ import {MonogramAvatar} from './MonogramAvatar';
 import type {ContactPictureMode} from '../services/contactPictures';
 import React,{useRef,useState} from 'react';
 import {
-  ArrowLeft, LogOut,
+  ArrowLeft,
   PhoneCall,
   Video,
   Lock,
@@ -19,7 +19,6 @@ import { ContactEntry, DISAPPEARING_OPTIONS } from '../types/paksap';
 interface ContactInfoDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-  onExit?:()=>void;
   contact: ContactEntry;
   maskedPhotoUrl: string;
   maskedCoverUrl?:string;
@@ -45,7 +44,7 @@ interface ContactInfoDrawerProps {
 
 export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   isOpen,
-  onClose,onExit,
+  onClose,
   contact,
   maskedPhotoUrl,maskedCoverUrl,
   maskedAbout,
@@ -85,7 +84,6 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
           <ArrowLeft className="w-5 h-5 shrink-0" /><span className="text-sm font-semibold">Back</span>
         </button>
         <h2 id="paksap-contact-info-title" className="flex-1 min-w-0 truncate text-sm font-semibold text-[#E9EDEF]">Contact info</h2>
-        {onExit&&<button type="button" title="Exit PAKSAP" data-paksap-action="exit" aria-label="Exit PAKSAP" onClick={onExit} className="min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-[#2A3942] text-[#E9EDEF]"><LogOut size={19}/></button>}
       </div>
       <div className="paksap-contact-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
 

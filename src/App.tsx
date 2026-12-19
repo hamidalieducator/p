@@ -61,7 +61,7 @@ import {conversationMessages,messageSearchText,copyChatText} from './services/ch
 import {useChatWallpaper} from './hooks/useChatWallpaper';
 import {chatWallpaperStyle} from './components/ChatWallpaperSettings';
 import {readThemePreference,persistThemePreference,type ThemePreference} from './services/themePreference';
-import {installAppBackNavigation,requestAppBack,closeBrowserApp} from './services/appNavigation';
+import {installAppBackNavigation,closeBrowserApp} from './services/appNavigation';
 import {useAppBackLayer} from './hooks/useAppBackLayer';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
 import { applyWhatsAppPrivacyMask } from './services/paksapPrivacy';
@@ -736,12 +736,6 @@ function PaksapWorkspace() {
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
       {exitControls}
-      {!(showInfoDrawer&&activeContact&&navTab!=='settings')&&<div className="paksap-mobile-backbar min-[960px]:hidden flex shrink-0 items-center justify-between px-2 bg-[#202C33] border-b border-[#2A3942]">
-        <button type="button" data-paksap-action="back" aria-label="Navigate back" onClick={requestAppBack} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm font-semibold text-[#E9EDEF] hover:bg-[#2A3942]"><ArrowLeft size={20}/> Back</button>
-        <img src="/paksap-icon-192.png" alt="PAKSAP" className="w-8 h-8 object-contain paksap-brand-mark shrink-0"/>
-        <a href="/downloads.html" aria-label="Download PAKSAP apps" className="min-h-11 inline-flex items-center gap-1 px-1.5 rounded-lg text-xs font-semibold text-[var(--ps-accent)] hover:bg-[var(--ps-raised)]"><Download size={17}/> Downloads</a>
-        <button type="button" data-paksap-action="exit" aria-label="Exit PAKSAP" onClick={openExit} className="min-h-11 min-w-11 inline-flex items-center gap-1.5 px-2 rounded-lg text-sm text-[#E9EDEF] hover:bg-[#2A3942]"><LogOut size={19}/> Exit</button>
-      </div>}
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
@@ -776,13 +770,10 @@ function PaksapWorkspace() {
                 </button>
               );
             })}
-            <a href="/downloads.html" aria-label="Download PAKSAP apps" title="Downloads" className="min-h-11 w-12 rounded-xl flex flex-col items-center justify-center gap-1 text-[var(--ps-accent)] hover:bg-[var(--ps-raised)]"><Download size={20}/><span className="text-[10px] font-semibold">Apps</span></a>
           </nav>
         </div>
 
         <div className="flex flex-col items-center gap-3">
-          <button type="button" data-paksap-action="back" aria-label="Navigate back" title="Back" onClick={requestAppBack} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><ArrowLeft size={20}/></button>
-          <button type="button" data-paksap-action="exit" aria-label="Exit PAKSAP" title="Exit PAKSAP" onClick={openExit} className="w-11 h-11 grid place-items-center rounded-lg hover:bg-[#2A3942]"><LogOut size={20}/></button>
           {engine.privateSettings.appLockEnabled && (
             <button
               onClick={() => engine.setIsAppLocked(true)}
@@ -845,42 +836,34 @@ function PaksapWorkspace() {
           <section
             className={`${
               mobileShowChat ? 'hidden min-[960px]:flex' : 'flex'
-            } w-full min-[960px]:w-[min(32vw,340px)] shrink-0 bg-[#111B21] border-r border-[#2A3942] flex-col min-h-0`}
+            } paksap-sidebar w-full min-[960px]:w-[min(32vw,340px)] shrink-0 bg-[#111B21] border-r border-[#2A3942] flex-col min-h-0`}
           >
-            <header className="px-4 py-3.5 bg-[#202C33] border-b border-[#2A3942] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h1 className="text-base font-bold text-[#E9EDEF] font-display tracking-tight truncate">
-                  {navTab === 'chats'
-                    ? 'Paksap'
-                    : navTab === 'calls'
-                    ? 'Encrypted Calls'
-                    : navTab === 'contacts'
-                    ? 'Contacts'
-                    : 'Blocked Peers'}
-                </h1>
-                <p className="text-xs font-mono text-[#00A884] truncate">
-                  {engine.profile.paksapCode}
-                  {engine.isLinkedPcSession ? ' · Linked PC' : ''}
-                </p>
-              </div>
+            <header className="paksap-workspace-header">
+              <h1 className="paksap-workspace-title" title={navTab==='chats'?'Paksap':navTab==='calls'?'Encrypted Calls':navTab==='contacts'?'Contacts':'Blocked Peers'}>
+                {navTab==='chats'?<><img src="/paksap-icon-192.png?v=3" alt="" className="paksap-workspace-logo"/><span>Paksap</span></>:
+                  <span>{navTab==='calls'?'Encrypted Calls':navTab==='contacts'?'Contacts':'Blocked Peers'}</span>}
+              </h1>
 
-              <div className="relative flex shrink-0 items-center gap-1">
-              <button type="button" aria-label="Workspace menu" aria-expanded={showWorkspaceMenu} onClick={()=>setShowWorkspaceMenu(v=>!v)} className="w-10 h-10 grid place-items-center rounded-lg hover:bg-[#2A3942]"><Menu size={22}/></button>
-              {showWorkspaceMenu&&<div role="menu" className="absolute z-50 top-full right-0 mt-2 w-52 p-1 bg-[#202C33] border border-[#34505b] rounded-xl shadow-2xl">
+              <div className="paksap-header-actions">
+              <a href="/downloads.html" aria-label="Download PAKSAP apps" title="Download Paksap apps" className="paksap-header-download"><Download size={18}/><span>Download</span></a>
+              <button type="button" aria-label="Workspace menu" aria-expanded={showWorkspaceMenu} onClick={()=>setShowWorkspaceMenu(v=>!v)} className="paksap-header-menu"><Menu size={22}/></button>
+              {showWorkspaceMenu&&<div role="menu" className="absolute z-50 top-full right-0 mt-2 w-60 max-h-[65dvh] overflow-auto p-1 bg-[#202C33] border border-[#34505b] rounded-xl shadow-2xl">
+                <div className="px-3 py-2 border-b border-[#34505b] text-xs text-[#AEBAC1]"><p className="font-semibold">My Paksap ID{engine.isLinkedPcSession?' · Linked device':''}</p><p className="font-mono text-[#00A884] break-all mt-1">{engine.profile.paksapCode}</p></div>
                 <button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);void handleCopyMyCode();}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Copy size={17}/> Copy my ID</button>
                 <button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);void handleShareMyCode();}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Share2 size={17}/> Share my ID</button>
                 {!engine.isLinkedPcSession&&<><button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setQuickBackup('backup');}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><CloudUpload size={17}/> Back up</button><button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setQuickBackup('restore');}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><CloudDownload size={17}/> Restore</button><button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setShowLinkScanner(true);}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Link2 size={17}/> Link device</button></>}
                 {(navTab==='contacts'||navTab==='chats')&&<button role="menuitem" type="button" onClick={()=>{setShowWorkspaceMenu(false);setSelectingContacts(true);}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><Check size={17}/> Select contacts</button>}
+                <button role="menuitem" type="button" aria-label="Exit PAKSAP" onClick={()=>{setShowWorkspaceMenu(false);openExit();}} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><LogOut size={17}/> Exit Paksap</button>
                 <button role="menuitem" type="button" onClick={()=>setShowWorkspaceMenu(false)} className="w-full flex gap-2 text-left items-center p-3 rounded-lg hover:bg-[#2A3942]"><X size={17}/> Close</button>
               </div>}
               <button
                 onClick={() => setShowAddModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#00A884] text-[#0B141A] text-xs font-semibold rounded-lg hover:bg-[#06CF9C] transition-colors whitespace-nowrap shrink-0"
+                aria-label="Connect" title="Connect"
+                className="paksap-header-connect"
               >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span className="hidden min-[375px]:inline">Connect</span><span className="sr-only min-[375px]:hidden">Connect</span>
+                <UserPlus size={21}/>
               </button>
-              <button type="button" onClick={openMyProfile} aria-label="Open My Profile" title="My Profile" className="w-11 h-11 shrink-0 rounded-full border-2 border-[#42dbc0] bg-[#183C37] text-[#9AF0CF] grid place-items-center overflow-hidden font-semibold focus-visible:ring-2 focus-visible:ring-[#42dbc0]">
+              <button type="button" onClick={openMyProfile} aria-label="Open My Profile" title="My Profile" className="paksap-header-profile bg-[#183C37] text-[#9AF0CF] grid place-items-center overflow-hidden font-semibold focus-visible:ring-2 focus-visible:ring-[#42dbc0]">
                 {engine.profile.photoUrl?<img src={engine.profile.photoUrl} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer"/>:<MonogramAvatar name={engine.profile.displayName}/>}
               </button></div>
             </header>
@@ -1600,11 +1583,10 @@ function PaksapWorkspace() {
 
           {/* Right Slide-Over Contact Info & Blocking Drawer */}
           {activeContact && showInfoDrawer && (
-            <Suspense fallback={<aside className="paksap-contact-drawer bg-[#111B21] p-4 text-sm"><button className="min-h-11 px-2 rounded-lg bg-[#202C33]" onClick={()=>setShowInfoDrawer(false)}>Back to chat</button><button type="button" className="min-h-11 px-2 rounded-lg" onClick={openExit}>Exit PAKSAP</button><p className="mt-4" role="status">Loading contact info…</p></aside>}>
+            <Suspense fallback={<aside className="paksap-contact-drawer bg-[#111B21] p-4 text-sm"><button className="min-h-11 px-2 rounded-lg bg-[#202C33]" onClick={()=>setShowInfoDrawer(false)}>Back to chat</button><p className="mt-4" role="status">Loading contact info…</p></aside>}>
               <ContactInfoDrawer
               isOpen={showInfoDrawer}
               onClose={() => setShowInfoDrawer(false)}
-              onExit={openExit}
               contact={activeContact}
               maskedPhotoUrl={maskedActivePhoto}
               maskedCoverUrl={!isBlockedByMe&&!isPending&&activeContact.privacyPhoto!=='nobody'&&activeContact.localPictureMode!=='hidden'&&(!engine.privateSettings.hideContactPictures||activeContact.localPictureMode==='original')?activeContact.coverUrl||'':''}

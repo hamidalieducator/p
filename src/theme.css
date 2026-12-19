@@ -197,8 +197,51 @@ body::selection,body *::selection { background:var(--ps-selection);color:var(--p
 .paksap-workspace button[data-paksap-action="back"] {border-radius:13px 13px 13px 5px;}
 .paksap-workspace button[data-paksap-action="call"] {background:var(--ps-selected);border-color:var(--ps-accent-line);}
 .paksap-workspace button[data-paksap-action="end-call"],.paksap-workspace button[data-paksap-action="end-call"]:hover:enabled {background:var(--ps-danger-fill);color:#fff;border:1px solid var(--ps-danger-fill);}
-.paksap-mobile-backbar {min-height:54px;gap:8px;padding-top:5px;padding-bottom:5px;}
-.paksap-mobile-backbar button[data-paksap-action] {padding:0 10px;min-height:42px;}
+/* A single, compact branded header replaces the old Back / Exit toolbar.
+   Use the sidebar's width, rather than screen width, for desktop columns. */
+.paksap-sidebar {container-type:inline-size;}
+.paksap-workspace-header {
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  min-height:70px;padding:10px 12px;flex-shrink:0;
+  background:var(--ps-surface);border-bottom:1px solid var(--ps-line);
+}
+.paksap-workspace-title {
+  display:flex;align-items:center;gap:5px;min-width:0;
+  font-size:clamp(16px,5.4cqi,22px);font-weight:750;letter-spacing:-.045em;line-height:1.1;color:var(--ps-text);
+}
+.paksap-workspace-title span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.paksap-workspace-logo {width:36px;height:36px;object-fit:contain;flex:none;}
+.paksap-header-actions {display:flex;align-items:center;gap:5px;flex:none;position:relative;}
+.paksap-header-download,.paksap-header-menu,.paksap-header-connect,.paksap-header-profile {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  min-width:40px;height:40px;border-radius:12px;transition:background-color .15s,filter .15s;
+}
+.paksap-header-download {
+  gap:5px;padding:0 10px;font-size:13px;font-weight:700;white-space:nowrap;color:#fff;
+  background:linear-gradient(115deg,#0879d9,#0753c4);border-radius:14px;
+}
+.paksap-header-download:hover,.paksap-header-connect:hover {filter:brightness(1.1);}
+.paksap-header-menu {color:var(--ps-text);background:var(--ps-control);}
+.paksap-header-menu:hover {background:var(--ps-raised);}
+.paksap-header-connect {color:#fff;background:#075ab5;}
+.paksap-header-profile {width:40px;border:1px solid var(--ps-accent-line);}
+.paksap-header-profile img {width:100%;height:100%;object-fit:cover;}
+@container (max-width:380px) {
+  .paksap-workspace-header {padding-inline:8px;gap:5px;}
+  .paksap-workspace-logo {width:33px;height:33px;}
+  .paksap-header-download {padding-inline:8px;font-size:12px;}
+}
+@container (max-width:345px) {
+  .paksap-header-download {width:40px;padding:0;}
+  .paksap-header-download span {display:none;}
+}
+@container (max-width:305px) {
+  .paksap-workspace-header {padding-inline:6px;gap:4px;}
+  .paksap-workspace-title {gap:3px;font-size:16px;}
+  .paksap-workspace-logo {width:29px;height:29px;}
+  .paksap-header-actions {gap:4px;}
+  .paksap-header-download,.paksap-header-menu,.paksap-header-connect,.paksap-header-profile {width:36px;min-width:36px;height:38px;}
+}
 .paksap-chat-header button[data-paksap-action] {min-width:34px;min-height:40px;flex-shrink:0;}
 
 

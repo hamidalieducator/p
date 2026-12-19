@@ -265,6 +265,16 @@ try {
   await send('Page.navigate',{url:origin+'/'});
   await waitUntil(()=>evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes('Paksap Echo Vault'))"),'signed-in workspace');
   await dismissStartupPermissionSetup();
+  // The workspace opens directly on the branded header: no global back/exit
+  // strip. Check the real sidebar container at phone and desktop widths.
+  for(const [width,height] of [[280,620],[320,640],[360,740],[390,844],[430,932],[768,1024],[960,720],[1440,900]]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await sleep(150);
+    const header=await evaluate(`(()=>{const h=document.querySelector('.paksap-workspace-header'),logo=h?.querySelector('.paksap-workspace-logo'),title=h?.querySelector('h1 span'),download=h?.querySelector('a[aria-label="Download PAKSAP apps"]');if(!h||!logo||!title||!download)return null;const bounds=h.getBoundingClientRect(),actions=[...h.querySelectorAll('.paksap-header-actions>a,.paksap-header-actions>button')];return {noToolbar:!document.querySelector('.paksap-mobile-backbar,[aria-label="Navigate back"],button[aria-label="Exit PAKSAP"]'),brand:logo.complete&&logo.naturalWidth>0&&title.textContent==='Paksap'&&title.scrollWidth<=title.clientWidth+1,download:new URL(download.href).pathname==='/downloads.html',fits:h.scrollWidth<=h.clientWidth+1&&actions.every(a=>{const r=a.getBoundingClientRect();return r.width>=36&&r.left>=bounds.left&&r.right<=bounds.right+1;}),downloadLabel:getComputedStyle(download.querySelector('span')).display!=='none'};})()`);
+    if(!header||!header.noToolbar||!header.brand||!header.download||!header.fits||(width>=360&&width<960&&!header.downloadLabel))throw Error('Branded header regression at '+width+': '+JSON.stringify(header));
+    console.log('Responsive branded header '+width+'x'+height+': PASS');
+  }
+  await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:false});
   await evaluate(`document.querySelector('[aria-label="Open My Profile"]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="My Profile"]')&&document.activeElement===document.querySelector('[aria-label="My Profile"]')`),'My Profile quick access');
   await evaluate(`Array.from(document.querySelectorAll('[data-nav="chats"]')).find(b=>b.getClientRects().length).click()`);
@@ -301,7 +311,9 @@ try {
   await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Open My Profile"]')?.getClientRects().length>0&&document.querySelector('.paksap-composer')?.getBoundingClientRect().width===0`),'Second Back returns to chats');
   for(let i=0;i<4;i++)await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
   await waitUntil(()=>evaluate(`document.querySelector('[aria-label="Open My Profile"]')?.getClientRects().length>0`),'Repeated system Back remains on home');
-  await evaluate(`Array.from(document.querySelectorAll('button[aria-label="Exit PAKSAP"]')).find(b=>b.getClientRects().length).click()`);
+  await evaluate(`document.querySelector('[aria-label="Workspace menu"]').click()`);
+  await waitUntil(()=>evaluate(`document.querySelector('[role="menu"]')?.textContent.includes('My Paksap ID')&&!!document.querySelector('[role="menuitem"][aria-label="Exit PAKSAP"]')`),'Exit and ID available from workspace menu');
+  await evaluate(`document.querySelector('[role="menuitem"][aria-label="Exit PAKSAP"]').click()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[role="dialog"][aria-label="Exit PAKSAP"]')`),'Explicit exit requires confirmation');
   await evaluate(`window.dispatchEvent(new Event('paksap:navigate-back'))`);
   await waitUntil(()=>evaluate(`!document.querySelector('[role="dialog"][aria-label="Exit PAKSAP"]')`),'Back cancels explicit exit');
