@@ -52,13 +52,13 @@ export function useSocialFeatures(options:Options){
   const startFix=async()=>{
     const scope=ownerRef.current,position=await getCurrentFix();
     if(!scope||scope!==ownerRef.current)throw Error('The account or lock state changed.');
-    fixRef.current=position;setFix(position);return position;
+    fixRef.current=position;setFix(position);setNow(Date.now());return position;
   };
-  const sendFix=(peer:string,scope:'profile'|'chat',position:GeoFix)=>{
+  const sendFix=(peer:string,scope:'profile'|'chat',position:GeoFix,requested=false)=>{
     const account=ownerRef.current;
     const guard=()=>document.visibilityState==='visible'&&account===ownerRef.current&&readyRef.current===account&&eligible(peer)&&(scope==='profile'?cacheRef.current.enabled:!!sharesRef.current[peer]&&sharesRef.current[peer].until>Date.now());
     if(!guard())return;
-    const key=peer+':'+scope,now=Date.now();if(now-(lastSent.current[key]||0)<16000)return;
+    const key=peer+':'+scope,now=Date.now();if(now-(lastSent.current[key]||0)<(requested?3000:16000))return;
     lastSent.current[key]=now;void send(peer,{kind:'location',scope,fix:position},guard);
   };
   const publishFix=(position:GeoFix)=>{
@@ -212,7 +212,8 @@ export function useSocialFeatures(options:Options){
     }finally{checking.current=false;}
   };
   const checkFilesRef=useRef(checkStatusFiles);checkFilesRef.current=checkStatusFiles;
-  useEffect(()=>{if(!isReady)return;const timer=window.setInterval(()=>void checkFilesRef.current().catch(()=>{}),3000);void checkFilesRef.current().catch(()=>{});return()=>clearInterval(timer);},[isReady,owner]);
+  const pendingAttachments=isReady&&Object.entries(cache.statuses).some(([peer,s])=>peer!==owner&&eligible(peer)&&s.attachment&&fileProgress[peer+':'+s.attachment.fileId]!==s.attachment.chunkCount);
+  useEffect(()=>{if(!pendingAttachments)return;const timer=window.setInterval(()=>void checkFilesRef.current().catch(()=>{}),3000);void checkFilesRef.current().catch(()=>{});return()=>clearInterval(timer);},[pendingAttachments,owner]);
   const downloadStatusFile=(peer:string,status:StatusUpdate,onProgress?:(percent:number)=>void)=>{
     const account=ownerRef.current,manifest=status.attachment;
     if(!manifest||!account||peer!==account&&!eligible(peer)||cacheRef.current.statuses[peer]?.attachment?.fileId!==manifest.fileId)return Promise.resolve({ok:false,error:'This update is no longer available.'});
@@ -223,6 +224,7 @@ export function useSocialFeatures(options:Options){
   onPacketRef.current=(account,peer,p)=>{
     if(account!==ownerRef.current||readyRef.current!==account||!eligible(peer))return;
     if(p.kind==='location'||p.kind==='location_stop'){
+      setNow(Date.now());
       setRemote(old=>{const entry=old[peer]||{},key=p.scope==='profile'?'profileAt':'chatAt',at=p.kind==='location'?p.fix.at:p.at;
         if(at<=(entry[key]||0))return old;
         return {...old,[peer]:{...entry,[key]:at,[p.scope]:p.kind==='location'?p.fix:undefined}};
@@ -240,6 +242,10 @@ export function useSocialFeatures(options:Options){
       const active=outbound.current,key=peer+':'+manifest.fileId;active.add(key);
       const guard=()=>account===ownerRef.current&&readyRef.current===account&&eligible(peer)&&cacheRef.current.statuses[account]?.revision===p.revision&&cacheRef.current.statuses[account]?.attachment?.fileId===p.fileId;
       void opts.current.transmitStatusFile(peer,manifest,p.next,guard).catch(()=>false).finally(()=>active.delete(key));return;
+    }
+    if(p.kind==='location_query'){
+      const f=freshFix(fixRef.current);if(f&&cacheRef.current.enabled)sendFix(peer,'profile',f,true);
+      return;
     }
     if(p.kind==='status_sync'){
       const status=cacheRef.current.statuses[account];if(status)void send(peer,{kind:'status',status});
@@ -274,23 +280,29 @@ export function useSocialFeatures(options:Options){
     document.addEventListener('visibilitychange',visible);
     return()=>{cancelled=true;clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
   },[watching,owner]);
+  const activeClock=isReady&&(cache.enabled||Object.keys(shares).length>0||Object.keys(requests).length>0||Object.values(remote).some(r=>!!r.profile||!!r.chat));
   useEffect(()=>{
-    if(!isReady)return;
+    if(!activeClock)return;
     const tick=()=>{
       const t=Date.now();setNow(t);
+      setRemote(old=>{let changed=false;const next={...old};for(const [peer,r] of Object.entries(old)){
+        const profile=freshFix(r.profile,t),chat=freshFix(r.chat,t);
+        if(profile!==r.profile||chat!==r.chat){next[peer]={...r,profile,chat};changed=true;}
+      }return changed?next:old;});
       for(const [peer,share] of Object.entries(sharesRef.current))if(share.until<=t||!eligible(peer))stopChatSharing(peer);
       const active=Object.fromEntries(Object.entries(requestsRef.current).filter(([peer,r])=>t-r.at<=REQUEST_TTL&&eligible(peer)));
       if(Object.keys(active).length!==Object.keys(requestsRef.current).length)updateRequests(active);
     };
-    const timer=window.setInterval(tick,5000);tick();return()=>clearInterval(timer);
-  },[isReady,owner]);
+    const timer=window.setInterval(tick,5000);const visible=()=>{if(document.visibilityState==='visible')tick();};document.addEventListener('visibilitychange',visible);tick();return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+  },[activeClock,owner]);
+  const refreshProfileLocation=(peer:string)=>{if(readyRef.current===ownerRef.current&&eligible(peer))void send(peer,{kind:'location_query',at:Date.now()});};
   const sync=()=>{
     const account=ownerRef.current;if(!account||readyRef.current!==account)return;
     for(const peer of eligiblePeers())if((opts.current.presence[peer]?.online||opts.current.presence[peer]?.hidden))void send(peer,{kind:'status_sync',at:Date.now()});
   };
   const onlineKey=options.contacts.filter(c=>confirmed(c,options.blocked)&&(options.presence[c.contactUid]?.online||options.presence[c.contactUid]?.hidden)).map(c=>c.contactUid).sort().join('|');
   useEffect(()=>{if(!isReady)return;sync();const timer=window.setInterval(sync,90000);return()=>clearInterval(timer);},[isReady,onlineKey,owner]);
-  return {ready:isReady,enabled:isReady&&cache.enabled,fix:isReady?freshFix(fix,now):undefined,notice,setNotice,now,shares:isReady?shares:{},requests:isReady?requests:{},setProfileSharing,startChatSharing,stopChatSharing,requestMutual,replyMutual,cancelMutual,publishStatus,clearStatus,sync,ownStatus:isReady?cache.statuses[owner]:undefined,owner,prepareProgress,fileProgress,fileErrors,downloadStatusFile,retryStatusFile:(peer:string)=>void checkFilesRef.current(peer).catch(()=>{}),
+  return {ready:isReady,enabled:isReady&&cache.enabled,fix:isReady?freshFix(fix,now):undefined,notice,setNotice,now,shares:isReady?shares:{},requests:isReady?requests:{},setProfileSharing,startChatSharing,stopChatSharing,requestMutual,replyMutual,cancelMutual,refreshProfileLocation,publishStatus,clearStatus,sync,ownStatus:isReady?cache.statuses[owner]:undefined,owner,prepareProgress,fileProgress,fileErrors,downloadStatusFile,retryStatusFile:(peer:string)=>void checkFilesRef.current(peer).catch(()=>{}),
     statuses:isReady?Object.entries(cache.statuses).filter(([peer,s])=>peer!==owner&&eligible(peer)&&(s.text||s.photo||s.attachment)):[],
     remoteLocation:(peer:string,scope:'profile'|'chat')=>isReady&&eligible(peer)?freshFix(remote[peer]?.[scope],now):undefined,
     canShare:(peer:string)=>isReady&&eligible(peer)};

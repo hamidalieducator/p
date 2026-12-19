@@ -13,14 +13,18 @@ const browsers=[];const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=30000){const end=Date.now()+timeout;while(Date.now()<end){try{const v=await fn();if(v)return v}catch{}await sleep(200);}throw Error('Timed out: '+label);}
 function check(ok,label){if(!ok)throw Error(label);console.log(label+': PASS');}
 async function launch(name,lat,lon){
- const profile=join(tmp,name),proc=spawn(chrome,['--headless=new','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--disable-dev-shm-usage','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,...(process.getuid?.()===0?['--no-sandbox']:[]),'about:blank'],{stdio:'ignore'});
+ const profile=join(tmp,name),proc=spawn(chrome,['--headless=new','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--disable-dev-shm-usage','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,...(process.env.PAKSAP_TEST_MAP_PROXY?['--proxy-server='+process.env.PAKSAP_TEST_MAP_PROXY,'--proxy-bypass-list=localhost;127.0.0.1']:[]),...(process.getuid?.()===0?['--no-sandbox']:[]),'about:blank'],{stdio:'ignore'});
  const entry={proc};browsers.push(entry);
  const port=await until(()=>readFileSync(join(profile,'DevToolsActivePort'),'utf8').split('\n')[0],name+' browser ready');
  const tabs=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();const socket=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);entry.socket=socket;await once(socket,'open');
  let id=0;const pending=new Map();socket.on('message',raw=>{const m=JSON.parse(raw.toString()),fn=pending.get(m.id);if(fn){pending.delete(m.id);fn(m)}});
  const send=(method,params={})=>new Promise((resolve,reject)=>{const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error(method+' timed out'))},30000);pending.set(key,m=>{clearTimeout(timer);m.error?reject(Error(m.error.message)):resolve(m.result)});socket.send(JSON.stringify({id:key,method,params}));});
  const evalIn=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
- await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+ await send('Page.enable');
+ // This fixture deliberately exercises encrypted online-only fallback and its
+ // throttled resumable file transfer. Native WebRTC has separate tests.
+ await send('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window, "RTCPeerConnection", {value:undefined, configurable:true});'});
+ await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
  await send('Emulation.setGeolocationOverride',{latitude:lat,longitude:lon,accuracy:12});
  return {send,eval:evalIn};
 }
@@ -58,6 +62,7 @@ try {
    check(good,'Updates layout at '+width+' px');await click(a,'[data-nav=chats]');
  }
  await a.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+ if(process.env.PAKSAP_TEST_LOCATION_ONLY!=='1'){
  await click(a,'[data-nav=updates]');await click(b,'[data-nav=updates]');
  await a.eval(`(()=>{let el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'Hello from Alpha!');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
  await textClick(a,'Publish update');await until(()=>has(a,'Hello from Alpha!'),'own saved update');await until(()=>has(b,'Hello from Alpha!'),'received update');
@@ -87,24 +92,44 @@ try {
  console.log('Interrupted status transfer resumed: PASS');
  check(await b.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),f=await import('/src/services/paksapFileTransfer.ts'),s=await import('/src/services/statusFiles.ts'),u=await a.restoreOwnedUser(),id='owned-vault:social:'+u.uid,rows=await h.readLocalMessages(id,u.uid),[peer,status]=Object.entries(rows[0].payload.statuses).find(([p,v])=>v.attachment?.name==='test-movie.mp4'),m=s.statusLocalManifest(status.attachment,u.uid,peer);let total=0,valid=true;for await(const bytes of f.decryptedFileChunks(m)){for(let i=0;i<bytes.length;i++){const absolute=total+i;if(bytes[i]!== (absolute===0?31:absolute===21*1024*1024-1?99:47))valid=false;}total+=bytes.length;}return total===21*1024*1024&&valid;})()`),'21 MiB recipient bytes match original');
  await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload after large file');await click(b,'[data-nav=updates]');await until(()=>has(b,'Original file saved privately in Paksap'),'Status attachment stays cached after reload');console.log('Large attachment persisted offline: PASS');
+ }
  await click(a,'[data-nav=settings]');await until(()=>a.eval('!!document.querySelector("[aria-label=\\"Live location privacy\\"] [role=switch]")'),'location settings');
  await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>has(a,'Your live profile location'),'own location');
  await click(b,'[data-nav=chats]');await until(()=>b.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.includes('Alpha Fixture'))`),'contact list');
  await b.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Alpha Fixture')).click()`);
  await click(b,'[aria-label="Open contact info"]');await until(()=>has(b,"Alpha Fixture's live profile location"),'peer profile fix');
  console.log('Opt-in live profile location received: PASS');
+ check(await b.eval('!document.querySelector("iframe[src*=google]")'),'No map-provider request before opening location');
+ await click(b,'.ps-location-card .ps-map-link');await until(()=>b.eval('!!document.querySelector(".ps-google-map-dialog[open] iframe")'),'in-app Google Maps opened');
+ check(await b.eval(`(()=>{const frame=document.querySelector('.ps-google-map-dialog iframe'),url=new URL(frame.src);return url.hostname==='www.google.com'&&url.searchParams.get('q')==='33.565000,73.010000'&&url.searchParams.get('output')==='embed'&&!frame.sandbox.contains('allow-top-navigation')})()`),'Google Maps receives only the shared coordinates');
+ for(const width of [280,320,390,768,960,1440]){
+   await b.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+   check(await b.eval(`(()=>{const dialog=document.querySelector('.ps-google-map-dialog'),frame=dialog.querySelector('iframe'),d=dialog.getBoundingClientRect(),f=frame.getBoundingClientRect();return d.left>=0&&d.right<=innerWidth+1&&d.top>=0&&d.bottom<=innerHeight+1&&dialog.scrollWidth<=dialog.clientWidth+1&&f.width>=200&&f.height>=200})()`),'Google Maps responsive dialog '+width+' px');
+ }
+ await b.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+ const tree=await b.send('Page.getFrameTree');console.log('Map frame navigation observed:',JSON.stringify(tree.frameTree.childFrames?.map(f=>({url:f.frame.url.startsWith('https://www.google.com/maps')?'Google Maps':f.frame.url.split(':')[0]}))||[]));
+ await b.eval(`(function(){window.__mapFrame=document.querySelector('.ps-google-map-dialog iframe');return true})()`);await sleep(6000);
+ check(await b.eval(`window.__mapFrame===document.querySelector('.ps-google-map-dialog iframe')`),'Stationary map stays mounted across live clock updates');
+ await a.send('Emulation.setGeolocationOverride',{latitude:33.575,longitude:73.018,accuracy:12});
+ await until(()=>b.eval(`new URL(document.querySelector('.ps-google-map-dialog iframe').src).searchParams.get('q')==='33.575000,73.018000'`),'moving live location refreshes map',40000);
+ console.log('Live Google Maps position updates: PASS');
  await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>b.eval(`!document.body.textContent.includes("Alpha Fixture's live profile location")`),'profile stop removes fix');
+ check(await b.eval('!document.querySelector(".ps-google-map-dialog")'),'Revoking sharing closes the map and removes the frame');
  console.log('Profile sharing revocation: PASS');
  await click(b,'[aria-label="Close contact info"]');await click(a,'[data-nav=chats]');
  await a.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Beta Fixture')).click()`);
  await click(a,'button[aria-label="Location sharing"]');await textClick(a,'Current location');
  await until(()=>b.eval('!!document.querySelector(".ps-location-card") && document.body.textContent.includes("Current location")'),'current location in chat');
  console.log('Current location encrypted chat delivery: PASS');
+ await click(b,'.ps-location-card .ps-map-link');await until(()=>b.eval('!!document.querySelector(".ps-google-map-dialog[open]")'),'chat map displayed');
+ await click(b,'[aria-label="Close Google Maps"]');check(await b.eval('!document.querySelector(".ps-google-map-dialog")'),'Close map returns to chat');
  await textClick(a,'Request mutual location');await until(()=>has(b,'Accept & share'),'mutual request');
  check(!(await has(b,"Alpha Fixture's live chat location")),'No live position before consent');
  await textClick(b,'Accept & share');await until(()=>has(a,"Beta Fixture's live chat location"),'requester receives peer fix');
  await until(()=>has(b,"Alpha Fixture's live chat location"),'recipient receives peer fix');
- check(await a.eval('!!document.querySelector(".ps-relative-map")'),'Both positions in private relative map');
+ check(await a.eval('!!document.querySelector(".ps-relative-map")'),'Mutual share retains relative distance');
+ await click(a,'.ps-chat-location-panel .ps-location-card .ps-map-link');await until(()=>a.eval('!!document.querySelector(".ps-google-map-tabs")'),'Mutual Google Maps location selector');await textClick(a,'You');
+ await until(()=>a.eval(`new URL(document.querySelector('.ps-google-map-dialog iframe').src).searchParams.get('q')==='33.575000,73.018000'`),'Own position in same map dialog');await click(a,'[aria-label="Close Google Maps"]');console.log('Both participants viewable in Google Maps: PASS');
  await textClick(a,'Stop live sharing');await until(()=>b.eval(`!document.body.textContent.includes("Alpha Fixture's live chat location")`),'one-to-one location stopped');
  await textClick(b,'Stop live sharing');console.log('Mutual consent and independent revocation: PASS');
  check(await a.eval(`(async()=>{const api=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),u=await api.restoreOwnedUser(),rows=await h.readLocalOwnerRecords(u.uid);return !rows.some(r=>r.payload?.envelope?.msgType==='social_update')})()`),'No live coordinates stored in durable chat history');

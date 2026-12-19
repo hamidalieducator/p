@@ -14,6 +14,7 @@ export type SocialPacket=
   | {kind:'location_request'|'location_accept'|'location_decline';id:string;at:number}
   | {kind:'status';status:StatusUpdate}
   | {kind:'status_sync';at:number}
+  | {kind:'location_query';at:number}
   | {kind:'status_file_request';fileId:string;revision:number;next:number;at:number};
 const validTime=(n:unknown,now:number,ttl:number):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0&&n<=now+30_000&&n>=now-ttl;
 const scope=(value:unknown):value is 'profile'|'chat'=>value==='profile'||value==='chat';
@@ -39,7 +40,7 @@ export function parseSocialPacket(plaintext:string,now=Date.now()):SocialPacket|
         return typeof p.id==='string'&&/^[a-f0-9-]{36}$/i.test(p.id)&&validTime(p.at,now,REQUEST_TTL)?{kind:p.kind,id:p.id,at:p.at}:null;
       case 'status':return validStatus(p.status)&&p.status.revision<=now+300_000&&p.status.createdAt<=now+300_000?{kind:'status',status:{revision:p.status.revision,createdAt:p.status.createdAt,text:p.status.text,photo:p.status.photo,...(p.status.attachment?{attachment:p.status.attachment}:{})}}:null;
       case 'status_file_request':return typeof p.fileId==='string'&&/^[A-Za-z0-9_-]{20,32}$/.test(p.fileId)&&Number.isSafeInteger(p.revision)&&p.revision>0&&Number.isSafeInteger(p.next)&&p.next>=0&&p.next<MAX_FILE_CHUNKS&&validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:p.kind,fileId:p.fileId,revision:p.revision,next:p.next,at:p.at}:null;
-      case 'status_sync':return validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:'status_sync',at:p.at}:null;
+      case 'location_query':case 'status_sync':return validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:p.kind,at:p.at}:null;
       default:return null;
     }
   }catch{return null;}
@@ -50,11 +51,27 @@ export function fixFromPosition(p:GeolocationPosition):GeoFix{
   const fix={latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,at:Math.floor(p.timestamp)};
   if(!validFix(fix))throw Error('The device returned an invalid location.');return fix;
 }
+let pendingFix:Promise<GeoFix>|undefined;
 export function getCurrentFix():Promise<GeoFix>{
   if(!navigator.geolocation)return Promise.reject(Error('Location is not available on this device.'));
-  return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(p=>{try{resolve(fixFromPosition(p));}catch(e){reject(e);}},e=>reject(Error(e.code===1?'Location permission is not granted.':e.code===3?'Location timed out. Try again outdoors.':'Location is currently unavailable.')),{enableHighAccuracy:true,timeout:18000,maximumAge:0}));
+  // Concurrent location actions share one permission/fix request, rather than
+  // starting competing high-accuracy acquisition operations on mobile.
+  if(pendingFix)return pendingFix;
+  const request=new Promise<GeoFix>((resolve,reject)=>navigator.geolocation.getCurrentPosition(p=>{try{resolve(fixFromPosition(p));}catch(e){reject(e);}},e=>reject(Error(e.code===1?'Location permission is not granted.':e.code===3?'Location timed out. Try again outdoors.':'Location is currently unavailable.')),{enableHighAccuracy:true,timeout:18000,maximumAge:0}));
+  pendingFix=request;
+  void request.finally(()=>{if(pendingFix===request)pendingFix=undefined;}).catch(()=>{});
+  return request;
 }
-export function mapsUrl(f:GeoFix){return 'https://www.openstreetmap.org/?mlat='+f.latitude.toFixed(6)+'&mlon='+f.longitude.toFixed(6)+'#map=16/'+f.latitude.toFixed(6)+'/'+f.longitude.toFixed(6);}
+/** Google Maps URLs never include names, account IDs or other app metadata. */
+function mapCoordinates(f:GeoFix){if(!validFix(f))throw Error('Invalid map coordinates.');return f.latitude.toFixed(6)+','+f.longitude.toFixed(6);}
+export function mapsUrl(f:GeoFix){return 'https://www.google.com/maps/search/?'+new URLSearchParams({api:'1',query:mapCoordinates(f)});}
+export function googleMapsEmbedUrl(f:GeoFix,key=''){
+  const q=mapCoordinates(f);
+  // With a domain-restricted public key, use the official Google Maps Embed
+  // API. Without one, use Google's consumer-share map embed (best effort).
+  if(key.trim())return 'https://www.google.com/maps/embed/v1/place?'+new URLSearchParams({key:key.trim(),q,zoom:'16'});
+  return 'https://www.google.com/maps?'+new URLSearchParams({q,z:'16',output:'embed'});
+}
 export const CURRENT_LOCATION_PREFIX='PAKSAP_LOCATION_V1:';
 export function currentLocationText(f:GeoFix){return CURRENT_LOCATION_PREFIX+JSON.stringify(f);}
 export function parseCurrentLocation(text:string):GeoFix|null{

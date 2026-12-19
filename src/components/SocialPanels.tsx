@@ -3,44 +3,38 @@ import {MapPin,Download,File,Paperclip,Trash2,Users,Link2,Check,Clock} from './P
 import {MonogramAvatar} from './MonogramAvatar';
 import type {SocialFeatures} from '../hooks/useSocialFeatures';
 import type {ContactEntry} from '../types/paksap';
-import {distanceMeters,getCurrentFix,mapsUrl,currentLocationText,type GeoFix,type StatusUpdate} from '../services/socialProtocol';
+import {distanceMeters,getCurrentFix,currentLocationText,type GeoFix,type StatusUpdate} from '../services/socialProtocol';
 import {downloadEncryptedFile} from '../services/paksapFileTransfer';
+import {GoogleLocationMap} from './GoogleLocationMap';
 import {statusLocalManifest} from '../services/statusFiles';
 const formatBytes=(size:number)=>{const units=['B','KB','MB','GB','TB','PB'];const n=Math.min(units.length-1,Math.max(0,Math.floor(Math.log(Math.max(1,size))/Math.log(1024))));return (size/1024**n).toLocaleString(undefined,{maximumFractionDigits:n?2:0})+' '+units[n];};
 
 const age=(at:number)=>Math.max(0,Math.floor((Date.now()-at)/1000));
-export function LocationCard({fix,title='Shared location',live=false}:{fix:GeoFix;title?:string;live?:boolean}){
+export function LocationCard({fix,title='Shared location',live=false,comparison}:{fix:GeoFix;title?:string;live?:boolean;comparison?:{fix:GeoFix;title:string}}){
+  const [open,setOpen]=useState(false);
   return <div className="ps-location-card">
     <div className="ps-location-marker"><MapPin size={23}/></div>
     <div className="min-w-0 flex-1"><strong>{title}</strong><p className="text-xs text-[var(--ps-muted)]">{live?'Updated '+age(fix.at)+'s ago':new Date(fix.at).toLocaleString()} · ±{Math.round(fix.accuracy)} m</p><p className="text-xs font-mono">{fix.latitude.toFixed(5)}, {fix.longitude.toFixed(5)}</p>
-      <a href={mapsUrl(fix)} target="_blank" rel="noopener noreferrer" className="ps-map-link" title="Open coordinates with OpenStreetMap (external website)">Open map ↗</a>
+      <button type="button" className="ps-map-link" aria-label={'View '+title+' in Google Maps'} onClick={event=>{event.stopPropagation();setOpen(true);}}><MapPin size={15}/> View on Google Maps</button>
     </div>
+    {open&&<GoogleLocationMap fix={fix} title={title} live={live} comparison={comparison} onClose={()=>setOpen(false)}/>}
   </div>;
 }
 function RelativeMap({own,peer,name}:{own:GeoFix;peer:GeoFix;name:string}){
   const distance=distanceMeters(own,peer);
-  const dx=((peer.longitude-own.longitude+540)%360-180)*Math.cos((own.latitude+peer.latitude)*Math.PI/360),dy=peer.latitude-own.latitude;
-  const angle=Math.atan2(dx,dy),r=distance<10?0:68;
-  const x=150+r*Math.sin(angle),y=100-r*Math.cos(angle);
-  return <div className="ps-relative-map"><svg viewBox="0 0 300 200" role="img" aria-label={'Private relative map of you and '+name}>
-    <g stroke="currentColor" strokeOpacity=".12">{[40,80,120,160,200,240,280].map(v=><path key={'x'+v} d={'M'+v+' 0V200'}/>)}{[20,60,100,140,180].map(v=><path key={'y'+v} d={'M0 '+v+'H300'}/>)}</g>
-    <circle cx="150" cy="100" r="68" fill="none" stroke="currentColor" strokeOpacity=".25" strokeDasharray="4 4"/>
-    <text x="150" y="19" textAnchor="middle" fontSize="12" fill="currentColor">N</text>
-    <line x1="150" y1="100" x2={x} y2={y} stroke="#2496e4" strokeWidth="2" strokeDasharray="5 4"/>
-    <circle cx="150" cy="100" r="10" fill="#1877da" stroke="white" strokeWidth="2"/><circle cx={x} cy={y} r="8" fill="#13a883" stroke="white" strokeWidth="2"/>
-    <text x="150" y="123" fontSize="11" fill="currentColor" textAnchor="middle">You</text>
-    <text x={x} y={y-15} fontSize="11" fill="currentColor" textAnchor="middle">{name.slice(0,15)}</text>
-  </svg><p className="text-center font-semibold text-sm">{distance<1000?Math.round(distance)+' m':(distance/1000).toFixed(2)+' km'} apart</p><p className="text-xs text-center text-[var(--ps-muted)]">Private relative view · not street navigation</p></div>;
+  return <div className="ps-relative-map"><div className="flex gap-2 items-center"><MapPin size={18}/><div><p className="font-semibold text-sm">{distance<1000?Math.round(distance)+' m':(distance/1000).toFixed(2)+' km'} apart</p><p className="text-xs text-[var(--ps-muted)]">You and {name} · straight-line distance. View either live position in Google Maps.</p></div></div></div>;
 }
 export function ContactLocationPanel({social,contact,sendCurrent,compact=false}:{social:SocialFeatures;contact:ContactEntry;sendCurrent?:(text:string)=>Promise<{ok:boolean;error?:string}>;compact?:boolean}){
   const peer=contact.contactUid,profile=social.remoteLocation(peer,'profile'),chat=social.remoteLocation(peer,'chat'),request=social.requests[peer],share=social.shares[peer];
   const [busy,setBusy]=useState(false),[status,setStatus]=useState('');
   const action=async(fn:()=>Promise<unknown>|unknown)=>{if(busy)return;setBusy(true);setStatus('');try{await fn();}catch(e){setStatus(e instanceof Error?e.message:'Could not complete location action.');}finally{setBusy(false);}};
-  if(!social.canShare(peer))return null;
+  const canShare=social.canShare(peer);
+  useEffect(()=>{if(canShare)social.refreshProfileLocation(peer);},[peer,canShare]);
+  if(!canShare)return null;
   return <section className={'ps-social-card '+(compact?'ps-social-compact':'')} aria-label="Location sharing">
     <div className="ps-social-heading"><MapPin size={21}/><div><h3>Location</h3><p>Private, encrypted &amp; permission-based</p></div></div>
-    {profile?<LocationCard fix={profile} title={contact.alias+"'s live profile location"} live/>:!compact&&<p className="text-sm text-[var(--ps-muted)]">No fresh live profile location. They may be offline, not sharing, or have location turned off.</p>}
-    {chat&&<LocationCard fix={chat} title={contact.alias+"'s live chat location"} live/>}
+    {profile?<LocationCard key={peer+':profile'} fix={profile} title={contact.alias+"'s live profile location"} live/>:!compact&&<p className="text-sm text-[var(--ps-muted)]">No fresh live profile location. They may be offline, not sharing, or have location turned off.</p>}
+    {chat&&<LocationCard key={peer+':chat'} fix={chat} title={contact.alias+"'s live chat location"} live comparison={share&&social.fix?{fix:social.fix,title:"Your live location"}:undefined}/>}
     {chat&&social.fix&&share&&<RelativeMap own={social.fix} peer={chat} name={contact.alias}/>}
     {request?.direction==='incoming'&&<div className="ps-social-request"><p className="text-sm font-semibold">{contact.alias} wants to share live locations with you.</p><p className="text-xs">Accept to share your position with each other for one hour while the app is active.</p><div className="flex flex-wrap gap-2"><button disabled={busy} className="ps-social-primary" onClick={()=>void action(()=>social.replyMutual(peer,true))}>Accept &amp; share</button><button disabled={busy} className="ps-social-secondary" onClick={()=>void action(()=>social.replyMutual(peer,false))}>Decline</button></div></div>}
     {request?.direction==='outgoing'&&<div className="ps-social-request flex flex-wrap items-center gap-2"><span className="text-sm flex-1">Waiting for consent · no location sent yet</span><button className="ps-social-secondary" onClick={()=>social.cancelMutual(peer)}>Cancel</button></div>}
@@ -51,14 +45,14 @@ export function ContactLocationPanel({social,contact,sendCurrent,compact=false}:
     </div>
     {share&&<p className="text-xs text-[var(--ps-accent)] font-semibold">Sharing · {Math.max(1,Math.ceil((share.until-social.now)/60000))} min remaining</p>}
     {(status||busy)&&<p role="status" className="text-xs text-[var(--ps-accent)]">{busy?'Waiting for the device…':status}</p>}
-    <p className="text-[11px] text-[var(--ps-muted)]">Live locations expire after 90 seconds without a fresh fix. Opening a map sends coordinates to the external map provider.</p>
+    <p className="text-[11px] text-[var(--ps-muted)]">Live locations expire after 90 seconds without a fresh fix. Opening a map sends the shared coordinates to Google Maps.</p>
   </section>;
 }
 export function LocationSettings({social,contactCount}:{social:SocialFeatures;contactCount:number}){
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   return <section className="ps-social-card" aria-label="Live location privacy">
     <div className="ps-social-heading"><MapPin size={23}/><div><h2>Live location</h2><p>Control who can find you</p></div></div>
-    <label className="ps-switch-row"><span><strong>Show live location to confirmed contacts</strong><small>Off by default. Shares only while this device is active and location permission is allowed. Contacts may save what they see.</small></span><input type="checkbox" role="switch" checked={social.enabled} disabled={busy||!social.ready} onChange={async e=>{const next=e.target.checked;setBusy(true);setError('');try{await social.setProfileSharing(next);}catch(err){setError(err instanceof Error?err.message:'Could not update sharing.');}finally{setBusy(false);}}}/></label>
+    <label className="ps-switch-row"><span><strong>Show live location to confirmed contacts</strong><small>Off by default. Shares only while this device is active and location permission is allowed. Contacts may save what they see. Opening a shared location sends its coordinates to Google Maps.</small></span><input type="checkbox" role="switch" checked={social.enabled} disabled={busy||!social.ready} onChange={async e=>{const next=e.target.checked;setBusy(true);setError('');try{await social.setProfileSharing(next);}catch(err){setError(err instanceof Error?err.message:'Could not update sharing.');}finally{setBusy(false);}}}/></label>
     {social.enabled&&<><p className="ps-social-request text-sm">{social.fix?'Live location available':'Waiting for a fresh location fix'} · {contactCount} confirmed contacts</p>{social.fix&&<LocationCard fix={social.fix} title="Your live profile location" live/>}</>}
     {Object.entries(social.shares).map(([peer])=><button key={peer} className="ps-social-secondary" onClick={()=>social.stopChatSharing(peer)}>Stop individual live share</button>)}
     {(error||social.notice)&&<p role="status" className="text-sm text-[var(--ps-accent)]">{error||social.notice}</p>}
@@ -74,17 +68,17 @@ function StatusAttachment({social,status,peer,own}:{social:SocialFeatures;status
   const manifest=status.attachment!;
   const key=peer+':'+manifest.fileId,next=own?manifest.chunkCount:(social.fileProgress[key]||0),complete=next===manifest.chunkCount;
   const loaded=Math.min(manifest.size,next*manifest.chunkSize),percent=Math.floor(loaded/manifest.size*100);
-  const [preview,setPreview]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+  const [preview,setPreview]=useState(''),[previewRequested,setPreviewRequested]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const image=/^image\/(jpeg|png|gif|webp|avif)$/i.test(manifest.mimeType),video=/^video\/(mp4|webm|ogg|quicktime)$/i.test(manifest.mimeType),audio=/^audio\/(mpeg|mp4|ogg|wav|webm|aac)$/i.test(manifest.mimeType);
   // Small, safe media types can be played/viewed locally. Huge media stays in
   // encrypted chunks and is exported through the streaming download flow.
   useEffect(()=>{
     setPreview('');setNotice('');let stopped=false,url='';
-    if(complete&&manifest.size<=32*1024*1024&&(image||video||audio)&&!status.photo){
-      void downloadEncryptedFile(statusLocalManifest(manifest,social.owner,peer)).then(blob=>{if(!blob||stopped)return;url=URL.createObjectURL(blob);setPreview(url);}).catch(()=>{});
+    if(previewRequested&&complete&&manifest.size<=32*1024*1024&&(image||video||audio)&&!status.photo){
+      void downloadEncryptedFile(statusLocalManifest(manifest,social.owner,peer)).then(blob=>{if(!blob||stopped)return;url=URL.createObjectURL(blob);setPreview(url);}).catch(()=>{if(!stopped){setPreviewRequested(false);setNotice("Preview unavailable. Save the original file instead.");}});
     }
     return()=>{stopped=true;if(url)URL.revokeObjectURL(url);};
-  },[complete,manifest.fileId,social.owner,peer]);
+  },[complete,manifest.fileId,social.owner,peer,previewRequested]);
   const save=async()=>{setBusy(true);setNotice('');try{
     const result=await social.downloadStatusFile(peer,status,p=>setNotice('Saving · '+p+'%'));
     setNotice(result.ok?'Download started.':result.error||'Could not save file.');
@@ -95,7 +89,7 @@ function StatusAttachment({social,status,peer,own}:{social:SocialFeatures;status
     {preview&&audio&&<audio className="w-full" src={preview} controls preload="metadata"/>}
     <div className="flex items-center gap-3 min-w-0"><div className="ps-status-file-icon"><File size={22}/></div><div className="min-w-0 flex-1"><p className="font-semibold break-all text-sm">{manifest.name}</p><p className="text-xs text-[var(--ps-muted)]">{formatBytes(manifest.size)} · {manifest.mimeType||'File'}</p></div></div>
     {!complete&&<><progress className="ps-status-progress" value={loaded} max={manifest.size} aria-label="Status file download progress"/><p className="text-xs text-[var(--ps-muted)]">{formatBytes(loaded)} of {formatBytes(manifest.size)} · {percent}% · {social.fileErrors[key]||'Receiving when both devices are online'}</p></>}
-    <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs text-[var(--ps-muted)]">{complete?'Original file saved privately in Paksap':'Private transfer · resumes automatically'}</span>{complete?<button className="ps-social-secondary" disabled={busy} onClick={()=>void save()}><Download size={16}/> {busy?'Saving…':'Save to device'}</button>:<button className="ps-social-secondary" onClick={()=>social.retryStatusFile(peer)}>Retry transfer</button>}</div>
+    <div className="flex flex-wrap items-center justify-between gap-2">{complete&&!status.photo&&!previewRequested&&manifest.size<=32*1024*1024&&(image||video||audio)&&<button type="button" className="ps-social-secondary" onClick={()=>setPreviewRequested(true)}>Preview</button>}<span className="text-xs text-[var(--ps-muted)]">{complete?'Original file saved privately in Paksap':'Private transfer · resumes automatically'}</span>{complete?<button className="ps-social-secondary" disabled={busy} onClick={()=>void save()}><Download size={16}/> {busy?'Saving…':'Save to device'}</button>:<button className="ps-social-secondary" onClick={()=>social.retryStatusFile(peer)}>Retry transfer</button>}</div>
     {notice&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice}</p>}
   </div>;
 }

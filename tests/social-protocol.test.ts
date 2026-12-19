@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SOCIAL_PREFIX,parseSocialPacket,parseCurrentLocation,currentLocationText,freshFix,distanceMeters,newerStatus,mapsUrl,socialBinding,LIVE_LOCATION_TTL,type GeoFix} from '../src/services/socialProtocol';
+import {SOCIAL_PREFIX,parseSocialPacket,parseCurrentLocation,currentLocationText,freshFix,distanceMeters,newerStatus,mapsUrl,googleMapsEmbedUrl,getCurrentFix,socialBinding,LIVE_LOCATION_TTL,type GeoFix} from '../src/services/socialProtocol';
 import {canRelayEnvelope} from '../src/services/liveDelivery';
 import {generateIdentityBundle,encryptMessageForPeer,decryptMessageEnvelope} from '../src/crypto/paksapCrypto';
 const now=Date.now(),fix:GeoFix={latitude:33.5651,longitude:73.0169,accuracy:12,at:now};
@@ -11,11 +11,17 @@ test('live location needs a bounded, fresh fix; invalid or stale coordinates fai
   assert.equal(freshFix(fix,now+LIVE_LOCATION_TTL+1),undefined);
   assert.equal(parseSocialPacket(packet({kind:'location',scope:'everyone',fix}),now),null);
   assert.equal(parseSocialPacket(packet({kind:'location_stop',scope:'chat',at:now}),now)?.kind,'location_stop');
+  assert.equal(parseSocialPacket(packet({kind:'location_query',at:now}),now)?.kind,'location_query');
+  assert.equal(parseSocialPacket(packet({kind:'location_query',at:now-120001}),now),null);
 });
 test('current location is intentionally persistent in a chat and map URL is strict',()=>{
   assert.deepEqual(parseCurrentLocation(currentLocationText(fix)),fix);
   assert.equal(parseCurrentLocation(currentLocationText({...fix,latitude:99})),null);
-  assert.equal(new URL(mapsUrl(fix)).origin,'https://www.openstreetmap.org');
+  assert.equal(new URL(mapsUrl(fix)).origin,'https://www.google.com');
+  assert.equal(new URL(mapsUrl(fix)).searchParams.get('query'),'33.565100,73.016900');
+  const embedded=new URL(googleMapsEmbedUrl(fix));assert.equal(embedded.origin,'https://www.google.com');assert.equal(embedded.searchParams.get('output'),'embed');assert.equal(embedded.searchParams.get('q'),'33.565100,73.016900');
+  const keyed=new URL(googleMapsEmbedUrl(fix,'public-test-key'));assert.equal(keyed.pathname,'/maps/embed/v1/place');assert.equal(keyed.searchParams.get('key'),'public-test-key');
+  assert.throws(()=>googleMapsEmbedUrl({...fix,latitude:91}));
   assert.equal(distanceMeters(fix,fix),0);
   assert.ok(distanceMeters(fix,{...fix,latitude:fix.latitude+.01})>1000);
 });
@@ -63,4 +69,13 @@ test('10 GiB movie status uses a compact manifest, authenticates chunks and isol
   const pull={kind:'status_file_request',fileId:manifest.fileId,revision:now,next:index,at:now};
   assert.deepEqual(parseSocialPacket(packet(pull),now),pull);assert.equal(parseSocialPacket(packet({...pull,next:-1}),now),null);
   assert.equal(parseSocialPacket(packet({kind:'status',status:{...status,attachment:local}}),now),null);
+});
+
+
+test('concurrent foreground location actions share one device acquisition',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'navigator');let calls=0,resolvePosition:PositionCallback|undefined;
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition(success:PositionCallback){calls++;resolvePosition=success;}}}});
+  try{const first=getCurrentFix(),second=getCurrentFix();assert.equal(first,second);assert.equal(calls,1);resolvePosition!({coords:fix,timestamp:fix.at} as unknown as GeolocationPosition);assert.deepEqual(await first,fix);await second;
+    const third=getCurrentFix();assert.equal(calls,2);resolvePosition!({coords:fix,timestamp:fix.at} as unknown as GeolocationPosition);await third;
+  }finally{if(previous)Object.defineProperty(globalThis,'navigator',previous);else Reflect.deleteProperty(globalThis,'navigator');}
 });

@@ -86,6 +86,12 @@ test('native permission handling is explicit, scoped to the trusted app and leas
   assert.match(main,/onGeolocationPermissionsShowPrompt/);
   assert.match(main,/trusted\(Uri.parse\(origin\)\)/);
   assert.match(windows,/CoreWebView2PermissionKind.Geolocation/);
+  // Never allow Google HTML to run in the authenticated, bridge-bearing view.
+  assert.match(main,/if \(!request.isForMainFrame\(\)\) return !trusted\(request.getUrl\(\)\)/);
+  assert.match(main,/WebView isolated=new WebView\(this\)/);
+  assert.match(main,/isolated\.setWebViewClient/);
+  assert.doesNotMatch(main,/isolated\.addJavascriptInterface/);
+  assert.match(windows,/mapUri.Host == "www.google.com"/);
   assert.match(main,/ACTION_APPLICATION_DETAILS_SETTINGS/);
   assert.match(main,/if\(!foreground\|\|!trustedPage\)return "unavailable"/);
   assert.match(main,/trusted\(request.getOrigin\(\)\)/);

@@ -52,12 +52,12 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.NavigationStarting += (_, _) => { ongoingCall = null; };
             Browser.CoreWebView2.NewWindowRequested += (_, args) => {
                 // Google consent must occur in the user's normal, trusted browser.
-                // Only the explicitly clicked Drive help link is routed here.
-                if (args.IsUserInitiated && (args.Uri == "https://drive.google.com/drive/my-drive" || (Uri.TryCreate(args.Uri, UriKind.Absolute, out var mapUri) && mapUri.Scheme == "https" && mapUri.Host == "www.openstreetmap.org")))
+                // Only explicitly clicked Drive and Google Maps links are routed here.
+                if (args.IsUserInitiated && (args.Uri == "https://drive.google.com/drive/my-drive" || (Uri.TryCreate(args.Uri, UriKind.Absolute, out var mapUri) && mapUri.Scheme == "https" && mapUri.Host == "www.google.com" && mapUri.AbsolutePath.StartsWith("/maps/", StringComparison.Ordinal))))
                 {
                     args.Handled = true;
                     try { Process.Start(new ProcessStartInfo(args.Uri) { UseShellExecute = true }); }
-                    catch { MessageBox.Show(this, "Open Google Drive in your browser, then choose the downloaded file in PAKSAP."); }
+                    catch { MessageBox.Show(this, "Open this Google link in your normal browser."); }
                 }
             };
             ServerAddress.Text = "https://paksap-production.up.railway.app";

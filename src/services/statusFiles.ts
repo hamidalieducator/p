@@ -28,11 +28,13 @@ export async function prepareStatusFile(file:File,author:string,guard:()=>boolea
   const conversationId=statusSourceConversation(author);
   const manifest=await createEncryptedFileManifest({file,conversationId,senderUid:author,recipientUid:'status',compact:true});
   try{
+    let lastProgress=-1;
     for(let index=0;index<manifest.chunkCount;index++){
       if(!guard())throw Error('Update preparation stopped because the account changed.');
       const data=encodeEncryptedChunk(await encryptFileChunk(file,manifest,index));
       await storeEncryptedFileChunk({conversationId,fileId:manifest.fileId,index,chunkCount:manifest.chunkCount,data});
-      onProgress?.(Math.round((index+1)/manifest.chunkCount*100));
+      const progress=Math.round((index+1)/manifest.chunkCount*100);
+      if(progress!==lastProgress){lastProgress=progress;onProgress?.(progress);}
     }
     return manifest;
   }catch(e){await deleteEncryptedFile(manifest).catch(()=>{});throw e;}

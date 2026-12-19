@@ -76,6 +76,9 @@ public class MainActivity extends Activity {
     private static final int MAX_BACKUP_BYTES=32*1024*1024;
     private byte[] pendingBackup;
     private WebView web;
+    private WebView mapWeb;
+    private AlertDialog mapDialog;
+    private String mapSession="",mapAddress="";
     private PermissionRequest mediaRequest;
     private ValueCallback<Uri[]> fileRequest;
     private OnBackInvokedCallback appBackCallback;
@@ -110,6 +113,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new LocalAlerts(),"PaksapAlerts");
         web.addJavascriptInterface(new DevicePermissions(),"PaksapPermissions");
         web.addJavascriptInterface(new AppNavigation(),"PaksapNavigation");
+        web.addJavascriptInterface(new MapBridge(),"PaksapMaps");
         web.addJavascriptInterface(new ScreenCaptureBridge(),"PaksapScreenCapture");
         web.addJavascriptInterface(new OngoingCallBridge(),"PaksapOngoingCall");
         if(Build.VERSION.SDK_INT>=33){
@@ -265,7 +269,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void clearCall(){runOnUiThread(()->getSystemService(NotificationManager.class).cancel(2));}
     }
     @Override protected void onResume(){super.onResume();foreground=true;getSystemService(NotificationManager.class).cancel(1);}
-    @Override protected void onPause(){foreground=false;super.onPause();}
+    @Override protected void onPause(){foreground=false;dismissMap();super.onPause();}
     /** Only pass an already encrypted PAKSAP archive to the system's explicit
      * Save document dialog. No passphrase, account token or cloud credential is accepted. */
     private final class BackupExport {
@@ -494,6 +498,52 @@ public class MainActivity extends Activity {
         catch (android.content.ActivityNotFoundException | SecurityException ignored) { moveTaskToBack(true); }
         finishAndRemoveTask();
     }
+    // Google Maps gets an isolated WebView with no PAKSAP JavascriptInterface.
+    // The authenticated chat WebView continues to reject all foreign frames.
+    private static boolean mapOrigin(Uri uri){
+        if(uri==null||!"https".equals(uri.getScheme())||uri.getUserInfo()!=null||(uri.getPort()!=-1&&uri.getPort()!=443))return false;
+        String host=uri.getHost(),path=uri.getPath();
+        return ("www.google.com".equals(host)||"maps.google.com".equals(host))&&path!=null&&("/maps".equals(path)||path.startsWith("/maps/"));
+    }
+    private static boolean mapCoordinates(double lat,double lng){return Double.isFinite(lat)&&Double.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180;}
+    private static String mapUrl(double lat,double lng){
+        return new Uri.Builder().scheme("https").authority("www.google.com").path("/maps").appendQueryParameter("q",String.format(java.util.Locale.US,"%.6f,%.6f",lat,lng)).appendQueryParameter("z","16").appendQueryParameter("output","embed").build().toString();
+    }
+    private void dismissMap(){if(mapDialog!=null)mapDialog.dismiss();}
+    private void showMap(String id,double lat,double lng){
+        if(!foreground||!screenCapturePage||web==null||isFinishing())return;
+        dismissMap();
+        WebView isolated=new WebView(this);mapWeb=isolated;mapSession=id;mapAddress=mapUrl(lat,lng);
+        WebSettings settings=isolated.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setGeolocationEnabled(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setSupportMultipleWindows(false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(isolated,false);
+        isolated.setWebViewClient(new WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return !mapOrigin(request.getUrl());}
+        });
+        isolated.setWebChromeClient(new WebChromeClient(){
+            @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
+            @Override public void onGeolocationPermissionsShowPrompt(String origin,GeolocationPermissions.Callback callback){callback.invoke(origin,false,false);}
+        });
+        isolated.setLayoutParams(new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,(int)(getResources().getDisplayMetrics().heightPixels*0.65)));
+        AlertDialog shown=new AlertDialog.Builder(this).setTitle("Google Maps").setView(isolated).setPositiveButton("Close",null).create();mapDialog=shown;
+        shown.setOnDismissListener(d->{
+            if(mapDialog==shown){mapDialog=null;mapWeb=null;mapSession="";mapAddress="";}
+            isolated.stopLoading();isolated.destroy();
+            if(web!=null&&screenCapturePage)web.evaluateJavascript("window.dispatchEvent(new CustomEvent('paksap:map-closed',{detail:'"+id+"'}))",null);
+        });
+        shown.show();if(shown.getWindow()!=null)shown.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        isolated.loadUrl(mapAddress);
+    }
+    private final class MapBridge {
+        @JavascriptInterface public boolean open(String id,double lat,double lng){
+            if(!foreground||!screenCapturePage||id==null||!id.matches("[a-f0-9-]{36}")||!mapCoordinates(lat,lng))return false;
+            runOnUiThread(()->showMap(id,lat,lng));return true;
+        }
+        @JavascriptInterface public boolean update(String id,double lat,double lng){
+            if(!screenCapturePage||!foreground||id==null||!mapCoordinates(lat,lng))return false;
+            runOnUiThread(()->{if(id.equals(mapSession)&&mapWeb!=null){String next=mapUrl(lat,lng);if(!next.equals(mapAddress)){mapAddress=next;mapWeb.loadUrl(next);}}});return true;
+        }
+        @JavascriptInterface public void close(String id){runOnUiThread(()->{if(id!=null&&id.equals(mapSession))dismissMap();});}
+    }
     /** Explicit exit only. The native confirmation ensures an accidental
      * bridge invocation cannot close the app or lose unsaved progress. */
     private final class AppNavigation {
@@ -505,12 +555,12 @@ public class MainActivity extends Activity {
         });}
     }
     @Override protected void onDestroy(){
-        stopAllScreenCapture();stopNativeCall();screenCapturePage=false;
+        screenCapturePage=false;dismissMap();stopAllScreenCapture();stopNativeCall();
         if(Build.VERSION.SDK_INT>=33&&appBackCallback!=null){getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(appBackCallback);appBackCallback=null;}
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
         pendingBackup=null;pendingChatExport=null;
-        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.removeJavascriptInterface("PaksapOngoingCall");web.destroy();web=null;}
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.removeJavascriptInterface("PaksapMaps");web.removeJavascriptInterface("PaksapOngoingCall");web.destroy();web=null;}
         super.onDestroy();
     }
 }

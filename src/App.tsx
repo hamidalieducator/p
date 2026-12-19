@@ -732,6 +732,7 @@ function PaksapWorkspace() {
     else if(result==='unavailable'){setActionStatus('Sharing unavailable. Copy your ID to send it manually.');}
   };
 
+  const liveSharingActive=social.enabled||Object.keys(social.shares).length>0;
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
     { id: 'updates', label: 'Updates', icon: <CircleDashed className="w-5 h-5" /> },
@@ -748,7 +749,7 @@ function PaksapWorkspace() {
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
       {exitControls}
       {Object.entries(social.requests).filter(([,r])=>r.direction==='incoming').slice(0,1).map(([peer])=><button key={peer} type="button" className="ps-location-alert" onClick={()=>{setNavTab('chats');engine.setActivePeerUid(peer);setMobileShowChat(true);setShowLocation(true);}}><MapPin size={20}/><span className="flex-1 text-left">Location request from {engine.contacts.find(c=>c.contactUid===peer)?.alias||'a contact'}. View request.</span></button>)}
-      {(social.enabled||Object.keys(social.shares).length>0)&&<button type="button" className="ps-live-indicator" onClick={()=>{setNavTab('settings');setMobileShowChat(false);}} aria-label="Manage active live location sharing"><span/> {social.enabled?'Live profile location on':'Live location sharing on'}</button>}
+
 
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
@@ -766,7 +767,7 @@ function PaksapWorkspace() {
                     setNavTab(item.id);
                     setMobileShowChat(false);
                   }}
-                  title={item.label}
+                  title={item.id==='settings'&&liveSharingActive?'Settings · live location sharing active':item.label}
                   aria-label={item.label}
                   className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors relative ${
                     active
@@ -774,7 +775,7 @@ function PaksapWorkspace() {
                       : 'text-[#8696A0] hover:text-[#E9EDEF] hover:bg-[#2A3942]/60'
                   }`}
                 >
-                  <span className="paksap-nav-glyph" aria-hidden="true">{item.icon}</span>
+                  <span className="paksap-nav-glyph" aria-hidden="true">{item.icon}{item.id==='settings'&&liveSharingActive&&<span className="ps-live-nav-dot" title="Live location sharing active"/>}</span>
                   {item.id==='chats'&&requestCount>0&&<span className="paksap-request-dot" title={requestCount+' pending requests'} aria-label={requestCount+' pending requests'}/>}{item.id === 'chats' && unreadTotal > 0 && <span className="absolute top-0 right-0 text-[10px] bg-[#00A884] text-[#0B141A] rounded-full min-w-4 px-1">{Math.min(unreadTotal,99)}</span>}
                   {item.id === 'blocked' && engine.blockedList.length > 0 && (
                     <span className="absolute top-1.5 right-1.5 text-[10px] font-mono text-[#EA4335]">
@@ -1282,7 +1283,8 @@ function PaksapWorkspace() {
                     <button type="button" aria-expanded={chatSearchOpen} onClick={()=>{setChatSearchOpen(v=>!v);setChatSearch('');}} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Search size={16} className="text-[#42dbc0]"/> Find</button>
                     <button type="button" onClick={()=>setShowChatExport(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><ImageIcon size={16} className="text-[#42dbc0]"/> Copy & save chat</button>
                     <button type="button" aria-label="Open contact info" aria-controls="paksap-contact-info" aria-expanded={showInfoDrawer} onClick={()=>setShowInfoDrawer(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Users size={16} className="text-[#42dbc0]"/> Contact</button>
-                    {social.canShare(activeContact.contactUid)&&<button type="button" aria-label="Location sharing" aria-expanded={showLocation} onClick={()=>setShowLocation(v=>!v)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><MapPin size={17} className="text-[var(--ps-accent)]"/> Location</button>}
+                    {social.canShare(activeContact.contactUid)&&<button type="button" aria-label="Location sharing" aria-expanded={showLocation} onClick={()=>setShowLocation(v=>!v)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><MapPin size={17} className="text-[var(--ps-accent)]"/> {social.remoteLocation(activeContact.contactUid,'profile')?'Live location':'Location'}</button>}
+                    {liveSharingActive&&<button type="button" className="ps-live-inline" onClick={()=>{setNavTab('settings');setMobileShowChat(false);}} aria-label="Manage active live location sharing"><span/> Sharing on</button>}
                   </div>
                   {social.canShare(activeContact.contactUid)&&(showLocation||social.requests[activeContact.contactUid]?.direction==='incoming'||!!social.shares[activeContact.contactUid]||!!social.remoteLocation(activeContact.contactUid,'chat'))&&<div className="ps-chat-location-panel"><ContactLocationPanel social={social} contact={activeContact} compact sendCurrent={text=>engine.sendMessage(text,'text',activeContact.contactUid)}/></div>}
                   {selectingMessages&&<div role="group" aria-label="Selected messages" className="flex flex-wrap items-center gap-2 p-2 text-xs">
@@ -1650,7 +1652,7 @@ function PaksapWorkspace() {
                   active ? 'text-[#00A884]' : 'text-[#8696A0]'
                 }`}
               >
-                <span className="paksap-nav-glyph" aria-hidden="true">{item.icon}</span>
+                <span className="paksap-nav-glyph" aria-hidden="true">{item.icon}{item.id==='settings'&&liveSharingActive&&<span className="ps-live-nav-dot" title="Live location sharing active"/>}</span>
                 {item.id==='chats'&&requestCount>0&&<span className="paksap-request-dot" title={requestCount+' pending requests'} aria-label={requestCount+' pending requests'}/>}{item.id==='chats'&&unreadTotal>0&&<span className="absolute top-1 right-2 rounded-full bg-[#00A884] text-[#0B141A] text-[10px] px-1">{Math.min(unreadTotal,99)}</span>}
                 <span className="text-[10px] font-medium">{item.label}</span>
               </button>
