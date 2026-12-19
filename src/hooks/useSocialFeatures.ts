@@ -270,13 +270,13 @@ export function useSocialFeatures(options:Options){
         // Renew only after a stalled transfer, or a user taps Retry. Prefixes
         // are durable across reload and reconnect, not optimistic counters.
         if(last?.fileId===fileId){
-          if(prefix>last.next){receiving.current.set(peer,{fileId,next:prefix,at:stamp},()=>account===ownerRef.current&&readyRef.current===account&&mayReceive(peer));continue;}
+          if(prefix>last.next){receiving.current.set(peer,{fileId,next:prefix,at:stamp});continue;}
           if(stamp-last.at<25000&&forcePeer!==peer)continue;
         }
         if(!await hasAttachmentSpace(manifest.size,manifest.chunkCount-prefix)){setFileErrors(old=>({...old,[key]:'Not enough free device storage. Free space and retry.'}));continue;}
         if(ownerRef.current!==account||!mayReceive(peer)||cacheRef.current.statuses[peer]?.attachment?.fileId!==fileId)continue;
         receiving.current.set(peer,{fileId,next:prefix,at:stamp});
-        const ok=await statusSend(peer,{kind:'status_file_request',fileId,revision:status.revision,next:prefix,at:stamp});
+        const ok=await statusSend(peer,{kind:'status_file_request',fileId,revision:status.revision,next:prefix,at:stamp},()=>account===ownerRef.current&&readyRef.current===account&&mayReceive(peer));
         if(ownerRef.current===account)setFileErrors(old=>({...old,[key]:ok?'':'Waiting for the sender to reconnect.'}));
       }
     }finally{checking.current=false;}
