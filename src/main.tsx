@@ -13,12 +13,14 @@ window.addEventListener('vite:preloadError',event=>{
 
 createRoot(document.getElementById('root')!).render(<><App /><StartupPermissions /></>);
 
-// Installability without caching user data or authenticated traffic.
+// The release worker saves only public build files, including all lazy chunks.
+// Native Android has a separate bundled shell. Loopback is a secure test origin.
 if (/PAKSAPAndroid\//.test(navigator.userAgent)&&'serviceWorker' in navigator) {
   navigator.serviceWorker.getRegistrations().then(registrations=>Promise.all(registrations.map(r=>r.unregister()))).catch(()=>{});
 }
-if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol === 'https:' && !/PAKSAPAndroid\//.test(navigator.userAgent)) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
-  });
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext && !/PAKSAPAndroid\//.test(navigator.userAgent)) {
+  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>undefined);
+  // Request durable browser storage where supported; users and browsers can
+  // still explicitly remove local storage.
+  void navigator.storage?.persist?.().catch(()=>false);
 }

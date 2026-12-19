@@ -21,6 +21,7 @@ export class OwnedUser {
   constructor(private session: Session) {
     this.uid=session.account.uid;this.displayName=session.account.displayName;this.username=session.account.username;this.signInMethod=session.account.signInMethod||(/^(google_)[a-f0-9]{20}$/.test(this.username)?'google':'password');
   }
+  sessionSnapshot():Session { return this.session; }
   updateSession(session:Session):void {
     if(session.account.uid!==this.uid||session.token!==this.session.token)throw new Error('Unexpected account session.');
     this.session=session;
@@ -36,8 +37,8 @@ export class AccountHttpError extends Error { constructor(readonly status:number
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response=await fetch('/api/account'+path, {...options,credentials:'same-origin',cache:'no-store',signal:options.signal??AbortSignal.timeout(15_000),
     headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});
-  const payload=await response.json() as T & {error?:string};
-  if (!response.ok) throw new AccountHttpError(response.status,payload.error||'Account service is unavailable.');
+  if (!response.ok) {const payload=await response.json().catch(()=>null) as {error?:string}|null;throw new AccountHttpError(response.status,payload?.error||'Account service is unavailable.');}
+  const payload=await response.json() as T;
   return payload;
 }
 export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGoogle:boolean}>{
@@ -46,22 +47,73 @@ export async function ownedAccountCapability():Promise<{enabled:boolean;legacyGo
     return {enabled:capability.enabled===true,legacyGoogle:false};
   }catch{return {enabled:false,legacyGoogle:false};}
 }
+// Store the last verified session and matching profile only in encrypted
+// IndexedDB. localStorage holds an owner selector, never credentials or keys.
+// A cached session cannot activate a new device or extend an expired login.
+const OFFLINE_OWNER='paksap-offline-owner-v1', PENDING_LOGOUT='paksap-offline-logout-v1';
+interface OfflineAccount {session:Session;profile:UserPublicProfile}
+let cacheGeneration=0;
+function localOwner(){try{return localStorage.getItem(OFFLINE_OWNER);}catch{return null;}}
+function logoutPending(){try{return localStorage.getItem(PENDING_LOGOUT)==='1';}catch{return false;}}
+export function isAccountConnectivityError(error:unknown):boolean {
+  return error instanceof AccountHttpError ? error.status>=500 : error instanceof TypeError || (error instanceof DOMException && ['AbortError','TimeoutError','NetworkError'].includes(error.name));
+}
+export function forgetOfflineAccount(uid?:string):void{
+  if(uid&&localOwner()!==uid)return;
+  cacheGeneration++;
+  try{localStorage.removeItem(OFFLINE_OWNER);}catch{}
+}
+export async function readOfflineAccount(uid:string):Promise<OfflineAccount|null>{
+  if(localOwner()!==uid||logoutPending())return null;
+  const id=vaultId(uid,'offline-account');
+  const value=(await readLocalMessages<OfflineAccount>(id,'offline-account:'+uid))[0]?.payload;
+  if(!value||value.session.account.uid!==uid||value.profile.uid!==uid||!value.session.token||!Number.isFinite(value.session.expiresAt)||Date.now()>=value.session.expiresAt){forgetOfflineAccount(uid);return null;}
+  return value;
+}
+export async function rememberOfflineAccount(user:OwnedUser,profile:UserPublicProfile):Promise<void>{
+  if(profile.uid!==user.uid||logoutPending())return;
+  const generation=cacheGeneration,id=vaultId(user.uid,'offline-account');
+  await saveLocalMessage({id,conversationId:id,ownerId:'offline-account:'+user.uid,createdAt:0,payload:{session:user.sessionSnapshot(),profile} satisfies OfflineAccount});
+  if(generation===cacheGeneration&&!logoutPending())try{localStorage.setItem(OFFLINE_OWNER,user.uid);}catch{}
+}
+async function flushPendingLogout():Promise<void>{
+  if(!logoutPending())return;
+  await request('/logout',{method:'POST',body:'{}'});
+  localStorage.removeItem(PENDING_LOGOUT);
+}
 export async function restoreOwnedUser():Promise<OwnedUser|null>{
-  // A missing session is different from temporary connectivity failure.
-  // Retry a transient failure once, still within the startup deadline.
+  if(logoutPending()){
+    if(typeof navigator!=='undefined'&&!navigator.onLine)return null;
+    await flushPendingLogout();return null;
+  }
+  const offline=async()=>{const uid=localOwner();const value=uid?await readOfflineAccount(uid):null;return value?new OwnedUser(value.session):null;};
+  if(typeof navigator!=='undefined'&&!navigator.onLine)return offline();
+  // Never fall back after authoritative denial. Only transport failure allows
+  // the same previously verified local device to open its encrypted workspace.
   for(let attempt=0;attempt<2;attempt++){
-    try{return new OwnedUser(await request<Session>('/session',{signal:AbortSignal.timeout(7000)}));}
-    catch(error){if(error instanceof AccountHttpError&&error.status===401)return null;if(attempt===1)throw error;}
+    try {const session=await request<Session>('/session',{signal:AbortSignal.timeout(5000)});if(localOwner()&&localOwner()!==session.account.uid)forgetOfflineAccount();return new OwnedUser(session);}
+    catch(error){
+      if(error instanceof AccountHttpError&&[401,403].includes(error.status)){forgetOfflineAccount();return null;}
+      if(!isAccountConnectivityError(error))throw error;
+      const saved=await offline();if(saved)return saved;
+      if(attempt===1)throw error;
+    }
   }
   return null;
 }
 export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
-  return new OwnedUser(await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)}));
+  if(typeof navigator!=='undefined'&&!navigator.onLine)throw Error('Connect to the internet to sign in or create an account on this device.');
+  await flushPendingLogout();
+  const session=await request<Session>(register?'/register':'/login',{method:'POST',body:JSON.stringify(input)});
+  forgetOfflineAccount();return new OwnedUser(session);
 }
 export async function logoutOwned(user:OwnedUser):Promise<void>{
-  // An expired token must not prevent the server from clearing the session cookie.
+  // Clear local access even without connectivity. Clear the HttpOnly cookie
+  // on the next online launch before allowing an automatic sign-in.
   const token=await user.getIdToken().catch(()=>null);
-  await request('/logout',{method:'POST',headers:token?{Authorization:'Bearer '+token}:{},body:'{}'});
+  try{await request('/logout',{method:'POST',headers:token?{Authorization:'Bearer '+token}:{},body:'{}',signal:AbortSignal.timeout(5000)});}
+  catch(error){if(!isAccountConnectivityError(error))throw error;localStorage.setItem(PENDING_LOGOUT,'1');}
+  forgetOfflineAccount();
 }
 async function authorized<T>(user:OwnedUser,path:string,options:RequestInit={}):Promise<T>{
   return request<T>(path,{...options,headers:{Authorization:'Bearer '+await user.getIdToken(),...options.headers}});
@@ -102,7 +154,8 @@ export async function signOwnedSocketChallenge(user:OwnedUser,bundle:StoredIdent
   return bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,payload)));
 }
 export async function updateOwnedProfile(user:OwnedUser,updates:Partial<UserPublicProfile>):Promise<UserPublicProfile>{
-  return (await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'PATCH',body:JSON.stringify(updates)})).profile;
+  const profile=(await authorized<{profile:UserPublicProfile}>(user,'/profile',{method:'PATCH',body:JSON.stringify(updates)})).profile;
+  await rememberOfflineAccount(user,profile).catch(()=>{});return profile;
 }
 export async function lookupOwnedPeer(user:OwnedUser,kind:'code'|'uid',value:string):Promise<UserPublicProfile>{
   return (await authorized<{profile:UserPublicProfile}>(user,'/directory/'+kind+'/'+encodeURIComponent(value))).profile;

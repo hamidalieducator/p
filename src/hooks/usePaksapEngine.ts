@@ -1,3 +1,4 @@
+import { forgetOfflineLinked, rememberOfflineLinked, restoreOfflineLinked } from '../services/offlineLinkedSession';
 import {isStatusSourceManifest,statusSourceConversation} from '../services/statusFiles';
 import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,type SocialPacket} from '../services/socialProtocol';
 import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
@@ -65,7 +66,7 @@ const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
-import { OwnedUser, isOwnedUser, restoreOwnedUser, authenticateOwned, logoutOwned, checkOwnedSession, getOwnedProfile, getOwnedDeviceAvailability, publishOwnedProfile,
+import { OwnedUser, isOwnedUser, restoreOwnedUser, authenticateOwned, logoutOwned, checkOwnedSession, getOwnedProfile, AccountHttpError, readOfflineAccount, rememberOfflineAccount, forgetOfflineAccount, isAccountConnectivityError, getOwnedDeviceAvailability, publishOwnedProfile,
   updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import {getConversationRetention,setConversationRetention,publishBurnNotice,getBurnNotices} from '../services/ownedAccountClient';
 import {GROUP_UPDATE_PREFIX,groupTicketPayload,receiveGroupUpdate,type ManagedGroup,type GroupUpdate} from '../services/managedGroups';
@@ -381,9 +382,11 @@ export function usePaksapEngine() {
     setCallStats(EMPTY_CALL_STATS);
   }, [stopRingtone]);
 
+  const offlineProfileRef=useRef<string|null>(null);
   const invalidateOwnedSession = useCallback((user:OwnedUser,message:string)=>{
     // A response from an older tab/request must not sign out a newer account.
     if(ownedUserRef.current!==user)return;
+    forgetOfflineAccount(user.uid);
     ownedUserRef.current=null;ownedWorkspaceRef.current=null;registeredWsRef.current=null;
     p2pTransportRef.current?.closeAll();cleanupCallMedia();setActiveCall(null);
     setFirebaseUser(null);setProfile(null);setIdentityBundle(null);setPrivateSettings(null);
@@ -401,8 +404,22 @@ export function usePaksapEngine() {
     let stopped=false,checking=false;
     const check=async()=>{
       if(stopped||checking)return;checking=true;
-      try{if(!await checkOwnedSession(user)&&!stopped)invalidateOwnedSession(user,'This PAKSAP login expired or was signed out on another device. Sign in again.');}
-      catch{/* Network outage: retry once connectivity returns. */}
+      try{
+        // Expiry is enforced locally even with no network connection.
+        await user.getIdToken();
+        if(!navigator.onLine)return;
+        if(!await checkOwnedSession(user)&&!stopped){invalidateOwnedSession(user,'This PAKSAP login expired or was signed out on another device. Sign in again.');return;}
+        // Revalidate the previously saved identity on reconnection before
+        // continuing with the server's authoritative public profile.
+        if(offlineProfileRef.current===user.uid&&!stopped){
+          const remote=await getOwnedProfile(user), bundle=await loadOwnedIdentity(user.uid);
+          if(stopped||ownedUserRef.current!==user)return;
+          if(!remote||!bundle||remote.identityKeyPub!==bundle.identitySignPub||remote.ecdhKeyPub!==bundle.ecdhPub){invalidateOwnedSession(user,'This account identity changed while offline. Sign in and verify the device again.');return;}
+          offlineProfileRef.current=null;setProfile(remote);
+          await rememberOfflineAccount(user,remote).catch(()=>{});
+        }
+      }
+      catch(error){if(!stopped&&((error instanceof AccountHttpError&&[401,403].includes(error.status))||(error instanceof Error&&error.message.includes('session expired'))))invalidateOwnedSession(user,'This PAKSAP login expired. Connect to sign in again.');/* Other failures retry when connectivity returns. */}
       finally{checking=false;}
     };
     const timer=window.setInterval(()=>void check(),10000);
@@ -422,9 +439,17 @@ export function usePaksapEngine() {
       stopped=true;setAuthError('Could not connect to your saved account. Sign in again or retry. Your local data is unchanged.');finish();
     },18_000);
     void (async()=>{
-      const user=await restoreOwnedUser();
+      let user:OwnedUser|null=null;
+      try{user=await restoreOwnedUser();}catch(error){if(!isAccountConnectivityError(error))throw error;}
+      const linked=user?null:await restoreOfflineLinked();
       if(stopped||authAttemptRef.current!==attempt)return;
-      if(user){ownedUserRef.current=user;setFirebaseUser(user);}
+      if(user){forgetOfflineLinked();ownedUserRef.current=user;setFirebaseUser(user);}
+      else if(linked){
+        setPcDeviceIdentity(linked.identity);setProfile(linked.profile);setPrivateSettings(linked.settings);
+        setContacts(linked.contacts);setBlockedList(linked.blocked);setCallHistory(linked.calls);
+        setIsAppLocked(Boolean(linked.settings.appLockEnabled&&linked.settings.appLockPinHash));
+        setLinkedPcSession(linked.session);
+      }else if(!navigator.onLine)setAuthError('Connect to the internet once to activate this device. Previously saved data stays on this device.');
       finish();
     })().catch(()=>{if(!stopped&&authAttemptRef.current===attempt){setAuthError('Unable to connect to your saved account. Try again when online. Local data is unchanged.');finish();}});
     return()=>{stopped=true;clearTimeout(deadline);};
@@ -463,8 +488,18 @@ export function usePaksapEngine() {
     let stopped=false;
     void (async()=>{
       try {
-        let remote=await getOwnedProfile(user);
+        let cached=false;
+        let remote:UserPublicProfile|null;
         let bundle=await loadOwnedIdentity(user.uid);
+        try{
+          if(!navigator.onLine)throw new TypeError('Offline');
+          remote=await getOwnedProfile(user);
+        }catch(error){
+          if(!isAccountConnectivityError(error))throw error;
+          const saved=await readOfflineAccount(user.uid);
+          if(!saved||!bundle||saved.profile.identityKeyPub!==bundle.identitySignPub||saved.profile.ecdhKeyPub!==bundle.ecdhPub)throw Error('Connect once to activate and verify this device. No local keys or messages have been deleted.');
+          remote=saved.profile;cached=true;offlineProfileRef.current=user.uid;
+        }
         const pending=await loadPendingRecovery(user.uid);
         if(remote&&pending&&pending.identitySignPub===remote.identityKeyPub&&pending.ecdhPub===remote.ecdhKeyPub){
           // Recover after a committed server change whose response was lost.
@@ -481,6 +516,7 @@ export function usePaksapEngine() {
           await saveOwnedIdentity(user.uid,bundle);
         }
         if(!remote)remote=await publishOwnedProfile(user,bundle);
+        if(!cached&&ownedUserRef.current===user){offlineProfileRef.current=null;await rememberOfflineAccount(user,remote).catch(()=>{});}
         const workspace=await loadOwnedWorkspace(user);
         if(stopped||ownedUserRef.current!==user)return;
         setRecoveryOwnerId(undefined);setRecoveryFingerprint(undefined);setAuthError('');
@@ -489,11 +525,12 @@ export function usePaksapEngine() {
         applyOwnedWorkspace(workspace);
         if(workspace.settings.appLockEnabled&&workspace.settings.appLockPinHash)setIsAppLocked(true);
       }catch(error){
-        if(!stopped)setAuthError(error instanceof Error?error.message:'Cannot open this account.');
+        if(!stopped&&error instanceof AccountHttpError&&[401,403].includes(error.status))invalidateOwnedSession(user,'This account is no longer authorized on this device. Sign in again.');
+        else if(!stopped)setAuthError(error instanceof Error?error.message:'Cannot open this account.');
       }
     })();
     return()=>{stopped=true;};
-  },[authReady,firebaseUser]);
+  },[authReady,firebaseUser,invalidateOwnedSession]);
 
   // Clear the displayed workspace when there is no authenticated session.
   useEffect(()=>{
@@ -519,7 +556,7 @@ export function usePaksapEngine() {
       headers.Authorization = `Bearer ${token}`;
       const resp = await fetch('/api/devices', { headers });
       if (resp.status === 401 && linkedPcSession) {
-        setLinkedPcSession(null);
+        forgetOfflineLinked();setLinkedPcSession(null);
         setPcDeviceIdentity(null);
         setProfile(null);
         setPrivateSettings(null);
@@ -576,7 +613,8 @@ export function usePaksapEngine() {
       }
     };
 
-    void syncPrimary();
+    if(navigator.onLine)void syncPrimary();
+    window.addEventListener('online',syncPrimary);return()=>window.removeEventListener('online',syncPrimary);
   }, [authReady, firebaseUser, identityBundle, refreshServerDevices]);
 
   // Enforce PC session expiration cleanly
@@ -586,7 +624,7 @@ export function usePaksapEngine() {
     const expireTimer = window.setTimeout(() => {
       cleanupCallMedia();
       setActiveCall(null);
-      setLinkedPcSession(null);
+      forgetOfflineLinked();setLinkedPcSession(null);
       setPcDeviceIdentity(null);
       setProfile(null);
       setPrivateSettings(null);
@@ -597,15 +635,16 @@ export function usePaksapEngine() {
       setAuthError('Your linked PC session expired. Scan a new QR code to reconnect.');
     }, msLeft);
 
-    const heartbeatTimer = window.setInterval(async () => {
+    const heartbeat = async () => {
+      if(!navigator.onLine)return;
       try {
         const resp = await fetch('/api/linked/session', {
-          headers: { Authorization: `Bearer ${linkedPcSession.pcSessionToken}` },
+          headers: { Authorization: `Bearer ${linkedPcSession.pcSessionToken}` },cache:'no-store',signal:AbortSignal.timeout(5000),
         });
         if (resp.status === 401) {
           cleanupCallMedia();
           setActiveCall(null);
-          setLinkedPcSession(null);
+          forgetOfflineLinked();setLinkedPcSession(null);
           setPcDeviceIdentity(null);
           setProfile(null);
           setPrivateSettings(null);
@@ -615,11 +654,12 @@ export function usePaksapEngine() {
       } catch {
         // Ignore transient network errors
       }
-    }, 30_000);
-
+    };
+    const heartbeatTimer=window.setInterval(heartbeat,30_000);
+    window.addEventListener('online',heartbeat);
     return () => {
       window.clearTimeout(expireTimer);
-      window.clearInterval(heartbeatTimer);
+      window.clearInterval(heartbeatTimer);window.removeEventListener('online',heartbeat);
     };
   }, [linkedPcSession, cleanupCallMedia]);
 
@@ -708,13 +748,12 @@ export function usePaksapEngine() {
   useEffect(()=>{
     let cancelled=false;
     if(!activeUid){echoLoadRef.current=null;setEchoMessages([]);return;}
-    const uid=activeUid,id='owned-vault:echo:'+uid;
+    const uid=activeUid,id=isLinkedPcSession?'offline-linked-echo:'+uid:'owned-vault:echo:'+uid,owner=isLinkedPcSession?id:uid;
     const welcome:DecryptedMessage={id:'welcome_e2ee',senderUid:ECHO_BOT_UID,recipientUid:uid,plaintext:'Test encrypted messaging and voice or video calls with Echo Vault.',msgType:'key_notice',status:'read',verifiedSignature:true,ratchetCounter:0,expiresAtMs:0,createdAtMs:Date.now()};
-    if(isLinkedPcSession){setEchoMessages([welcome]);echoLoadRef.current={owner:uid,ready:Promise.resolve()};return;}
     setEchoMessages([]);
     const ready=(async()=>{try{
-      let existing=(await readLocalMessages<DecryptedMessage[]>(id,uid))[0]?.payload;
-      if(!existing){const raw=localStorage.getItem('paksap_echo_msgs_'+uid);if(raw){existing=JSON.parse(raw);if(!Array.isArray(existing))throw new Error('Invalid Echo history.');await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:existing});localStorage.removeItem('paksap_echo_msgs_'+uid);}}
+      let existing=(await readLocalMessages<DecryptedMessage[]>(id,owner))[0]?.payload;
+      if(!existing&&!isLinkedPcSession){const raw=localStorage.getItem('paksap_echo_msgs_'+uid);if(raw){existing=JSON.parse(raw);if(!Array.isArray(existing))throw new Error('Invalid Echo history.');await saveLocalMessage({id,conversationId:id,ownerId:uid,createdAt:0,payload:existing});localStorage.removeItem('paksap_echo_msgs_'+uid);}}
       if(!cancelled)setEchoMessages((existing||[welcome]).filter(m=>!m.expiresAtMs||m.expiresAtMs>Date.now()));
     }catch{if(!cancelled)setAuthError('Local Echo history could not be opened. No original history was deleted.');throw new Error('Local Echo history could not be opened.');}})();
     // Prevent an unhandled rejection when nobody sends during failed hydration.
@@ -1247,6 +1286,7 @@ export function usePaksapEngine() {
     let lastSignalAt=Date.now();
 
     const connect = () => {
+      if(closedByUnmount||!navigator.onLine)return;
       const ws = new WebSocket(wsUrl);
       lastSignalAt=Date.now();
       wsRef.current = ws;
@@ -1376,7 +1416,7 @@ export function usePaksapEngine() {
         if (type === 'session:revoked') {
           cleanupCallMedia();
           setActiveCall(null);
-          setLinkedPcSession(null);
+          forgetOfflineLinked();setLinkedPcSession(null);
           setPcDeviceIdentity(null);
           setProfile(null);
           setPrivateSettings(null);
@@ -1735,7 +1775,7 @@ export function usePaksapEngine() {
     };
 
     const refreshConnection=()=>{
-      if(document.visibilityState==='hidden'&&!activeCallRef.current?.startedAtMs)return;
+      if(!navigator.onLine||(document.visibilityState==='hidden'&&!activeCallRef.current?.startedAtMs))return;
       const ws=wsRef.current;
       if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){
         if(Date.now()-lastSignalAt>45000){ws.close();return;}
@@ -1745,12 +1785,15 @@ export function usePaksapEngine() {
       }else if(!ws||ws.readyState===WebSocket.CLOSED){if(reconnectTimer!==null)window.clearTimeout(reconnectTimer);connect();}
     };
     const heartbeat=window.setInterval(()=>{const ws=wsRef.current;if((document.visibilityState==='visible'||activeCallRef.current?.startedAtMs)&&ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){if(Date.now()-lastSignalAt>45000)ws.close();else ws.send(JSON.stringify({type:'presence:ping'}));}},15000);
+    const wentOffline=()=>{onlinePeersRef.current.clear();setPresenceMap({});wsRef.current?.close();};
+    window.addEventListener('offline',wentOffline);
     window.addEventListener('online',refreshConnection);
     document.addEventListener('visibilitychange',refreshConnection);
     connect();
     return () => {
       window.clearInterval(heartbeat);
       window.removeEventListener('online',refreshConnection);
+      window.removeEventListener('offline',wentOffline);
       document.removeEventListener('visibilitychange',refreshConnection);
       closedByUnmount = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
@@ -1917,6 +1960,7 @@ export function usePaksapEngine() {
     try {
       const user=await authenticateOwned(input,register);
       if(authAttemptRef.current!==attempt)return false;
+      forgetOfflineLinked();
       ownedUserRef.current=user;
       setProfile(null); setPrivateSettings(null);setIdentityBundle(null);setPeerProfiles({});setContacts([]);setBlockedList([]);setCallHistory([]);setMessages([]);setLinkedDevices([]);setPrimaryDeviceId(null);setActivePeerUid(ECHO_BOT_UID);setIsAppLocked(false);setPresenceMap({});setP2pConnectionMap({});ownedWorkspaceRef.current=null;
       setFirebaseUser(user);setRecoveryOwnerId(undefined);return true;
@@ -2137,7 +2181,7 @@ export function usePaksapEngine() {
 
       if(!sessionCurrent())return {ok:false,error:'Your account or lock state changed before sending.'};
       const next=[...echoMessagesRef.current.filter(m=>!m.expiresAtMs||m.expiresAtMs>Date.now()),userMsg,botMsg];
-      if(!isLinkedPcSession){const id='owned-vault:echo:'+activeUid;try{await saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:next});}catch{return {ok:false,error:'Echo message could not be saved on this device.'};}}
+      {const id=isLinkedPcSession?'offline-linked-echo:'+activeUid:'owned-vault:echo:'+activeUid;try{await saveLocalMessage({id,conversationId:id,ownerId:isLinkedPcSession?id:activeUid,createdAt:0,payload:next});}catch{return {ok:false,error:'Echo message could not be saved on this device.'};}}
       if(activeUidRef.current===activeUid&&sendSessionRef.current.identity===activeIdentity)setEchoMessages(next);
       return { ok: true };
     }
@@ -3302,6 +3346,7 @@ export function usePaksapEngine() {
 
   const updateProfileInfo = async (updates: { displayName: string; about: string }) => {
     if (!firebaseUser || !profile) return;
+    if(!navigator.onLine)throw Error('Connect to the internet to update the shared profile. Your saved profile is still available offline.');
     setProfile(await updateOwnedProfile(firebaseUser,updates));
   };
 
@@ -3313,6 +3358,7 @@ export function usePaksapEngine() {
     readReceipts: boolean;
   }) => {
     if (!firebaseUser) return;
+    if(!navigator.onLine)throw Error('Connect to the internet to change shared privacy rules. Local device settings remain available offline.');
     setProfile(await updateOwnedProfile(firebaseUser,updates));
     if(updates.privacyPhoto==='nobody'&&ownedWorkspaceRef.current?.profileMedia?.shared)await updateProfileMedia({shared:false});
   };
@@ -3381,9 +3427,9 @@ export function usePaksapEngine() {
       const session=sendSessionRef.current;
       void sendQueueRef.current.run(async()=>{
         if(sendSessionRef.current!==session)return;
-        if(!isLinkedPcSession){const load=echoLoadRef.current;if(load?.owner===activeUid)await load.ready;
-          const id="owned-vault:echo:"+activeUid;await saveLocalMessage({id,conversationId:id,ownerId:activeUid,createdAt:0,payload:[]});
-          localStorage.removeItem(`paksap_echo_msgs_${activeUid}`);
+        {const load=echoLoadRef.current;if(load?.owner===activeUid)await load.ready;
+          const id=(isLinkedPcSession?"offline-linked-echo:":"owned-vault:echo:")+activeUid;await saveLocalMessage({id,conversationId:id,ownerId:isLinkedPcSession?id:activeUid,createdAt:0,payload:[]});
+          if(!isLinkedPcSession)localStorage.removeItem(`paksap_echo_msgs_${activeUid}`);
         }
         if(sendSessionRef.current===session)setEchoMessages([]);
       }).catch(()=>setAuthError("Could not clear local Echo history."));
@@ -3595,31 +3641,19 @@ export function usePaksapEngine() {
         twoStepPinHash: '',
       };
 
-      setPcDeviceIdentity(pcIdentity);
-      setProfile({
-        ...hydratedProfile,
-        identityKeyPub: pcIdentity.identitySignPub,
-        ecdhKeyPub: pcIdentity.ecdhPub,
-        keyFingerprint: pcIdentity.keyFingerprint,
-      });
-      setPrivateSettings(hydratedPrivate);
-      setContacts(decryptedSnap?.contacts || []);
-      setBlockedList(decryptedSnap?.blockedList || []);
-      setCallHistory(decryptedSnap?.callHistory || []);
-      if (decryptedSnap?.echoMessages?.length) {
-        setEchoMessages(decryptedSnap.echoMessages);
-      }
-
-      setLinkedPcSession({
-        pcSessionToken: payload.pcSessionToken,
-        sessionExpiresAt: payload.sessionExpiresAt,
-        uid: payload.uid,
-        deviceId: payload.deviceId,
-        mobileEcdhPub: payload.mobileEcdhPub,
-        mobileSignPub: payload.mobileSignPub,
-        deviceName: clientMeta.deviceName,
-        browser: clientMeta.browser,
-      });
+      const linkedProfile={...hydratedProfile,identityKeyPub:pcIdentity.identitySignPub,ecdhKeyPub:pcIdentity.ecdhPub,keyFingerprint:pcIdentity.keyFingerprint};
+      const session:LinkedPcSessionState={
+        pcSessionToken:payload.pcSessionToken,sessionExpiresAt:payload.sessionExpiresAt,uid:payload.uid,deviceId:payload.deviceId,
+        mobileEcdhPub:payload.mobileEcdhPub,mobileSignPub:payload.mobileSignPub,deviceName:clientMeta.deviceName,browser:clientMeta.browser,
+      };
+      await rememberOfflineLinked({session,identity:pcIdentity,profile:linkedProfile,settings:hydratedPrivate,contacts:decryptedSnap?.contacts||[],blocked:decryptedSnap?.blockedList||[],calls:decryptedSnap?.callHistory||[]});
+      forgetOfflineAccount();
+      const echoId='offline-linked-echo:'+payload.uid;
+      if(decryptedSnap?.echoMessages?.length)await saveLocalMessage({id:echoId,conversationId:echoId,ownerId:echoId,createdAt:0,payload:decryptedSnap.echoMessages});
+      setPcDeviceIdentity(pcIdentity);setProfile(linkedProfile);setPrivateSettings(hydratedPrivate);
+      setContacts(decryptedSnap?.contacts||[]);setBlockedList(decryptedSnap?.blockedList||[]);setCallHistory(decryptedSnap?.callHistory||[]);
+      setIsAppLocked(Boolean(hydratedPrivate.appLockEnabled&&hydratedPrivate.appLockPinHash));
+      setLinkedPcSession(session);
 
       // Fetch active linked devices using the new PC Bearer token
       const devResp = await fetch('/api/devices', {
@@ -3661,6 +3695,7 @@ export function usePaksapEngine() {
   };
 
   const logoutLinkedPc = async () => {
+    forgetOfflineLinked();
     if (linkedPcSession) {
       try {
         await fetch('/api/devices/logout', {
@@ -3673,7 +3708,7 @@ export function usePaksapEngine() {
     }
     cleanupCallMedia();
     setActiveCall(null);
-    setLinkedPcSession(null);
+    forgetOfflineLinked();setLinkedPcSession(null);
     setPcDeviceIdentity(null);
     setProfile(null);
     setPrivateSettings(null);

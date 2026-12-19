@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --import tsx server.ts",
     "start": "node dist-server/server.mjs",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
+    "build": "vite build && node scripts/build-offline-shell.mjs && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "preview": "vite preview",
     "clean": "node -e \"for(const dir of ['dist','dist-server']) require('node:fs').rmSync(dir,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
@@ -20,7 +20,8 @@
     "test": "node --import tsx --test tests/paksap-qr-pairing.test.ts tests/pairing-storage.test.ts tests/p2p-*.test.ts tests/server-hardening.test.ts tests/firebase-user-verification.test.ts tests/sqlite-persistence.test.ts tests/owned-account.test.ts tests/device-backup.test.ts tests/account-form.test.ts tests/android-install.test.ts tests/chat-export.test.ts tests/theme.test.ts tests/social-protocol.test.ts",
     "test:owned-account": "node --import tsx --test tests/owned-account.test.ts",
     "test:browser": "node --import tsx scripts/verify-browser.mjs",
-    "test:social": "node --import tsx scripts/verify-social.mjs"
+    "test:social": "node --import tsx scripts/verify-social.mjs",
+    "test:offline": "node --import tsx scripts/verify-offline.mjs"
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^9.0.0",

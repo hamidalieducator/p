@@ -1,3 +1,4 @@
+import {useConnectivity} from './hooks/useConnectivity';
 import {useSocialFeatures} from './hooks/useSocialFeatures';
 import {ContactLocationPanel,LocationSettings,LocationCard,UpdatesView} from './components/SocialPanels';
 import {parseCurrentLocation} from './services/socialProtocol';
@@ -121,6 +122,8 @@ function parseVoiceMessagePayload(plaintext: string): { mimeType: string; data: 
 
 function PaksapWorkspace() {
   const engine = usePaksapEngine();
+  const online=useConnectivity();
+  const offlineNotice=!online?<div role="status" className="ps-offline-notice"><span aria-hidden="true"/> Offline · saved data is available. New deliveries wait for internet.</div>:null;
   const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial,registerIncomingStatusFile:engine.registerIncomingStatusFile,transmitStatusFile:engine.transmitStatusFile,downloadFile:engine.downloadFile});
   const [showLocation,setShowLocation]=useState(false);
   useEffect(()=>{setShowLocation(false);},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
@@ -819,10 +822,10 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl}/> : navTab === 'settings' ? (
+      {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice}/> : navTab === 'settings' ? (
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
-          locationSettings={<LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/>}
+          locationSettings={<>{offlineNotice}<LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
           profileFocus={profileFocus}
           appearance={appearance} onAppearanceChange={setAppearance} wallpaperImage={wallpaper.image} wallpaperLoading={wallpaper.loading} onWallpaperChange={wallpaper.change}
           profile={engine.profile}
@@ -883,6 +886,7 @@ function PaksapWorkspace() {
                 {engine.profile.photoUrl?<img src={engine.profile.photoUrl} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer"/>:<MonogramAvatar name={engine.profile.displayName}/>}
               </button></div>
             </header>
+            {offlineNotice}
 
             {navTab==='calls'&&<div className="px-3 pt-3"><button disabled={Boolean(engine.activeCall)} onClick={()=>setShowGroups(true)} className="w-full min-h-11 flex items-center justify-center gap-2 bg-[#183C37] border border-[#327B69] rounded-lg text-sm font-semibold text-[#9AF0CF] disabled:opacity-40"><Users size={18}/> Group calls</button></div>}
             {/* Search Bar */}
@@ -1277,6 +1281,7 @@ function PaksapWorkspace() {
 
                   </div>
                 </header>
+                <div className="min-[960px]:hidden">{offlineNotice}</div>
 
                 <div className="shrink-0 border-b border-[#2A3942] bg-[#15232b] px-2 py-1.5">
                   <div className="flex gap-1 flex-wrap items-center">

@@ -372,3 +372,7 @@ body::selection,body *::selection { background:var(--ps-selection);color:var(--p
 .ps-live-inline {display:inline-flex;gap:5px;align-items:center;border-radius:12px;padding:6px 9px;min-height:34px;color:var(--ps-accent);background:var(--ps-selected);font-size:11px;font-weight:650;}
 .ps-live-inline>span {width:7px;height:7px;border-radius:50%;background:#13a883;}
 .ps-relative-map {padding:12px;}
+
+/* Honest offline indicator; no overlay over controls or content. */
+.ps-offline-notice {display:flex;align-items:center;gap:7px;flex-shrink:0;padding:8px 12px;font-size:12px;line-height:1.4;color:var(--ps-text);background:var(--ps-selected);border-bottom:1px solid var(--ps-line);}
+.ps-offline-notice>span {width:7px;height:7px;flex:none;border-radius:50%;background:var(--ps-accent);}

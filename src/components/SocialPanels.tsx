@@ -100,11 +100,11 @@ function StatusCard({name,status,own,onClear,photo,social,peer}:{name:string;sta
     {status.attachment?<StatusAttachment key={status.attachment.fileId} social={social} status={status} peer={peer} own={own}/>:<footer className="flex justify-between gap-2 flex-wrap items-center"><span className="text-xs text-[var(--ps-muted)]">Saved privately in Paksap</span><button className="ps-social-secondary" onClick={()=>saveStatus(status)}><Download size={16}/> Save to device</button></footer>}
   </article>;
 }
-export function UpdatesView({social,contacts,name,photo}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string}){
+export function UpdatesView({social,contacts,name,photo,offlineNotice}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string;offlineNotice?:import('react').ReactNode}){
   const [text,setText]=useState(''),[file,setFile]=useState<File>(),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const input=useRef<HTMLInputElement>(null);
   const run=async(fn:()=>Promise<unknown>)=>{setBusy(true);setNotice('');try{await fn();}catch(e){setNotice(e instanceof Error?e.message:'Unable to save update.');}finally{setBusy(false);}};
-  return <main className="paksap-settings-scroll ps-updates-page flex-1 min-w-0"><div className="ps-updates-content">
+  return <main className="paksap-settings-scroll ps-updates-page flex-1 min-w-0"><div className="ps-updates-content">{offlineNotice}
     <header className="ps-updates-header"><div><div className="ps-social-heading"><div className="ps-updates-brand"><img src="/paksap-icon-192.png?v=3" alt=""/></div><div><h1>Updates</h1><p>Moments, privately shared with your contacts.</p></div></div></div><button className="ps-social-secondary" onClick={()=>{social.sync();setNotice('Checking online contacts for updates.');}}>Refresh</button></header>
     <section className="ps-social-card"><h2 className="font-bold text-lg">My update</h2><p className="text-sm text-[var(--ps-muted)]">Share text, full-resolution photos, videos, movies or any file type. Originals are encrypted on your device and synced to confirmed contacts when both devices are online.</p>
       <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void run(async()=>{await social.publishStatus(text,file);setText('');setFile(undefined);if(input.current)input.current.value='';});}}>
