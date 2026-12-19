@@ -1,6 +1,7 @@
 import React,{useState,useRef,useEffect} from 'react';
 import {MapPin,Download,File,Paperclip,Trash2,Users,Link2,Check,Clock} from './PaksapIcons';
 import {MonogramAvatar} from './MonogramAvatar';
+import type {IncomingStatusMode} from '../services/incomingStatusPrivacy';
 import type {StatusAudience} from '../services/socialProtocol';
 import type {SocialFeatures} from '../hooks/useSocialFeatures';
 import type {ContactEntry} from '../types/paksap';
@@ -108,13 +109,47 @@ export function StatusPrivacySettings({social}:{social:SocialFeatures}){
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   useEffect(()=>{setChoice(social.statusPolicy.audience);setSelected(social.statusPolicy.selectedUid||'');},[social.statusPolicy.audience,social.statusPolicy.selectedUid]);
   const save=async(audience:StatusAudience,uid?:string)=>{setBusy(true);setNotice('');try{await social.setStatusPolicy({audience,...(audience==='selected'?{selectedUid:uid}:{})});setNotice('Audience saved.');}catch(e){setNotice(e instanceof Error?e.message:'Could not save privacy.');}finally{setBusy(false);}};
-  return <section className="ps-social-card" aria-label="Updates privacy">
+  return <><section className="ps-social-card" aria-label="Updates privacy">
     <div className="ps-social-heading"><Users size={21}/><div><h3>Updates privacy</h3><p>Choose who can see your status updates.</p></div></div>
     <label className="grid gap-1 text-sm font-semibold">Who can see my updates?<select aria-label="Status privacy" value={choice} disabled={busy||!social.ready} className="ps-status-input min-h-11" onChange={e=>{const next=e.target.value as StatusAudience;setChoice(next);if(next!=='selected')void save(next);else if(selected)void save(next,selected);}}><option value="everyone">Everyone</option><option value="contacts">My contacts</option><option value="selected">One person</option><option value="nobody">Nobody</option></select></label>
     {choice==='selected'&&<label className="grid gap-1 text-sm font-semibold">Allowed person<select aria-label="Select status viewer" className="ps-status-input min-h-11" value={selected} disabled={busy||!social.ready} onChange={e=>{setSelected(e.target.value);if(e.target.value)void save('selected',e.target.value);}}><option value="">Choose a contact</option>{social.statusContacts.map(c=><option key={c.contactUid} value={c.contactUid}>{c.alias}</option>)}</select></label>}
     <p className="text-xs text-[var(--ps-muted)]">{choice==='everyone'?'Any signed-in Paksap user can discover your update while your device is online.':choice==='contacts'?'Only people in your saved contacts can receive your update.':choice==='selected'?'Only the selected contact can receive your update.':'Your update remains private on your own device.'} Changes also apply to your current status. Copies already saved outside Paksap cannot be recalled.</p>
     {choice==='selected'&&!selected&&<p className="text-xs text-[var(--ps-muted)]">Choose a person to apply this policy. Current visibility: {audienceText[social.statusPolicy.audience]}.</p>}
     {notice&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice}</p>}
+  </section><IncomingStatusPrivacy social={social}/></>;
+}
+const incomingModeText:Record<IncomingStatusMode,string>={everyone:'Everyone',contacts:'All my contacts',except:'My contacts except…',selected:'Only selected contacts',nobody:'Nobody'};
+export function IncomingStatusPrivacy({social}:{social:SocialFeatures}){
+  const [mode,setMode]=useState<IncomingStatusMode>(social.incomingPolicy.mode);
+  const [uids,setUids]=useState<string[]>(social.incomingPolicy.uids);
+  const [protect,setProtect]=useState(social.incomingLocked);
+  const [pin,setPin]=useState(''),[confirmPin,setConfirmPin]=useState(''),[notice,setNotice]=useState('');
+  useEffect(()=>{setMode(social.incomingPolicy.mode);setUids(social.incomingPolicy.uids);setProtect(social.incomingLocked);setPin('');setConfirmPin('');},[social.owner,social.incomingPolicy,social.incomingLocked]);
+  const busy=!social.ready||social.incomingSaving;
+  const save=async()=>{
+    setNotice('');
+    try{
+      if(protect&&!social.incomingLocked&&pin!==confirmPin)throw Error('PINs must match.');
+      await social.setIncomingPolicy({mode,uids},protect,pin);
+      setNotice('Viewing preferences saved.');
+    }catch(e){setNotice(e instanceof Error?e.message:'Could not save viewing preferences.');}
+    finally{setPin('');setConfirmPin('');}
+  };
+  return <section className="ps-social-card" aria-label="Incoming status privacy">
+    <div className="ps-social-heading"><Users size={21}/><div><h3>Whose updates I can see</h3><p>Control which people’s updates appear on this device.</p></div></div>
+    <p className="text-xs font-semibold text-[var(--ps-accent)]">Current: {incomingModeText[social.incomingPolicy.mode]}{social.incomingLocked?' · Parent PIN protected':''}</p>
+    <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void save();}}>
+      <label className="grid gap-1 text-sm font-semibold">Incoming updates<select aria-label="Whose updates I can see" value={mode} disabled={busy} className="ps-status-input min-h-11" onChange={e=>{setMode(e.target.value as IncomingStatusMode);setUids([]);}}>{Object.entries(incomingModeText).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+      {(mode==='selected'||mode==='except')&&<fieldset className="grid gap-2 max-h-64 overflow-y-auto"><legend className="text-sm font-semibold">{mode==='except'?'Hide updates from':'Allow updates from'}</legend>{social.statusContacts.length?social.statusContacts.map(c=><label key={c.contactUid} className="flex items-center gap-3 min-h-10 text-sm"><input type="checkbox" disabled={busy} checked={uids.includes(c.contactUid)} onChange={e=>setUids(old=>e.target.checked?[...old,c.contactUid]:old.filter(id=>id!==c.contactUid))}/><span className="break-all">{c.alias}</span></label>):<p className="text-xs text-[var(--ps-muted)]">No saved contacts yet.</p>}</fieldset>}
+      <label className="flex items-center gap-3 text-sm font-semibold min-h-11"><input type="checkbox" checked={protect} disabled={busy} onChange={e=>setProtect(e.target.checked)}/> Parent PIN lock</label>
+      <p className="text-xs text-[var(--ps-muted)]">When locked, only the approved contacts at the time of saving can appear; newly added contacts are not automatically approved. A PIN is required to change or remove the lock.</p>
+      {(protect||social.incomingLocked)&&<label className="grid gap-1 text-sm font-semibold">{social.incomingLocked?'Current parent PIN':'Create a parent PIN (6–12 digits)'}<input className="ps-status-input min-h-11" aria-label="Parent PIN" value={pin} type="password" inputMode="numeric" autoComplete="off" maxLength={12} disabled={busy} onChange={e=>setPin(e.target.value.replace(/[^0-9]/g,''))}/></label>}
+      {protect&&!social.incomingLocked&&<label className="grid gap-1 text-sm font-semibold">Confirm parent PIN<input className="ps-status-input min-h-11" aria-label="Confirm parent PIN" value={confirmPin} type="password" inputMode="numeric" autoComplete="off" maxLength={12} disabled={busy} onChange={e=>setConfirmPin(e.target.value.replace(/[^0-9]/g,''))}/></label>}
+      <button className="ps-social-primary" type="submit" disabled={busy||((protect||social.incomingLocked)&&pin.length<6)||(protect&&mode==='everyone')}>{social.incomingSaving?'Saving…':'Save viewing preferences'}</button>
+      {protect&&mode==='everyone'&&<p className="text-xs text-[var(--ps-muted)]">Choose a contact-based audience or Nobody before locking.</p>}
+      {notice&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice}</p>}
+    </form>
+    <p className="text-xs text-[var(--ps-muted)]">This setting is local to this account on this device. It cannot inspect all content sent by approved people or protect files already saved outside Paksap.</p>
   </section>;
 }
 export function UpdatesView({social,contacts,name,photo,offlineNotice}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string;offlineNotice?:import('react').ReactNode}){
@@ -137,6 +172,7 @@ export function UpdatesView({social,contacts,name,photo,offlineNotice}:{social:S
       {(notice||social.notice)&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice||social.notice}</p>}
     </section>
     {social.ownStatus&&(social.ownStatus.text||social.ownStatus.photo||social.ownStatus.attachment)&&<StatusCard social={social} peer={social.owner} name={name+' · You'} photo={photo} status={social.ownStatus} own onClear={()=>{if(confirm('Remove your update? Reachable viewers will receive the removal; downloaded copies cannot be recalled.'))void run(social.clearStatus);}}/>}
+    <IncomingStatusPrivacy social={social}/>
     <h2 className="font-bold text-xl">Recent updates</h2>
     {social.statuses.length?social.statuses.sort((a,b)=>b[1].createdAt-a[1].createdAt).map(([peer,status])=>{const c=contacts.find(x=>x.contactUid===peer);return <StatusCard key={peer} social={social} peer={peer} name={c?.alias||social.statusNames[peer]||'Paksap user'} status={status}/>;}):<div className="ps-social-card ps-empty-updates"><Users size={32}/><h3 className="font-semibold">No updates yet</h3><p className="text-sm text-[var(--ps-muted)]">Updates shared with you will appear here when connected and remain available offline.</p></div>}
     {social.hasMorePublic&&<button type="button" className="ps-social-secondary" onClick={social.loadMorePublic}>Load more public updates</button>}
