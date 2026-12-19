@@ -21,15 +21,16 @@ test('starter catalog paginates beyond 19 without network or duplicates',async()
  while(next!==null){const result=await feed(next);assert.equal(result.source,'starter');assert.ok(result.ids.length<=REELS_PAGE_SIZE);all.push(...result.ids);next=result.next;}
  assert.ok(all.length>=100);assert.deepEqual(all,STARTER_SHORTS);assert.equal(new Set(all).size,all.length);
 });
+const videoDetails=(url:URL)=>Response.json({items:(url.searchParams.get('id')||'').split(',').map(id=>({id,snippet:{title:'#shorts',liveBroadcastContent:'none'},contentDetails:{duration:'PT45S'},status:{privacyStatus:'public',embeddable:true}}))});
 test('search pages are sequential, deduplicated, interleaved and shared across concurrent viewers',async()=>{
- let count=0,time=1;const first=Math.ceil(STARTER_SHORTS.length/REELS_PAGE_SIZE);
+ let count=0,time=1;const first=0;
  const feed=createYouTubeReelsFeed('test-key',async input=>{
-   count++;const url=new URL(String(input));
+   const url=new URL(String(input));if(url.pathname.endsWith('/videos'))return videoDetails(url);count++;
    assert.equal(url.searchParams.get('videoEmbeddable'),'true');
    assert.equal(url.searchParams.get('safeSearch'),'strict');
    if(count===1)return Response.json({nextPageToken:'second',items:[
     {id:{videoId:'aaaaaaaaaaa'},snippet:{channelId:'one'}},{id:{videoId:'bbbbbbbbbbb'},snippet:{channelId:'one'}},
-    {id:{videoId:'ccccccccccc'},snippet:{channelId:'two'}},{id:{videoId:STARTER_SHORTS[0]}}]});
+    {id:{videoId:'ccccccccccc'},snippet:{channelId:'two'}},{id:{videoId:'aaaaaaaaaaa'}}]});
    assert.equal(url.searchParams.get('pageToken'),'second');
    return Response.json({items:[{id:{videoId:'ccccccccccc'}},{id:{videoId:'ddddddddddd'}}]});
  },()=>time);
@@ -40,7 +41,7 @@ test('search pages are sequential, deduplicated, interleaved and shared across c
  time+=1001;assert.deepEqual(await feed(first+1),{ids:['ddddddddddd'],source:'search',next:first+2});assert.equal(count,2);
 });
 test('API failure returns retry delay without consuming extra quota',async()=>{
- let count=0;const first=Math.ceil(STARTER_SHORTS.length/REELS_PAGE_SIZE);
+ let count=0;const first=0;
  const feed=createYouTubeReelsFeed('test-key',async()=>{count++;return new Response('',{status:403});},()=>1);
  const result=await feed(first);assert.equal(result.next,first);assert.ok(result.retryAfterMs!>0);
  assert.deepEqual(await feed(first),result);assert.equal(count,1);
@@ -49,7 +50,7 @@ test('API failure returns retry delay without consuming extra quota',async()=>{
 test('live topic search is bounded, paginated and cached by normalized query',async()=>{
  let count=0,time=1;
  const feed=createYouTubeReelsFeed('key',async input=>{
-   const u=new URL(String(input));count++;
+   const u=new URL(String(input));if(u.pathname.endsWith('/videos'))return videoDetails(u);count++;
    assert.equal(u.searchParams.get('q'),'travel #shorts');
    return u.searchParams.has('pageToken')?Response.json({items:[{id:{videoId:'bbbbbbbbbbb'}}]}):Response.json({items:[{id:{videoId:'aaaaaaaaaaa'}}],nextPageToken:'second'});
  },()=>time,2);
@@ -93,4 +94,16 @@ test('native discovery uses isolated browser and the public viewer never include
  assert.match(windows,/core\.Settings\.IsWebMessageEnabled = false/);
  assert.match(viewer,/\(live\|\|bridge\)\?/);
  assert.doesNotMatch(read('public/youtube-player.html'),/\/api\/reels\/sponsor/);
+});
+
+test('discovery filters long, unlabelled, private and live videos before embedding',async()=>{
+ const ids=['aaaaaaaaaaa','bbbbbbbbbbb','ccccccccccc','ddddddddddd','eeeeeeeeeee','fffffffffff'];
+ const feed=createYouTubeReelsFeed('key',async input=>{
+  const u=new URL(String(input));
+  if(u.pathname.endsWith('/search'))return Response.json({items:ids.map(videoId=>({id:{videoId}}))});
+  const data=await videoDetails(u).json();
+  data.items[1].contentDetails.duration='PT3M1S';data.items[2].snippet.title='No marker';data.items[3].status.privacyStatus='private';data.items[4].snippet.liveBroadcastContent='live';data.items[5].status.embeddable=false;
+  return Response.json(data);
+ },()=>1);
+ assert.deepEqual((await feed(0,'travel')).ids,[ids[0]]);
 });

@@ -1,4 +1,4 @@
-import {STARTER_SHORTS,REELS_PAGE_SIZE,youtubeIds,validYouTubeId,normalizeReelsQuery} from '../services/youtubeReels.ts';
+import {STARTER_SHORTS,REELS_PAGE_SIZE,youtubeIds,validYouTubeId,normalizeReelsQuery,youtubeSeconds} from '../services/youtubeReels.ts';
 export type ReelPage={ids:string[];source:'starter'|'search';next:number|null;retryAfterMs?:number;notice?:string};
 const starterPages=Array.from({length:Math.ceil(STARTER_SHORTS.length/REELS_PAGE_SIZE)},(_,i)=>STARTER_SHORTS.slice(i*REELS_PAGE_SIZE,(i+1)*REELS_PAGE_SIZE));
 const topics=['#shorts','#shorts sports','#shorts nature','#shorts comedy','#shorts science','#shorts travel','#shorts food','#shorts art'];
@@ -9,14 +9,14 @@ const catalogue=(defaultFeed:boolean,now:number):Catalogue=>({pages:new Map(),se
 // share in-flight requests. Arbitrary client page offsets cannot spend quota.
 export function createYouTubeReelsFeed(key=process.env.YOUTUBE_DATA_API_KEY?.trim(),request:typeof fetch=fetch,now=Date.now,dailyLimit=Number(process.env.PAKSAP_REELS_DAILY_SEARCH_LIMIT||60)){
   const limit=Number.isFinite(dailyLimit)?Math.min(1000,Math.max(1,Math.floor(dailyLimit))):60;
-  const defaultFeed=catalogue(true,now()),searches=new Map<string,Catalogue>();
+  const defaultFeed=catalogue(!key,now()),searches=new Map<string,Catalogue>();
   let calls:number[]=[],inFlight=0,globalRetryAt=0;
   const wait=(page:number,ms:number,notice?:string):ReelPage=>({ids:[],source:'search',next:page,retryAfterMs:Math.max(1000,ms),...(notice?{notice}:{})});
   return async(rawPage=0,rawQuery:unknown=''):Promise<ReelPage>=>{
     const query=normalizeReelsQuery(rawQuery),time=now();
     let page=rawPage;
     if(!Number.isSafeInteger(page)||page<0)page=0;
-    if(!query&&page<starterPages.length)return {ids:starterPages[page],source:'starter',next:page+1<starterPages.length||key?page+1:null};
+    if(!key&&!query&&page<starterPages.length)return {ids:starterPages[page],source:'starter',next:page+1<starterPages.length||key?page+1:null};
     if(!key)return {ids:[],source:query?'search':'starter',next:null,...(query?{notice:'Live topic search requires the administrator to configure a discovery API key.'}:{})};
     let state=defaultFeed;
     if(query){
@@ -29,7 +29,7 @@ export function createYouTubeReelsFeed(key=process.env.YOUTUBE_DATA_API_KEY?.tri
         state=catalogue(false,time);searches.set(query,state);
       }
     }
-    if(page>state.cursor||page<state.first)return query?{ids:[],source:'search',next:null,notice:'This page is no longer available. Search again.'}:page<state.first?{ids:[],source:'search',next:state.first}: {ids:starterPages[0],source:'starter',next:1};
+    if(page>state.cursor||page<state.first)return query?{ids:[],source:'search',next:null,notice:'This page is no longer available. Search again.'}:page<state.first?{ids:[],source:'search',next:state.first}: {ids:[],source:'search',next:state.cursor,notice:'Continue browsing from the latest available page.'};
     const cached=state.pages.get(page);if(cached)return cached;
     if(state.finished)return {ids:[],source:'search',next:null};
     if(state.pending)return state.pending;
@@ -46,8 +46,25 @@ export function createYouTubeReelsFeed(key=process.env.YOUTUBE_DATA_API_KEY?.tri
         const res=await request('https://www.googleapis.com/youtube/v3/search?'+params,{signal:AbortSignal.timeout(8000)});
         if(!res.ok)throw Error('YouTube search unavailable');
         const data=await res.json() as {nextPageToken?:unknown;items?:Array<{id?:{videoId?:string};snippet?:{channelId?:string}}>};
+        // The search endpoint's "short" bucket means under four minutes, not
+        // the Shorts catalogue. Verify duration, embedding, privacy and explicit
+        // Shorts signals in one low-cost official videos.list request.
+        const candidates=youtubeIds((data.items||[]).map(item=>item.id?.videoId)).filter(id=>!current.seen.has(id));
+        const eligible=new Set<string>();
+        if(candidates.length){
+          const detailsParams=new URLSearchParams({part:'snippet,contentDetails,status',id:candidates.join(','),key});
+          const detailsRes=await request('https://www.googleapis.com/youtube/v3/videos?'+detailsParams,{signal:AbortSignal.timeout(8000)});
+          if(!detailsRes.ok)throw Error('Video metadata unavailable');
+          const details=await detailsRes.json() as {items?:Array<{id?:string;snippet?:{title?:string;description?:string;tags?:string[];liveBroadcastContent?:string};contentDetails?:{duration?:string};status?:{privacyStatus?:string;embeddable?:boolean}}>};
+          for(const item of details.items||[]){
+            const id=item.id,duration=youtubeSeconds(item.contentDetails?.duration||'');
+            const snippet=item.snippet;
+            const marked=/#shorts\b/i.test((snippet?.title||'')+' '+(snippet?.description||''))||snippet?.tags?.some(tag=>/^#?shorts$/i.test(tag));
+            if(validYouTubeId(id)&&candidates.includes(id)&&duration>0&&duration<=180&&marked&&snippet?.liveBroadcastContent==='none'&&item.status?.privacyStatus==='public'&&item.status.embeddable===true)eligible.add(id);
+          }
+        }
         const groups=new Map<string,string[]>();
-        for(const item of data.items||[]){const id=item.id?.videoId;if(!validYouTubeId(id)||current.seen.has(id))continue;const channel=item.snippet?.channelId||id;const list=groups.get(channel)||[];list.push(id);groups.set(channel,list);}
+        for(const item of data.items||[]){const id=item.id?.videoId;if(!validYouTubeId(id)||!eligible.has(id))continue;const channel=item.snippet?.channelId||id;const list=groups.get(channel)||[];list.push(id);groups.set(channel,list);}
         const mixed:string[]=[];while([...groups.values()].some(g=>g.length))for(const list of groups.values()){const id=list.shift();if(id)mixed.push(id);}
         const ids=youtubeIds(mixed);
         const token=typeof data.nextPageToken==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(data.nextPageToken)&&data.nextPageToken!==current.token?data.nextPageToken:'';

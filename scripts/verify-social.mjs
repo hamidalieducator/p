@@ -1,4 +1,5 @@
 // Isolated two-account browser regression; test coordinates are synthetic.
+import {randomBytes} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -31,7 +32,7 @@ const textClick=(b,text,within='document')=>b.eval(`(()=>{const e=[...${within}.
 async function reload(b,ignoreCache=false){const before=await b.eval('performance.timeOrigin');await b.send('Page.reload',{ignoreCache});await until(()=>b.eval(`performance.timeOrigin!==${before}&&!!document.querySelector(".paksap-workspace-header")`),'new signed-in document');}
 const has=(b,text)=>b.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
 try {
- process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_COUNTER_DB=join(tmp,'counter.sqlite');process.env.PAKSAP_ID_ISSUER_SECRET='browser-test-fixture-only-issuer-secret-1234';process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
+ process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_COUNTER_DB=join(tmp,'counter.sqlite');process.env.PAKSAP_ID_ISSUER_SECRET=randomBytes(32).toString('hex');process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
  const {createPaksapApp}=await import('../server.ts');const app=await createPaksapApp();({server,wss,accountStore:store}=app);
  vite=await createViteServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'spa'});app.app.use(vite.middlewares);server.listen(0,'127.0.0.1');await once(server,'listening');const origin='http://127.0.0.1:'+server.address().port;
  const [a,b]=await Promise.all([launch('alpha',33.565,73.01),launch('beta',33.577,73.025)]);
@@ -40,7 +41,7 @@ try {
    await browser.send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});await until(()=>browser.eval('typeof window.queueTest==="function"'),'fixture');
  }
  async function register(browser,username,displayName){
-   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:'Social test fixture passphrase 2026'},true);const keys=await a.loadOwnedIdentity(user.uid);const profile=await a.publishOwnedProfile(user,keys);return profile;})()`);
+   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:${JSON.stringify(randomBytes(24).toString("hex"))}},true);const keys=await a.loadOwnedIdentity(user.uid);const profile=await a.publishOwnedProfile(user,keys);return profile;})()`);
  }
  const [ap,bp]=await Promise.all([register(a,'social_alpha','Alpha Fixture'),register(b,'social_beta','Beta Fixture')]);
  check(BigInt(ap.accountNumber)!==BigInt(bp.accountNumber),'Unique sequential allocation for two accounts');
@@ -59,7 +60,7 @@ try {
    await click(a,'[data-nav=updates]');await until(()=>has(a,'My update'),'updates page');
    const layout=await a.eval(`(()=>{const page=document.querySelector('.ps-updates-page'),nav=[...document.querySelectorAll('[data-nav]')].filter(n=>n.getClientRects().length);return {scroll:page.scrollWidth,client:page.clientWidth,nav:nav.map(n=>({id:n.dataset.nav,right:n.getBoundingClientRect().right})),width:innerWidth}})()`);
    check(layout.scroll<=layout.client+1&&layout.nav.length===6&&layout.nav.every(n=>n.right<=layout.width+1),'Updates layout at '+width+' px '+JSON.stringify(layout));
-   await textClick(a,'Watch Reels');await until(()=>has(a,'Discover reels'),'separate Reels screen');check(await a.eval(`(()=>{const p=document.querySelector('.ps-reel-page');return p.scrollWidth<=p.clientWidth+1})()`),'Reels layout at '+width+' px');await click(a,'[aria-label="Back to Updates"]');await until(()=>has(a,'My update'),'return to updates');
+   await textClick(a,'Watch Reels');await until(()=>a.eval(`!!document.querySelector('iframe[title="Search and watch YouTube Shorts"]')`),'full-screen public Shorts');await click(a,'[aria-label="Back to Paksap reels"]');await until(()=>has(a,'Discover reels'),'separate Paksap Reels library');check(await a.eval(`(()=>{const p=document.querySelector('.ps-reel-page');return p.scrollWidth<=p.clientWidth+1})()`),'Reels layout at '+width+' px');await click(a,'[aria-label="Back to Updates"]');await until(()=>has(a,'My update'),'return to updates');
    await click(a,'[data-nav=chats]');
  }
  await a.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
