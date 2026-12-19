@@ -1,6 +1,6 @@
 import {useConnectivity} from './hooks/useConnectivity';
 import {useSocialFeatures} from './hooks/useSocialFeatures';
-import {ContactLocationPanel,LocationSettings,LocationCard,UpdatesView} from './components/SocialPanels';
+import {ContactLocationPanel,LocationSettings,LocationCard,UpdatesView,StatusPrivacySettings} from './components/SocialPanels';
 import {parseCurrentLocation} from './services/socialProtocol';
 import {MapPin} from './components/PaksapIcons';
 import {CircleDashed} from 'lucide-react';
@@ -124,7 +124,7 @@ function PaksapWorkspace() {
   const engine = usePaksapEngine();
   const online=useConnectivity();
   const offlineNotice=!online?<div role="status" className="ps-offline-notice"><span aria-hidden="true"/> Offline · saved data is available. New deliveries wait for internet.</div>:null;
-  const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial,registerIncomingStatusFile:engine.registerIncomingStatusFile,transmitStatusFile:engine.transmitStatusFile,downloadFile:engine.downloadFile});
+  const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial,connectionEpoch:engine.statusConnectionEpoch,discovery:engine.statusDiscovery,discoverPublic:engine.discoverPublicStatuses,announcePublic:engine.announcePublicStatus,registerIncomingStatusFile:engine.registerIncomingStatusFile,transmitStatusFile:engine.transmitStatusFile,downloadFile:engine.downloadFile});
   const [showLocation,setShowLocation]=useState(false);
   useEffect(()=>{setShowLocation(false);},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
 
@@ -825,7 +825,7 @@ function PaksapWorkspace() {
       {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice}/> : navTab === 'settings' ? (
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
-          locationSettings={<>{offlineNotice}<LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
+          locationSettings={<>{offlineNotice}<StatusPrivacySettings social={social}/><LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
           profileFocus={profileFocus}
           appearance={appearance} onAppearanceChange={setAppearance} wallpaperImage={wallpaper.image} wallpaperLoading={wallpaper.loading} onWallpaperChange={wallpaper.change}
           profile={engine.profile}

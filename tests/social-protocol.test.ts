@@ -79,3 +79,21 @@ test('concurrent foreground location actions share one device acquisition',async
     const third=getCurrentFix();assert.equal(calls,2);resolvePosition!({coords:fix,timestamp:fix.at} as unknown as GeolocationPosition);await third;
   }finally{if(previous)Object.defineProperty(globalThis,'navigator',previous);else Reflect.deleteProperty(globalThis,'navigator');}
 });
+
+test('status audience permits exactly the chosen viewers independently of live location access',async()=>{
+  const {statusAllowed,validStatusPolicy,DEFAULT_STATUS_POLICY,isStatusPacket}=await import('../src/services/socialProtocol');
+  const a='pk_'+'a'.repeat(32),b='pk_'+'b'.repeat(32);
+  assert.deepEqual(DEFAULT_STATUS_POLICY,{audience:'contacts'});
+  assert.equal(statusAllowed({audience:'everyone'},a,false,false),true);
+  assert.equal(statusAllowed({audience:'everyone'},a,true,true),false);
+  assert.equal(statusAllowed({audience:'contacts'},a,true,false),true);
+  assert.equal(statusAllowed({audience:'contacts'},a,false,false),false);
+  assert.equal(statusAllowed({audience:'selected',selectedUid:a},a,true,false),true);
+  assert.equal(statusAllowed({audience:'selected',selectedUid:a},b,true,false),false);
+  assert.equal(statusAllowed({audience:'selected',selectedUid:a},a,false,false),false);
+  assert.equal(statusAllowed({audience:'nobody'},a,true,false),false);
+  assert.equal(validStatusPolicy({audience:'selected'}),false);
+  assert.equal(validStatusPolicy({audience:'selected',selectedUid:a}),true);
+  assert.equal(isStatusPacket({kind:'location_query',at:Date.now()}),false);
+  assert.equal(isStatusPacket({kind:'status_sync',at:Date.now()}),true);
+});

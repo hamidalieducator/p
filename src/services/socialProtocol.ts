@@ -7,6 +7,20 @@ export const LIVE_LOCATION_TTL=90_000;
 export const REQUEST_TTL=180_000;
 export const SOCIAL_ENVELOPE_TTL=120_000;
 export type GeoFix={latitude:number;longitude:number;accuracy:number;at:number};
+export type StatusAudience='everyone'|'contacts'|'selected'|'nobody';
+export type StatusPolicy={audience:StatusAudience;selectedUid?:string};
+export const DEFAULT_STATUS_POLICY:StatusPolicy={audience:'contacts'};
+export function validStatusPolicy(p:unknown):p is StatusPolicy{
+  if(!p||typeof p!=='object')return false;
+  const v=p as StatusPolicy;
+  return ['everyone','contacts','selected','nobody'].includes(v.audience)&&(v.audience!=='selected'||typeof v.selectedUid==='string'&&/^pk_[a-f0-9]{32}$/.test(v.selectedUid));
+}
+export function statusAllowed(policy:StatusPolicy,viewer:string,isContact:boolean,blocked:boolean):boolean{
+  if(blocked||!viewer)return false;
+  return policy.audience==='everyone'||(policy.audience==='contacts'&&isContact)||(policy.audience==='selected'&&policy.selectedUid===viewer&&isContact);
+}
+export const isStatusPacket=(p:SocialPacket)=>p.kind==='status'||p.kind==='status_sync'||p.kind==='status_file_request';
+export type PublicStatusAuthor={uid:string;displayName:string;revision:number};
 export type StatusUpdate={revision:number;text:string;photo:string;createdAt:number;attachment?:PaksapFileManifest};
 export type SocialPacket=
   | {kind:'location';scope:'profile'|'chat';fix:GeoFix}

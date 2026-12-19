@@ -21,7 +21,8 @@
     "test:owned-account": "node --import tsx --test tests/owned-account.test.ts",
     "test:browser": "node --import tsx scripts/verify-browser.mjs",
     "test:social": "node --import tsx scripts/verify-social.mjs",
-    "test:offline": "node --import tsx scripts/verify-offline.mjs"
+    "test:offline": "node --import tsx scripts/verify-offline.mjs",
+    "test:status-privacy": "node --import tsx scripts/verify-status-privacy.mjs"
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^9.0.0",

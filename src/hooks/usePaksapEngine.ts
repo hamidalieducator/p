@@ -1,6 +1,6 @@
 import { forgetOfflineLinked, rememberOfflineLinked, restoreOfflineLinked } from '../services/offlineLinkedSession';
 import {isStatusSourceManifest,statusSourceConversation} from '../services/statusFiles';
-import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,type SocialPacket} from '../services/socialProtocol';
+import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,isStatusPacket,type PublicStatusAuthor,type SocialPacket} from '../services/socialProtocol';
 import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
@@ -91,7 +91,7 @@ function isP2PEnvelope(value: unknown): value is EncryptedMessageEnvelope {
     typeof v.signature === 'string' && Number.isSafeInteger(v.ratchetCounter) &&
     Number.isFinite(v.createdAtMs) && Number.isFinite(v.expiresAtMs) &&
     validRetention(v as unknown as EncryptedMessageEnvelope) &&
-    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control', 'social_update'].includes(String(v.msgType)) &&
+    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control', 'social_update', 'status_update'].includes(String(v.msgType)) &&
     ['sent', 'delivered', 'read'].includes(String(v.status));
 }
 
@@ -122,8 +122,11 @@ export function usePaksapEngine() {
   const [pcDeviceIdentity, setPcDeviceIdentity] = useState<DeviceIdentityBundle | null>(null);
 
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
-  const socialListeners=useRef(new Set<(owner:string,peer:string,packet:SocialPacket)=>void>());
-  const subscribeSocial=useCallback((listener:(owner:string,peer:string,packet:SocialPacket)=>void)=>{socialListeners.current.add(listener);return ()=>{socialListeners.current.delete(listener);};},[]);
+  const [statusConnectionEpoch,setStatusConnectionEpoch]=useState(0);
+  const [statusDiscovery,setStatusDiscovery]=useState<{authors:PublicStatusAuthor[];nextOffset:number|null;serial:number}>({authors:[],nextOffset:null,serial:0});
+  const statusDirectory=useRef(new Map<string,Pick<UserPublicProfile,'uid'|'displayName'|'identityKeyPub'|'ecdhKeyPub'|'keyFingerprint'>>());
+  const socialListeners=useRef(new Set<(owner:string,peer:string,packet:SocialPacket,name?:string)=>void>());
+  const subscribeSocial=useCallback((listener:(owner:string,peer:string,packet:SocialPacket,name?:string)=>void)=>{socialListeners.current.add(listener);return ()=>{socialListeners.current.delete(listener);};},[]);
   const incomingStatusFileRef=useRef<((owner:string,peer:string,fileId:string)=>PaksapFileManifest|undefined)|null>(null);
   const registerIncomingStatusFile=useCallback((resolve:(owner:string,peer:string,fileId:string)=>PaksapFileManifest|undefined)=>{incomingStatusFileRef.current=resolve;return ()=>{if(incomingStatusFileRef.current===resolve)incomingStatusFileRef.current=null;};},[]);
   const [privateSettings, setPrivateSettings] = useState<UserPrivateSettings | null>(null);
@@ -246,6 +249,7 @@ export function usePaksapEngine() {
     pendingFileAcksRef.current.clear();
   };
   const activeUidRef = useRef<string | null>(null);
+  useEffect(()=>{statusDirectory.current.clear();setStatusDiscovery({authors:[],nextOffset:null,serial:0});},[activeUid]);
   const activeIdentityRef = useRef<StoredIdentityBundle | null>(null);
   const peerProfilesRef = useRef<Record<string, UserPublicProfile>>({});
   const profileRef = useRef<UserPublicProfile | null>(null);
@@ -918,7 +922,9 @@ export function usePaksapEngine() {
     if (!ownerUid || !identity || !peerUid || blockedUidSetRef.current.has(peerUid) || deletedPeerRef.current.has(peerUid)) return;
     if (!payload || typeof payload !== 'object') return;
     const packet = payload as Record<string, unknown>;
-    if(isPendingContact(contactsRef.current.find(c=>c.contactUid===peerUid))&&packet.kind!=='paksap:message:v1')return;
+    if(isPendingContact(contactsRef.current.find(c=>c.contactUid===peerUid))&&packet.kind!=='paksap:message:v1'&&
+      !(packet.kind==='paksap:file-chunk:v1'&&incomingStatusFileRef.current?.(ownerUid,peerUid,String(packet.fileId)))&&
+      !(packet.kind==='paksap:file-ack:v1'&&pendingFileAcksRef.current.has(peerUid+':'+String(packet.fileId)+':'+String(packet.index))))return;
     const transport = p2pTransportRef.current;
     const receipt=(messageId:string,status:'delivered'|'read')=>{
       if(!viaRelay&&transport?.isConnected(peerUid)) {
@@ -1076,6 +1082,17 @@ export function usePaksapEngine() {
     }
 
     if (packet.kind !== 'paksap:message:v1' || !isP2PEnvelope(packet.envelope)) return;
+    if(packet.envelope.msgType==='status_update'){
+      const e=packet.envelope,session=sendSessionRef.current;
+      if(!ownedUserRef.current||session.locked||e.senderUid!==peerUid||e.recipientUid!==ownerUid||e.retention||e.expiresAtMs<=Date.now()||e.expiresAtMs-e.createdAtMs!==SOCIAL_ENVELOPE_TTL||e.createdAtMs>Date.now()+30000||!canRelayEnvelope(e))return;
+      try{
+        const peer=await getStatusIdentity(peerUid);if(!peer)return;
+        const opened=await decryptMessageEnvelope({...e,myIdentity:identity,senderIdentitySignPub:peer.identityKeyPub,retentionBinding:socialBinding(e.id,e.createdAtMs,e.expiresAtMs)});
+        const social=opened.verifiedSignature?parseSocialPacket(opened.plaintext):null;
+        if(social&&isStatusPacket(social)&&sendSessionRef.current===session&&activeUidRef.current===ownerUid&&!blockedUidSetRef.current.has(peerUid)&&!deletedPeerRef.current.has(peerUid))for(const listener of socialListeners.current)listener(ownerUid,peerUid,social,peer.displayName);
+      }catch{/* Reject malformed or unverifiable status packets. */}
+      return;
+    }
     const knownContact=contactsRef.current.find(contact=>contact.contactUid===peerUid);
     let unknown=!knownContact||isPendingContact(knownContact);
     if(unknown&&settingsRef.current?.blockUnknownMessages)return;
@@ -1399,9 +1416,19 @@ export function usePaksapEngine() {
           invalidateOwnedSession(firebaseUser,type==='account:revoked'?'This login was signed out on another device. Sign in again.':'PAKSAP account authentication failed. Please sign in again.');
           return;
         }
+        if(type==='status:discovery'&&Array.isArray(msg.authors)&&ownedUserRef.current&&!sendSessionRef.current.locked){
+          const authors:PublicStatusAuthor[]=[];
+          for(const value of msg.authors.slice(0,30)){
+            const p=value as Pick<UserPublicProfile,'uid'|'displayName'|'identityKeyPub'|'ecdhKeyPub'|'keyFingerprint'>&{revision:number};
+            if(!p||!/^pk_[a-f0-9]{32}$/.test(p.uid)||typeof p.displayName!=='string'||p.displayName.length>64||typeof p.identityKeyPub!=='string'||p.identityKeyPub.length>512||typeof p.ecdhKeyPub!=='string'||p.ecdhKeyPub.length>512||typeof p.keyFingerprint!=='string'||!Number.isSafeInteger(p.revision)||blockedUidSetRef.current.has(p.uid)||deletedPeerRef.current.has(p.uid))continue;
+            if(statusDirectory.current.size>=600)statusDirectory.current.delete(statusDirectory.current.keys().next().value!);
+            statusDirectory.current.set(p.uid,p);authors.push({uid:p.uid,displayName:p.displayName,revision:p.revision});
+          }
+          setStatusDiscovery(old=>({authors,nextOffset:Number.isSafeInteger(msg.nextOffset)?Number(msg.nextOffset):null,serial:old.serial+1}));return;
+        }
         if(type==='push:status'){backgroundPushStatus(msg.enabled===true);return;}
         if (type === 'auth:ready') {
-          registeredWsRef.current = ws;
+          registeredWsRef.current = ws;setStatusConnectionEpoch(n=>n+1);
           const ended=endedCallRef.current;endedCallRef.current=null;
           if(ended)ws.send(JSON.stringify({type:'call:resume',targetUid:ended.peerUid,callId:ended.callId,resumeKey:ended.key,end:true}));
           const resume=resumeCallRef.current;
@@ -2046,10 +2073,42 @@ export function usePaksapEngine() {
     return peer.ecdhKeyPub;
   };
 
+  const discoverPublicStatuses=useCallback((offset=0)=>{
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&!sendSessionRef.current.locked)ws.send(JSON.stringify({type:'status:discover',offset}));
+  },[]);
+  const announcePublicStatus=useCallback((enabled:boolean,revision:number)=>{
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&(!enabled||!sendSessionRef.current.locked))ws.send(JSON.stringify({type:'status:announce',enabled,revision}));
+  },[]);
+  useEffect(()=>{if(isAppLocked)announcePublicStatus(false,0);},[isAppLocked,announcePublicStatus]);
+  const getStatusIdentity=async(peer:string)=>{
+    const user=ownedUserRef.current;if(!user||!/^pk_[a-f0-9]{32}$/.test(peer))return;
+    const contact=contactsRef.current.find(c=>c.contactUid===peer),cached=statusDirectory.current.get(peer);
+    if(cached&&(!contact?.verifiedFingerprint||contact.verifiedFingerprint===cached.keyFingerprint))return cached;
+    if(contact?.identityKeyPub&&contact.ecdhKeyPub&&contact.verifiedFingerprint)return {uid:peer,displayName:contact.alias,identityKeyPub:contact.identityKeyPub,ecdhKeyPub:contact.ecdhKeyPub,keyFingerprint:contact.verifiedFingerprint};
+    const profile=await lookupOwnedPeer(user,'uid',peer);
+    if(ownedUserRef.current!==user||contact?.verifiedFingerprint&&contact.verifiedFingerprint!==profile.keyFingerprint)return;
+    if(statusDirectory.current.size>=600)statusDirectory.current.delete(statusDirectory.current.keys().next().value!);
+    statusDirectory.current.set(peer,profile);return profile;
+  };
+
   // Live-only encrypted transport. Use the cached, verified directory key; never
   // send social data to requests, unconfirmed contacts, or blocked contacts.
   const sendSocial = async(peerUid:string,packet:SocialPacket,guard:()=>boolean=()=>true):Promise<boolean>=>{
     const owner=activeUidRef.current,identity=activeIdentityRef.current,session=sendSessionRef.current;
+    if(isStatusPacket(packet)){
+      const socket=wsRef.current;
+      const current=()=>!!owner&&!!identity&&activeUidRef.current===owner&&sendSessionRef.current===session&&!session.locked&&!blockedUidSetRef.current.has(peerUid)&&!deletedPeerRef.current.has(peerUid)&&guard()&&socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
+      if(!current()||!ownedUserRef.current||peerUid===owner)return false;
+      try{
+        const peer=await getStatusIdentity(peerUid),plaintext=SOCIAL_PREFIX+JSON.stringify(packet);
+        if(!peer||!parseSocialPacket(plaintext)||!current())return false;
+        const createdAtMs=nextMessageTime(),id='status_'+crypto.randomUUID(),expiresAtMs=createdAtMs+SOCIAL_ENVELOPE_TTL;
+        const encrypted=await encryptMessageForPeer({senderUid:owner!,recipientUid:peerUid,plaintext,retentionBinding:socialBinding(id,createdAtMs,expiresAtMs),ratchetCounter:reserveRatchet(),senderIdentity:identity!,recipientEcdhPub:peer.ecdhKeyPub});
+        const envelope:EncryptedMessageEnvelope={id,senderUid:owner!,recipientUid:peerUid,...encrypted,msgType:'status_update',status:'sent',createdAtMs,expiresAtMs};
+        if(!current()||!canRelayEnvelope(envelope))return false;
+        socket!.send(JSON.stringify({type:'chat:live-envelope',targetUid:peerUid,envelope}));return true;
+      }catch{return false;}
+    }
     const current=()=>{const c=contactsRef.current.find(x=>x.contactUid===peerUid);return !!c&&!c.isEchoBot&&!c.outboundUnconfirmed&&!isPendingContact(c)&&!blockedUidSetRef.current.has(peerUid)&&!deletedPeerRef.current.has(peerUid)&&activeUidRef.current===owner&&sendSessionRef.current===session&&!session.locked?c:undefined;};
     const contact=current(),socket=wsRef.current,transport=p2pTransportRef.current;
     if(!owner||!identity||!contact||peerUid===ECHO_BOT_UID||!guard())return false;
@@ -2371,7 +2430,7 @@ export function usePaksapEngine() {
   const transmitStatusFile=async(peer:string,manifest:PaksapFileManifest,next:number,guard:()=>boolean)=>{
     const owner=activeUidRef.current,session=sendSessionRef.current,transport=p2pTransportRef.current;
     if(!owner||!transport||!isStatusSourceManifest(manifest,owner)||!Number.isSafeInteger(next)||next<0||next>=manifest.chunkCount)return false;
-    const current=()=>guard()&&activeUidRef.current===owner&&session===sendSessionRef.current&&!session.locked&&p2pTransportRef.current===transport&&contactsRef.current.some(c=>c.contactUid===peer&&!c.outboundUnconfirmed&&!isPendingContact(c))&&!blockedUidSetRef.current.has(peer)&&!deletedPeerRef.current.has(peer);
+    const current=()=>guard()&&activeUidRef.current===owner&&session===sendSessionRef.current&&!session.locked&&p2pTransportRef.current===transport&&!blockedUidSetRef.current.has(peer)&&!deletedPeerRef.current.has(peer);
     if(!current())return false;
     const small=manifest.chunkCount<=LIVE_MAX_FILE_CHUNKS&&manifest.chunkSize<=128*1024;
     if(!small&&!transport.isConnected(peer)){
@@ -3754,7 +3813,7 @@ export function usePaksapEngine() {
     callStats,
     signOut,
     addContactByCode,
-    sendMessage,sendSocial,subscribeSocial,registerIncomingStatusFile,transmitStatusFile,reactToMessage,editTextMessage,
+    sendMessage,sendSocial,subscribeSocial,registerIncomingStatusFile,transmitStatusFile,statusConnectionEpoch,statusDiscovery,discoverPublicStatuses,announcePublicStatus,reactToMessage,editTextMessage,
     sendFile,
     resumeFileTransfer,withdrawVoiceNote,retryMessage,
     downloadFile,

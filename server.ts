@@ -64,6 +64,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const users = new Map<string, UserSessionRecord>();
   // Transient reverse presence subscribers: no scan of every account at each update.
   const presenceSubscribers=new Map<string,Set<string>>();
+  // Presence-only index of explicitly public updates; no content or audience lists.
+  const publicUpdates=new Map<string,number>();
   const rooms = new Map<string, Map<string, RoomPeer>>();
   const socketToUid = new Map<WebSocket, string>();
   const socketToDeviceId = new Map<WebSocket, string>();
@@ -132,7 +134,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   function removeOfflineUser(record:UserSessionRecord){
     if(record.sockets.size)return;
     record.lastSeenAt=Date.now();broadcastPresenceToContacts(record.uid);
-    replaceContactSubscriptions(record,new Set());users.delete(record.uid);
+    replaceContactSubscriptions(record,new Set());users.delete(record.uid);publicUpdates.delete(record.uid);
   }
 
   // Railway terminates TLS at its proxy. Trust the single platform proxy so
@@ -593,6 +595,27 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       const sender = users.get(senderUid);
       if (!sender) return;
 
+      if(type==='status:announce'||type==='status:discover'){
+        const token=socketToOwnedToken.get(ws);if(!token||!accountStore?.verify(token))return;
+        if(type==='status:announce'){
+          if(msg.enabled===true&&Number.isSafeInteger(msg.revision)&&Number(msg.revision)>0&&Number(msg.revision)<=Date.now()+300000)publicUpdates.set(senderUid,Number(msg.revision));
+          else publicUpdates.delete(senderUid);
+        }else{
+          // A bounded online index, paged rather than broadcasting to every user.
+          const offset=Number.isSafeInteger(msg.offset)&&Number(msg.offset)>=0?Math.min(1000000,Number(msg.offset)):0;
+          const authors=[];let cursor=0;
+          for(const [uid,revision] of publicUpdates){
+            if(cursor++<offset)continue;
+            if(uid===senderUid||isBlockedEitherWay(senderUid,uid)||![...(users.get(uid)?.sockets||[])].some(s=>socketToOwnedToken.has(s)&&s.readyState===WebSocket.OPEN))continue;
+            const profile=accountStore.profiles.own(uid);
+            if(profile)authors.push({uid,displayName:profile.displayName,revision,identityKeyPub:profile.identityKeyPub,ecdhKeyPub:profile.ecdhKeyPub,keyFingerprint:profile.keyFingerprint});
+            if(authors.length>=30)break;
+          }
+          safeSend(ws,{type:'status:discovery',authors,nextOffset:cursor<publicUpdates.size?cursor:null,offset});
+        }
+        return;
+      }
+
       if(type==='push:subscribe'||type==='push:unsubscribe'||type==='push:preferences'){
         const token=socketToOwnedToken.get(ws);
         const session=token&&accountStore?.listSessions(token).find(s=>s.current);
@@ -699,7 +722,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
             !Number.isSafeInteger(e.ratchetCounter)||!Number.isFinite(e.createdAtMs)||!Number.isFinite(e.expiresAtMs)||
             (e.retention!==undefined&&!(e.retention==='seen'&&e.expiresAtMs===0)&&!(e.retention==='timer'&&Number(e.expiresAtMs)>0))||
             (Number(e.expiresAtMs)>0&&Number(e.expiresAtMs)<=Date.now())) return;
-        if(e.msgType==='social_update' && (Number(e.expiresAtMs)-Number(e.createdAtMs)!==120000||Number(e.createdAtMs)>Date.now()+30000||e.retention!==undefined))return;
+        if((e.msgType==='social_update'||e.msgType==='status_update') && (Number(e.expiresAtMs)-Number(e.createdAtMs)!==120000||Number(e.createdAtMs)>Date.now()+30000||e.retention!==undefined))return;
+        if(e.msgType==='status_update'&&(!socketToOwnedToken.has(ws)||!accountStore?.profiles.own(targetUid)))return;
         const envelope=Object.fromEntries(['id','senderUid','recipientUid','msgType','status','ciphertext','iv','ephemeralPub','signature','ratchetCounter','createdAtMs','expiresAtMs','retention'].map(k=>[k,e[k]]));
         if(sendToUser(targetUid,{type:'chat:live-envelope',fromUid:senderUid,envelope})){
           safeSend(ws,{type:'chat:live-forwarded',targetUid,messageId:e.id});

@@ -98,7 +98,7 @@ export interface EncryptedMessageEnvelope {
   ephemeralPub: string;
   signature: string;
   ratchetCounter: number;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update' | 'status_update';
   status: 'sent' | 'delivered' | 'read';
   expiresAtMs: number;
   retention?: 'seen' | 'timer';
@@ -110,7 +110,7 @@ export interface DecryptedMessage {
   senderUid: string;
   recipientUid: string;
   plaintext: string;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update' | 'status_update';
   status: 'queued' | 'sent' | 'delivered' | 'read';
   verifiedSignature: boolean;
   ratchetCounter: number;

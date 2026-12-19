@@ -5,14 +5,14 @@ import {readLocalMessages,saveLocalMessage} from '../services/localEncryptedHist
 import {prepareProfilePicture} from '../services/profileMedia';
 import {deleteEncryptedFile,type PaksapFileManifest} from '../services/paksapFileTransfer';
 import {hasAttachmentSpace,isStatusSourceManifest,prepareStatusFile,statusFilePrefix,statusLocalManifest} from '../services/statusFiles';
-import {freshFix,getCurrentFix,validStatus,newerStatus,REQUEST_TTL,type GeoFix,type SocialPacket,type StatusUpdate} from '../services/socialProtocol';
+import {freshFix,getCurrentFix,validStatus,newerStatus,REQUEST_TTL,type GeoFix,type SocialPacket,type StatusUpdate,isStatusPacket,DEFAULT_STATUS_POLICY,validStatusPolicy,statusAllowed,type StatusPolicy,type PublicStatusAuthor} from '../services/socialProtocol';
 
-type Options={owner:string;contacts:ContactEntry[];blocked:Set<string>;presence:Record<string,PresenceState>;send:(peer:string,packet:SocialPacket,guard?:()=>boolean)=>Promise<boolean>;subscribe:(listener:(owner:string,peer:string,packet:SocialPacket)=>void)=>()=>void;registerIncomingStatusFile:(resolve:(owner:string,peer:string,fileId:string)=>PaksapFileManifest|undefined)=>()=>void;transmitStatusFile:(peer:string,manifest:PaksapFileManifest,next:number,guard:()=>boolean)=>Promise<boolean>;downloadFile:(descriptor:string,onProgress?:(percent:number)=>void)=>Promise<{ok:boolean;error?:string}>};
-type Cache={enabled:boolean;statuses:Record<string,StatusUpdate>};
+type Options={owner:string;contacts:ContactEntry[];blocked:Set<string>;presence:Record<string,PresenceState>;send:(peer:string,packet:SocialPacket,guard?:()=>boolean)=>Promise<boolean>;subscribe:(listener:(owner:string,peer:string,packet:SocialPacket,name?:string)=>void)=>()=>void;connectionEpoch:number;discovery:{authors:PublicStatusAuthor[];nextOffset:number|null;serial:number};discoverPublic:(offset?:number)=>void;announcePublic:(enabled:boolean,revision:number)=>void;registerIncomingStatusFile:(resolve:(owner:string,peer:string,fileId:string)=>PaksapFileManifest|undefined)=>()=>void;transmitStatusFile:(peer:string,manifest:PaksapFileManifest,next:number,guard:()=>boolean)=>Promise<boolean>;downloadFile:(descriptor:string,onProgress?:(percent:number)=>void)=>Promise<{ok:boolean;error?:string}>};
+type Cache={enabled:boolean;statuses:Record<string,StatusUpdate>;statusPolicy:StatusPolicy;statusNames:Record<string,string>;viewers:string[]};
 type Share={until:number;requestId?:string};
 type Pending={id:string;at:number;direction:'incoming'|'outgoing'};
 type Remote={profile?:GeoFix;chat?:GeoFix;profileAt?:number;chatAt?:number};
-const EMPTY:Cache={enabled:false,statuses:{}};
+const EMPTY:Cache={enabled:false,statuses:{},statusPolicy:DEFAULT_STATUS_POLICY,statusNames:{},viewers:[]};
 const vault=(owner:string)=>'owned-vault:social:'+owner;
 const confirmed=(c:ContactEntry,b:Set<string>)=>!c.isEchoBot&&!isPendingContact(c)&&!c.outboundUnconfirmed&&!b.has(c.contactUid)&&!!c.ecdhKeyPub;
 export function useSocialFeatures(options:Options){
@@ -39,6 +39,34 @@ export function useSocialFeatures(options:Options){
   const isReady=readyOwner===owner&&!!owner;
   const eligible=(peer:string)=>!!ownerRef.current&&opts.current.contacts.some(c=>c.contactUid===peer&&confirmed(c,opts.current.blocked));
   const eligiblePeers=()=>opts.current.contacts.filter(c=>confirmed(c,opts.current.blocked)).map(c=>c.contactUid);
+  const validPeer=(peer:string)=>!!ownerRef.current&&peer!==ownerRef.current&&/^pk_[a-f0-9]{32}$/.test(peer)&&!opts.current.blocked.has(peer);
+  const isStatusContact=(peer:string)=>opts.current.contacts.some(c=>c.contactUid===peer&&!c.isEchoBot&&!isPendingContact(c)&&!opts.current.blocked.has(peer));
+  const mayView=(peer:string)=>validPeer(peer)&&statusAllowed(cacheRef.current.statusPolicy,peer,isStatusContact(peer),opts.current.blocked.has(peer));
+  const statusPeers=()=>opts.current.contacts.filter(c=>validPeer(c.contactUid)&&!isPendingContact(c)).map(c=>c.contactUid);
+  const statusSend=(peer:string,p:SocialPacket,guard?:()=>boolean)=>validPeer(peer)?opts.current.send(peer,p,guard):Promise.resolve(false);
+  const announce=()=>{const account=ownerRef.current,status=cacheRef.current.statuses[account];opts.current.announcePublic(cacheRef.current.statusPolicy.audience==='everyone'&&!!status&&(!!status.text||!!status.photo||!!status.attachment),status?.revision||0);};
+  // Never send a full manifest after a privacy change. A signed empty revision
+  // removes the previous copy from a reachable viewer's Updates feed.
+  const sendStatusTo=async(peer:string)=>{
+    const account=ownerRef.current,status=cacheRef.current.statuses[account];if(!status||!validPeer(peer)||readyRef.current!==account)return;
+    const allowed=mayView(peer),revision=status.revision;
+    if(!allowed&&!cacheRef.current.viewers.includes(peer))return;
+    const packet=allowed?status:{revision,createdAt:status.createdAt,text:'',photo:''};
+    const guard=()=>account===ownerRef.current&&readyRef.current===account&&cacheRef.current.statuses[account]?.revision===revision&&mayView(peer)===allowed;
+    if(await statusSend(peer,{kind:'status',status:packet},guard)&&allowed&&guard()&&!cacheRef.current.viewers.includes(peer)){
+      const viewers=[...cacheRef.current.viewers,peer].slice(-2000);
+      void updateCache({...cacheRef.current,viewers},account).catch(()=>{});
+    }
+  };
+  const notifyGeneration=useRef(0);
+  const syncBusy=useRef<{owner:string;epoch:number}|null>(null);
+  const notifyViewers=()=>{
+    // Batched to avoid large simultaneous crypto/storage work or socket bursts.
+    const peers=[...new Set([...statusPeers(),...cacheRef.current.viewers])];
+    const account=ownerRef.current,generation=++notifyGeneration.current;
+    void (async()=>{for(let i=0;i<peers.length&&ownerRef.current===account&&notifyGeneration.current===generation;i+=6){await Promise.all(peers.slice(i,i+6).map(sendStatusTo));if(i+6<peers.length)await new Promise(r=>setTimeout(r,700));}})();
+  };
+
   const updateCache=(next:Cache,scope=ownerRef.current)=>{
     if(!scope||readyRef.current!==scope||ownerRef.current!==scope)return Promise.reject(Error('The account changed. Try again.'));
     cacheRef.current=next;setCache(next);
@@ -69,12 +97,12 @@ export function useSocialFeatures(options:Options){
     for(const [peer,share] of Object.entries(sharesRef.current))if(share.until>Date.now())sendFix(peer,'chat',position);
   };
   useEffect(()=>{
-    const scope=owner;readyRef.current='';cacheRef.current=EMPTY;setCache(EMPTY);setReadyOwner('');setRemote({});fixRef.current=undefined;setFix(undefined);updateShares({});updateRequests({});setNotice('');lastSent.current={};receiving.current.clear();cachedManifests.current.clear();outbound.current=new Set();setFileProgress({});setFileErrors({});setPrepareProgress(undefined);preparing.current=undefined;
+    const scope=owner;notifyGeneration.current++;syncBusy.current=null;readyRef.current='';cacheRef.current=EMPTY;setCache(EMPTY);setReadyOwner('');setRemote({});fixRef.current=undefined;setFix(undefined);updateShares({});updateRequests({});setNotice('');lastSent.current={};receiving.current.clear();cachedManifests.current.clear();outbound.current=new Set();setFileProgress({});setFileErrors({});setPrepareProgress(undefined);preparing.current=undefined;
     if(!scope)return;
     let cancelled=false;const id=vault(scope);
     void writeTail.current.catch(()=>{}).then(()=>readLocalMessages<Cache>(id,scope)).then(rows=>{
       if(cancelled||ownerRef.current!==scope)return;
-      const saved=rows[0]?.payload, next:Cache={enabled:saved?.enabled===true,statuses:{}};
+      const saved=rows[0]?.payload, next:Cache={enabled:saved?.enabled===true,statuses:{},statusPolicy:validStatusPolicy(saved?.statusPolicy)?saved.statusPolicy:DEFAULT_STATUS_POLICY,statusNames:saved?.statusNames||{},viewers:Array.isArray(saved?.viewers)?saved.viewers.filter(x=>typeof x==='string').slice(-2000):saved?.statuses?.[scope]?statusPeers().slice(-2000):[]};
       for(const [peer,status] of Object.entries(saved?.statuses||{}))if(validStatus(status)&&(!status.attachment||isStatusSourceManifest(status.attachment,peer)))next.statuses[peer]=status;
       cacheRef.current=next;readyRef.current=scope;setCache(next);setReadyOwner(scope);
     }).catch(()=>{if(!cancelled)setNotice('Device storage is unavailable. Updates and live-sharing preferences cannot be loaded.');});
@@ -155,8 +183,8 @@ export function useSocialFeatures(options:Options){
       const status:StatusUpdate={text:clean,photo,createdAt:stamp,revision,...(attachment?{attachment}:{})};
       await updateCache({...cacheRef.current,statuses:{...cacheRef.current.statuses,[account]:status}},account);
       removeStatusFile(account,account,previous);
-      for(const peer of eligiblePeers())if((opts.current.presence[peer]?.online||opts.current.presence[peer]?.hidden))void send(peer,{kind:'status',status});
-      setNotice('Update saved on this device. Online contacts can receive it securely.');
+      announce();notifyViewers();
+      setNotice(cacheRef.current.statusPolicy.audience==='nobody'?'Update saved privately. No one else can receive it.':'Update saved. Allowed viewers can receive it securely when connected.');
     }catch(error){
       if(attachment)await deleteEncryptedFile(attachment).catch(()=>{});
       if(guard()&&attachment&&cacheRef.current.statuses[account]?.attachment?.fileId===attachment.fileId){const statuses={...cacheRef.current.statuses};if(previous)statuses[account]=previous;else delete statuses[account];cacheRef.current={...cacheRef.current,statuses};setCache(cacheRef.current);}
@@ -168,12 +196,22 @@ export function useSocialFeatures(options:Options){
     const status:StatusUpdate={text:'',photo:'',createdAt:stamp,revision:Math.max(stamp,(previous?.revision||0)+1)};
     await updateCache({...cacheRef.current,statuses:{...cacheRef.current.statuses,[account]:status}},account);
     removeStatusFile(account,account,previous);
-    for(const peer of eligiblePeers())if((opts.current.presence[peer]?.online||opts.current.presence[peer]?.hidden))void send(peer,{kind:'status',status});
-    setNotice('Update removed. Contacts will receive the removal when connected.');
+    announce();notifyViewers();
+    setNotice('Update removed. Reachable viewers will receive the removal.')
+  };
+  const setStatusPolicy=async(policy:StatusPolicy)=>{
+    const account=ownerRef.current;if(!isReady||!validStatusPolicy(policy))throw Error('Choose a valid updates audience.');
+    if(policy.audience==='selected'&&!isStatusContact(policy.selectedUid!))throw Error('Select a saved contact.');
+    const old=cacheRef.current.statuses[account],statuses={...cacheRef.current.statuses};
+    if(old)statuses[account]={...old,revision:Math.max(Date.now(),old.revision+1)};
+    // Update the in-memory policy before any asynchronous encryption/transfer.
+    const saved=updateCache({...cacheRef.current,statusPolicy:policy,statuses},account);
+    announce();notifyViewers();await saved;
+    setNotice('Status privacy saved on this device.');
   };
   const resolveIncomingFile=useRef<(account:string,peer:string,fileId:string)=>PaksapFileManifest|undefined>(()=>undefined);
   resolveIncomingFile.current=(account,peer,fileId)=>{
-    if(account!==ownerRef.current||account!==readyRef.current||!eligible(peer)||receiving.current.get(peer)?.fileId!==fileId)return;
+    if(account!==ownerRef.current||account!==readyRef.current||!validPeer(peer)||receiving.current.get(peer)?.fileId!==fileId)return;
     const manifest=cacheRef.current.statuses[peer]?.attachment;
     if(!manifest||manifest.fileId!==fileId||!isStatusSourceManifest(manifest,peer))return;
     const key=account+':'+peer+':'+fileId;
@@ -189,13 +227,13 @@ export function useSocialFeatures(options:Options){
       for(const [peer,status] of Object.entries(cacheRef.current.statuses)){
         if(ownerRef.current!==account||readyRef.current!==account)break;
         const manifest=status.attachment;
-        if(peer===account||!manifest||!eligible(peer))continue;
+        if(peer===account||!manifest||!validPeer(peer))continue;
         const fileId=manifest.fileId,key=peer+':'+fileId;
         const prefix=await statusFilePrefix(manifest,account,peer).catch(()=>0);
         if(ownerRef.current!==account||cacheRef.current.statuses[peer]?.attachment?.fileId!==fileId)continue;
         setFileProgress(old=>old[key]===prefix?old:{...old,[key]:prefix});
         if(prefix===manifest.chunkCount){receiving.current.delete(peer);setFileErrors(old=>old[key]?{...old,[key]:''}:old);continue;}
-        if(!(opts.current.presence[peer]?.online||opts.current.presence[peer]?.hidden)&&forcePeer!==peer)continue;
+        if(!navigator.onLine&&forcePeer!==peer)continue;
         const last=receiving.current.get(peer),stamp=Date.now();
         // Renew only after a stalled transfer, or a user taps Retry. Prefixes
         // are durable across reload and reconnect, not optimistic counters.
@@ -204,25 +242,25 @@ export function useSocialFeatures(options:Options){
           if(stamp-last.at<25000&&forcePeer!==peer)continue;
         }
         if(!await hasAttachmentSpace(manifest.size,manifest.chunkCount-prefix)){setFileErrors(old=>({...old,[key]:'Not enough free device storage. Free space and retry.'}));continue;}
-        if(ownerRef.current!==account||!eligible(peer)||cacheRef.current.statuses[peer]?.attachment?.fileId!==fileId)continue;
+        if(ownerRef.current!==account||!validPeer(peer)||cacheRef.current.statuses[peer]?.attachment?.fileId!==fileId)continue;
         receiving.current.set(peer,{fileId,next:prefix,at:stamp});
-        const ok=await send(peer,{kind:'status_file_request',fileId,revision:status.revision,next:prefix,at:stamp});
+        const ok=await statusSend(peer,{kind:'status_file_request',fileId,revision:status.revision,next:prefix,at:stamp});
         if(ownerRef.current===account)setFileErrors(old=>({...old,[key]:ok?'':'Waiting for the sender to reconnect.'}));
       }
     }finally{checking.current=false;}
   };
   const checkFilesRef=useRef(checkStatusFiles);checkFilesRef.current=checkStatusFiles;
-  const pendingAttachments=isReady&&Object.entries(cache.statuses).some(([peer,s])=>peer!==owner&&eligible(peer)&&s.attachment&&fileProgress[peer+':'+s.attachment.fileId]!==s.attachment.chunkCount);
+  const pendingAttachments=isReady&&Object.entries(cache.statuses).some(([peer,s])=>peer!==owner&&validPeer(peer)&&s.attachment&&fileProgress[peer+':'+s.attachment.fileId]!==s.attachment.chunkCount);
   useEffect(()=>{if(!pendingAttachments)return;const timer=window.setInterval(()=>void checkFilesRef.current().catch(()=>{}),3000);void checkFilesRef.current().catch(()=>{});return()=>clearInterval(timer);},[pendingAttachments,owner]);
   const downloadStatusFile=(peer:string,status:StatusUpdate,onProgress?:(percent:number)=>void)=>{
     const account=ownerRef.current,manifest=status.attachment;
-    if(!manifest||!account||peer!==account&&!eligible(peer)||cacheRef.current.statuses[peer]?.attachment?.fileId!==manifest.fileId)return Promise.resolve({ok:false,error:'This update is no longer available.'});
+    if(!manifest||!account||peer!==account&&!validPeer(peer)||cacheRef.current.statuses[peer]?.attachment?.fileId!==manifest.fileId)return Promise.resolve({ok:false,error:'This update is no longer available.'});
     const local=statusLocalManifest(manifest,account,peer);
     return opts.current.downloadFile('PAKSAP_FILE_V1:'+JSON.stringify(local),onProgress);
   };
-  const onPacketRef=useRef<(account:string,peer:string,p:SocialPacket)=>void>(()=>{});
-  onPacketRef.current=(account,peer,p)=>{
-    if(account!==ownerRef.current||readyRef.current!==account||!eligible(peer))return;
+  const onPacketRef=useRef<(account:string,peer:string,p:SocialPacket,name?:string)=>void>(()=>{});
+  onPacketRef.current=(account,peer,p,name)=>{
+    if(account!==ownerRef.current||readyRef.current!==account||(isStatusPacket(p)?!validPeer(peer):!eligible(peer)))return;
     if(p.kind==='location'||p.kind==='location_stop'){
       setNow(Date.now());
       setRemote(old=>{const entry=old[peer]||{},key=p.scope==='profile'?'profileAt':'chatAt',at=p.kind==='location'?p.fix.at:p.at;
@@ -231,16 +269,19 @@ export function useSocialFeatures(options:Options){
       });return;
     }
     if(p.kind==='status'){
-      if(p.status.attachment&&!isStatusSourceManifest(p.status.attachment,peer)||p.status.text&&evaluateMessageSafety(p.status.text)!=='allow'||!newerStatus(cacheRef.current.statuses[peer],p.status))return;
+      // An authenticated author's status can arrive without creating a chat.
+      // Bound the number of unfamiliar authors kept locally.
+      if(!cacheRef.current.statuses[peer]&&!isStatusContact(peer)&&Object.keys(cacheRef.current.statuses).length>=600)return;
+      if(p.status.attachment&&!isStatusSourceManifest(p.status.attachment,peer)||p.status.text&&evaluateMessageSafety(p.status.text)!=='allow'||(!newerStatus(cacheRef.current.statuses[peer],p.status)&&!(cacheRef.current.statuses[peer]?.revision===p.status.revision&&!p.status.text&&!p.status.photo&&!p.status.attachment&&(cacheRef.current.statuses[peer]?.text||cacheRef.current.statuses[peer]?.photo||cacheRef.current.statuses[peer]?.attachment))))return;
       const previous=cacheRef.current.statuses[peer];receiving.current.delete(peer);cachedManifests.current.clear();
       if(previous?.attachment){const key=peer+':'+previous.attachment.fileId;setFileProgress(old=>{const next={...old};delete next[key];return next;});setFileErrors(old=>{const next={...old};delete next[key];return next;});}
-      void updateCache({...cacheRef.current,statuses:{...cacheRef.current.statuses,[peer]:p.status}},account).then(()=>{if(previous?.attachment?.fileId!==p.status.attachment?.fileId)removeStatusFile(account,peer,previous);void checkFilesRef.current().catch(()=>{});}).catch(()=>setNotice('Could not save a received update on this device.'));return;
+      void updateCache({...cacheRef.current,statuses:{...cacheRef.current.statuses,[peer]:p.status},statusNames:{...cacheRef.current.statusNames,[peer]:name||cacheRef.current.statusNames[peer]||opts.current.contacts.find(c=>c.contactUid===peer)?.alias||'Paksap user'}},account).then(()=>{if(previous?.attachment?.fileId!==p.status.attachment?.fileId)removeStatusFile(account,peer,previous);void checkFilesRef.current().catch(()=>{});}).catch(()=>setNotice('Could not save a received update on this device.'));return;
     }
     if(p.kind==='status_file_request'){
       const status=cacheRef.current.statuses[account],manifest=status?.attachment;
-      if(!manifest||status.revision!==p.revision||manifest.fileId!==p.fileId||p.next>=manifest.chunkCount||outbound.current.size>0)return;
+      if(!mayView(peer)||!manifest||status.revision!==p.revision||manifest.fileId!==p.fileId||p.next>=manifest.chunkCount||outbound.current.size>0)return;
       const active=outbound.current,key=peer+':'+manifest.fileId;active.add(key);
-      const guard=()=>account===ownerRef.current&&readyRef.current===account&&eligible(peer)&&cacheRef.current.statuses[account]?.revision===p.revision&&cacheRef.current.statuses[account]?.attachment?.fileId===p.fileId;
+      const guard=()=>account===ownerRef.current&&readyRef.current===account&&mayView(peer)&&cacheRef.current.statuses[account]?.revision===p.revision&&cacheRef.current.statuses[account]?.attachment?.fileId===p.fileId;
       void opts.current.transmitStatusFile(peer,manifest,p.next,guard).catch(()=>false).finally(()=>active.delete(key));return;
     }
     if(p.kind==='location_query'){
@@ -248,7 +289,7 @@ export function useSocialFeatures(options:Options){
       return;
     }
     if(p.kind==='status_sync'){
-      const status=cacheRef.current.statuses[account];if(status)void send(peer,{kind:'status',status});
+      void sendStatusTo(peer);
       const f=freshFix(fixRef.current);if(f&&cacheRef.current.enabled)sendFix(peer,'profile',f);
       return;
     }
@@ -264,7 +305,7 @@ export function useSocialFeatures(options:Options){
       setNotice('Mutual location sharing is connected.');
     }else setNotice('Your contact declined the location request.');
   };
-  useEffect(()=>options.subscribe((account,peer,p)=>onPacketRef.current(account,peer,p)),[options.subscribe]);
+  useEffect(()=>options.subscribe((account,peer,p,name)=>onPacketRef.current(account,peer,p,name)),[options.subscribe]);
 
   const watching=isReady&&(cache.enabled||Object.keys(shares).length>0);
   useEffect(()=>{
@@ -296,14 +337,42 @@ export function useSocialFeatures(options:Options){
     const timer=window.setInterval(tick,5000);const visible=()=>{if(document.visibilityState==='visible')tick();};document.addEventListener('visibilitychange',visible);tick();return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
   },[activeClock,owner]);
   const refreshProfileLocation=(peer:string)=>{if(readyRef.current===ownerRef.current&&eligible(peer))void send(peer,{kind:'location_query',at:Date.now()});};
-  const sync=()=>{
-    const account=ownerRef.current;if(!account||readyRef.current!==account)return;
-    for(const peer of eligiblePeers())if((opts.current.presence[peer]?.online||opts.current.presence[peer]?.hidden))void send(peer,{kind:'status_sync',at:Date.now()});
+  const rosterKey=options.contacts.filter(c=>!c.isEchoBot&&!isPendingContact(c)&&!options.blocked.has(c.contactUid)).map(c=>c.contactUid).sort().join('|');
+  const previousRoster=useRef<{owner:string;key:string}>({owner:'',key:''});
+  useEffect(()=>{
+    if(!isReady)return;
+    const previous=previousRoster.current;previousRoster.current={owner,key:rosterKey};
+    if(previous.owner!==owner||previous.key===rosterKey||!['contacts','selected'].includes(cacheRef.current.statusPolicy.audience))return;
+    const status=cacheRef.current.statuses[owner];if(!status)return;
+    void updateCache({...cacheRef.current,statuses:{...cacheRef.current.statuses,[owner]:{...status,revision:Math.max(Date.now(),status.revision+1)}}},owner).then(()=>{announce();notifyViewers();}).catch(()=>{});
+  },[isReady,owner,rosterKey]);
+  const lastQuery=useRef<Record<string,number>>({});
+  const queryStatus=(peer:string,force=false)=>{
+    if(!validPeer(peer)||!navigator.onLine)return;
+    const now=Date.now();if(!force&&now-(lastQuery.current[peer]||0)<5000)return;
+    lastQuery.current[peer]=now;void statusSend(peer,{kind:'status_sync',at:now});
   };
-  const onlineKey=options.contacts.filter(c=>confirmed(c,options.blocked)&&(options.presence[c.contactUid]?.online||options.presence[c.contactUid]?.hidden)).map(c=>c.contactUid).sort().join('|');
-  useEffect(()=>{if(!isReady)return;sync();const timer=window.setInterval(sync,90000);return()=>clearInterval(timer);},[isReady,onlineKey,owner]);
+  const sync=(publicFeed=true)=>{
+    const account=ownerRef.current;if(!account||readyRef.current!==account||!navigator.onLine)return;
+    announce();
+    const peers=[...new Set([...statusPeers(),...Object.keys(cacheRef.current.statuses).filter(p=>p!==account)])];
+    const epoch=opts.current.connectionEpoch,run={owner:account,epoch};
+    if(syncBusy.current?.owner!==account||syncBusy.current?.epoch!==epoch){
+      syncBusy.current=run;
+      void (async()=>{try{for(let i=0;i<peers.length&&ownerRef.current===account&&opts.current.connectionEpoch===epoch;i+=6){peers.slice(i,i+6).forEach(p=>queryStatus(p));if(i+6<peers.length)await new Promise(r=>setTimeout(r,700));}}finally{if(syncBusy.current===run)syncBusy.current=null;}})();
+    }
+    if(publicFeed)opts.current.discoverPublic(0);
+  };
+  const onlineKey=options.contacts.filter(c=>validPeer(c.contactUid)&&(options.presence[c.contactUid]?.online||options.presence[c.contactUid]?.hidden)).map(c=>c.contactUid).sort().join('|');
+  useEffect(()=>{lastQuery.current={};if(isReady&&options.connectionEpoch){announce();notifyViewers();}},[isReady,owner,options.connectionEpoch]);
+  useEffect(()=>{if(!isReady)return;sync(false);const timer=window.setInterval(()=>sync(false),20000);return()=>clearInterval(timer);},[isReady,onlineKey,owner,options.connectionEpoch]);
+  useEffect(()=>{if(!isReady)return;for(const author of options.discovery.authors)if(cacheRef.current.statuses[author.uid]?.revision!==author.revision)queryStatus(author.uid,true);},[isReady,options.discovery.serial,owner]);
+  // Reannounce and synchronize public feed when reconnecting, without
+  // broadcasting private status content or querying the entire account base.
+  const loadMorePublic=()=>{const next=opts.current.discovery.nextOffset;if(next!==null)opts.current.discoverPublic(next);};
   return {ready:isReady,enabled:isReady&&cache.enabled,fix:isReady?freshFix(fix,now):undefined,notice,setNotice,now,shares:isReady?shares:{},requests:isReady?requests:{},setProfileSharing,startChatSharing,stopChatSharing,requestMutual,replyMutual,cancelMutual,refreshProfileLocation,publishStatus,clearStatus,sync,ownStatus:isReady?cache.statuses[owner]:undefined,owner,prepareProgress,fileProgress,fileErrors,downloadStatusFile,retryStatusFile:(peer:string)=>void checkFilesRef.current(peer).catch(()=>{}),
-    statuses:isReady?Object.entries(cache.statuses).filter(([peer,s])=>peer!==owner&&eligible(peer)&&(s.text||s.photo||s.attachment)):[],
+    statuses:isReady?Object.entries(cache.statuses).filter(([peer,s])=>peer!==owner&&validPeer(peer)&&(s.text||s.photo||s.attachment)):[],
+    statusPolicy:cache.statusPolicy,setStatusPolicy,statusNames:cache.statusNames,loadMorePublic,hasMorePublic:options.discovery.nextOffset!==null,statusContacts:options.contacts.filter(c=>isStatusContact(c.contactUid)),
     remoteLocation:(peer:string,scope:'profile'|'chat')=>isReady&&eligible(peer)?freshFix(remote[peer]?.[scope],now):undefined,
     canShare:(peer:string)=>isReady&&eligible(peer)};
 }
