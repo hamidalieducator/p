@@ -17,7 +17,7 @@ export interface P2PMessageEnvelope {
   ephemeralPub: string;
   signature: string;
   ratchetCounter: number;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update';
   status: 'sent' | 'delivered' | 'read';
   expiresAtMs: number;
   createdAtMs: number;
@@ -46,7 +46,7 @@ function isEnvelope(value: unknown): value is P2PMessageEnvelope {
     typeof v.ephemeralPub === 'string' && typeof v.signature === 'string' &&
     Number.isSafeInteger(v.ratchetCounter) && Number.isFinite(v.createdAtMs) &&
     Number.isFinite(v.expiresAtMs) &&
-    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control'].includes(String(v.msgType)) &&
+    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control', 'social_update'].includes(String(v.msgType)) &&
     ['sent', 'delivered', 'read'].includes(String(v.status));
 }
 

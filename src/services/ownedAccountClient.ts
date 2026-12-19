@@ -77,6 +77,7 @@ export async function listOwnedSessions(user:OwnedUser):Promise<AccountLogin[]>{
 export async function revokeOwnedSessions(user:OwnedUser,sessionId?:string):Promise<{revoked:number;sessions:AccountLogin[]}>{
   return authorized(user,'/sessions/revoke',{method:'POST',body:JSON.stringify(sessionId?{sessionId}:{allOther:true})});
 }
+export async function getOwnedDeviceAvailability(user:OwnedUser):Promise<boolean|null>{return (await authorized<{online:boolean|null}>(user,'/device-availability')).online;}
 export async function getOwnedProfile(user:OwnedUser):Promise<UserPublicProfile|null>{
   return (await authorized<{profile:UserPublicProfile|null}>(user,'/profile')).profile;
 }

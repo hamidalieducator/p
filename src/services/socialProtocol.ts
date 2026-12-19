@@ -1,0 +1,64 @@
+/** Signed private social packets. Live coordinates never enter durable chat history. */
+import {validProfilePicture} from './profileMedia';
+export const SOCIAL_PREFIX='PAKSAP_SOCIAL_V1:';
+export const LIVE_LOCATION_TTL=90_000;
+export const REQUEST_TTL=180_000;
+export const SOCIAL_ENVELOPE_TTL=120_000;
+export type GeoFix={latitude:number;longitude:number;accuracy:number;at:number};
+export type StatusUpdate={revision:number;text:string;photo:string;createdAt:number};
+export type SocialPacket=
+  | {kind:'location';scope:'profile'|'chat';fix:GeoFix}
+  | {kind:'location_stop';scope:'profile'|'chat';at:number}
+  | {kind:'location_request'|'location_accept'|'location_decline';id:string;at:number}
+  | {kind:'status';status:StatusUpdate}
+  | {kind:'status_sync';at:number};
+const validTime=(n:unknown,now:number,ttl:number):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0&&n<=now+30_000&&n>=now-ttl;
+const scope=(value:unknown):value is 'profile'|'chat'=>value==='profile'||value==='chat';
+export function validFix(f:unknown):f is GeoFix{
+  if(!f||typeof f!=='object')return false;
+  const v=f as GeoFix;
+  return Number.isFinite(v.latitude)&&Math.abs(v.latitude)<=90&&Number.isFinite(v.longitude)&&Math.abs(v.longitude)<=180&&Number.isFinite(v.accuracy)&&v.accuracy>=0&&v.accuracy<=100000&&Number.isSafeInteger(v.at)&&v.at>0;
+}
+export function validStatus(v:unknown):v is StatusUpdate{
+  if(!v||typeof v!=='object')return false;
+  const s=v as StatusUpdate;
+  return Number.isSafeInteger(s.revision)&&s.revision>0&&Number.isSafeInteger(s.createdAt)&&s.createdAt>0&&typeof s.text==='string'&&s.text.length<=1000&&validProfilePicture(s.photo,35000);
+}
+export function parseSocialPacket(plaintext:string,now=Date.now()):SocialPacket|null{
+  try{
+    if(!plaintext.startsWith(SOCIAL_PREFIX)||plaintext.length>39000)return null;
+    const p=JSON.parse(plaintext.slice(SOCIAL_PREFIX.length));
+    if(!p||typeof p!=='object')return null;
+    switch(p.kind){
+      case 'location':return scope(p.scope)&&validFix(p.fix)&&validTime(p.fix.at,now,LIVE_LOCATION_TTL)?{kind:p.kind,scope:p.scope,fix:{latitude:p.fix.latitude,longitude:p.fix.longitude,accuracy:p.fix.accuracy,at:p.fix.at}}:null;
+      case 'location_stop':return scope(p.scope)&&validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:p.kind,scope:p.scope,at:p.at}:null;
+      case 'location_request':case 'location_accept':case 'location_decline':
+        return typeof p.id==='string'&&/^[a-f0-9-]{36}$/i.test(p.id)&&validTime(p.at,now,REQUEST_TTL)?{kind:p.kind,id:p.id,at:p.at}:null;
+      case 'status':return validStatus(p.status)&&p.status.revision<=now+300_000&&p.status.createdAt<=now+300_000?{kind:'status',status:{revision:p.status.revision,createdAt:p.status.createdAt,text:p.status.text,photo:p.status.photo}}:null;
+      case 'status_sync':return validTime(p.at,now,SOCIAL_ENVELOPE_TTL)?{kind:'status_sync',at:p.at}:null;
+      default:return null;
+    }
+  }catch{return null;}
+}
+export const socialBinding=(id:string,createdAtMs:number,expiresAtMs:number)=>JSON.stringify(['paksap-social-v1',id,createdAtMs,expiresAtMs]);
+export function freshFix(f:GeoFix|undefined,now=Date.now()){return f&&validFix(f)&&validTime(f.at,now,LIVE_LOCATION_TTL)?f:undefined;}
+export function fixFromPosition(p:GeolocationPosition):GeoFix{
+  const fix={latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,at:Math.floor(p.timestamp)};
+  if(!validFix(fix))throw Error('The device returned an invalid location.');return fix;
+}
+export function getCurrentFix():Promise<GeoFix>{
+  if(!navigator.geolocation)return Promise.reject(Error('Location is not available on this device.'));
+  return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(p=>{try{resolve(fixFromPosition(p));}catch(e){reject(e);}},e=>reject(Error(e.code===1?'Location permission is not granted.':e.code===3?'Location timed out. Try again outdoors.':'Location is currently unavailable.')),{enableHighAccuracy:true,timeout:18000,maximumAge:0}));
+}
+export function mapsUrl(f:GeoFix){return 'https://www.openstreetmap.org/?mlat='+f.latitude.toFixed(6)+'&mlon='+f.longitude.toFixed(6)+'#map=16/'+f.latitude.toFixed(6)+'/'+f.longitude.toFixed(6);}
+export const CURRENT_LOCATION_PREFIX='PAKSAP_LOCATION_V1:';
+export function currentLocationText(f:GeoFix){return CURRENT_LOCATION_PREFIX+JSON.stringify(f);}
+export function parseCurrentLocation(text:string):GeoFix|null{
+  try{if(!text.startsWith(CURRENT_LOCATION_PREFIX)||text.length>250)return null;const v=JSON.parse(text.slice(CURRENT_LOCATION_PREFIX.length));return validFix(v)?v:null;}catch{return null;}
+}
+export function distanceMeters(a:GeoFix,b:GeoFix){
+  const rad=Math.PI/180, dLat=(b.latitude-a.latitude)*rad,dLon=(b.longitude-a.longitude)*rad;
+  const h=Math.sin(dLat/2)**2+Math.cos(a.latitude*rad)*Math.cos(b.latitude*rad)*Math.sin(dLon/2)**2;
+  return 6371000*2*Math.asin(Math.min(1,Math.sqrt(h)));
+}
+export function newerStatus(old:StatusUpdate|undefined,next:StatusUpdate){return !old||next.revision>old.revision;}

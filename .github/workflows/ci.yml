@@ -95,6 +95,9 @@ jobs:
           (echo >/dev/tcp/127.0.0.1/34789) 2>/dev/null
           npm run test:browser
 
+      - name: Two-account location and status browser tests
+        run: npm run test:social
+
       - name: Pairing storage tests
         run: npm run test:pairing-storage
 
@@ -248,6 +251,7 @@ jobs:
           plist=ios/App/App/Info.plist
           /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription PAKSAP uses your camera for video calls and QR device linking." "$plist" || /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string PAKSAP uses your camera for video calls and QR device linking." "$plist"
           /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription PAKSAP uses your microphone for encrypted calls and voice notes." "$plist" || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string PAKSAP uses your microphone for encrypted calls and voice notes." "$plist"
+          /usr/libexec/PlistBuddy -c "Set :NSLocationWhenInUseUsageDescription PAKSAP shares your location only with contacts you choose while the app is active." "$plist" || /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string PAKSAP shares your location only with contacts you choose while the app is active." "$plist"
           # Keep the owner's PAKSAP logo in the simulator app icon as well.
           find ios/App/App/Assets.xcassets/AppIcon.appiconset -name '*.png' -print0 | while IFS= read -r -d '' icon; do
             width=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/{print $2}')

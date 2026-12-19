@@ -1,0 +1,99 @@
+// Isolated two-account browser regression; test coordinates are synthetic.
+import {spawn,spawnSync} from 'node:child_process';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {createServer as createViteServer} from 'vite';
+import WebSocket from 'ws';
+const chrome=(process.env.CHROME_BIN?[process.env.CHROME_BIN]:['google-chrome','chromium','chromium-browser']).find(c=>spawnSync(c,['--version'],{stdio:'ignore',timeout:20000}).status===0);
+if(!chrome)throw Error('Chromium is required for social UI verification.');
+const tmp=mkdtempSync(join(tmpdir(),'paksap-social-'));let server,wss,store,vite;
+const browsers=[];const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,label,timeout=30000){const end=Date.now()+timeout;while(Date.now()<end){try{const v=await fn();if(v)return v}catch{}await sleep(200);}throw Error('Timed out: '+label);}
+function check(ok,label){if(!ok)throw Error(label);console.log(label+': PASS');}
+async function launch(name,lat,lon){
+ const profile=join(tmp,name),proc=spawn(chrome,['--headless=new','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--disable-dev-shm-usage','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,...(process.getuid?.()===0?['--no-sandbox']:[]),'about:blank'],{stdio:'ignore'});
+ const entry={proc};browsers.push(entry);
+ const port=await until(()=>readFileSync(join(profile,'DevToolsActivePort'),'utf8').split('\n')[0],name+' browser ready');
+ const tabs=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();const socket=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);entry.socket=socket;await once(socket,'open');
+ let id=0;const pending=new Map();socket.on('message',raw=>{const m=JSON.parse(raw.toString()),fn=pending.get(m.id);if(fn){pending.delete(m.id);fn(m)}});
+ const send=(method,params={})=>new Promise((resolve,reject)=>{const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error(method+' timed out'))},30000);pending.set(key,m=>{clearTimeout(timer);m.error?reject(Error(m.error.message)):resolve(m.result)});socket.send(JSON.stringify({id:key,method,params}));});
+ const evalIn=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
+ await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+ await send('Emulation.setGeolocationOverride',{latitude:lat,longitude:lon,accuracy:12});
+ return {send,eval:evalIn};
+}
+const click=(b,selector)=>b.eval(`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length);if(!e)throw Error('missing '+${JSON.stringify(selector)});e.click();return true})()`);
+const textClick=(b,text,within='document')=>b.eval(`(()=>{const e=[...${within}.querySelectorAll('button')].find(e=>e.getClientRects().length&&e.textContent.trim()===${JSON.stringify(text)});if(!e)throw Error('Missing button '+${JSON.stringify(text)});e.click();return true})()`);
+const has=(b,text)=>b.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
+try {
+ process.env.NODE_ENV='test';process.env.PAKSAP_OWNED_ONLY='1';process.env.PAKSAP_ACCOUNT_DB=join(tmp,'accounts.sqlite');process.env.PAKSAP_PAIRING_DB=join(tmp,'pairing.sqlite');
+ const {createPaksapApp}=await import('../server.ts');const app=await createPaksapApp();({server,wss,accountStore:store}=app);
+ vite=await createViteServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'spa'});app.app.use(vite.middlewares);server.listen(0,'127.0.0.1');await once(server,'listening');const origin='http://127.0.0.1:'+server.address().port;
+ const [a,b]=await Promise.all([launch('alpha',33.565,73.01),launch('beta',33.577,73.025)]);
+ for(const browser of [a,b]){
+   await browser.send('Browser.grantPermissions',{origin,permissions:['geolocation']});
+   await browser.send('Page.navigate',{url:origin+'/tests/browser-device-outbox.html'});await until(()=>browser.eval('typeof window.queueTest==="function"'),'fixture');
+ }
+ async function register(browser,username,displayName){
+   return browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),k=await import('/src/crypto/paksapCrypto.ts');const user=await a.authenticateOwned({username:${JSON.stringify(username)},displayName:${JSON.stringify(displayName)},password:'Social test fixture passphrase 2026'},true);const keys=await k.generateIdentityBundle();await a.saveOwnedIdentity(user.uid,keys);const profile=await a.publishOwnedProfile(user,keys);return profile;})()`);
+ }
+ const [ap,bp]=await Promise.all([register(a,'social_alpha','Alpha Fixture'),register(b,'social_beta','Beta Fixture')]);
+ check(BigInt(ap.accountNumber)!==BigInt(bp.accountNumber),'Unique sequential allocation for two accounts');
+ async function seed(browser,peer){
+   await browser.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),u=await a.restoreOwnedUser(),p= ${JSON.stringify(peer)};await a.mutateOwnedWorkspace(u,w=>({...w,contacts:[{id:p.uid,ownerId:u.uid,contactUid:p.uid,alias:p.displayName,paksapCode:p.paksapCode,verifiedFingerprint:p.keyFingerprint,isVerified:true,isMuted:false,identityKeyPub:p.identityKeyPub,ecdhKeyPub:p.ecdhKeyPub,privacyLastSeen:'contacts'}]}));})()`);
+ }
+ await Promise.all([seed(a,bp),seed(b,ap)]);
+ for(const browser of [a,b]){
+   await browser.send('Page.navigate',{url:origin+'/'});await until(()=>browser.eval('!!document.querySelector(".paksap-workspace-header")'),'signed-in workspace');
+   const needs=await browser.eval('!!document.querySelector(".paksap-startup-permissions[open]")');if(needs)await click(browser,'.paksap-permission-continue');
+   await until(()=>browser.eval('!document.querySelector(".paksap-startup-permissions")'),'permissions dismissed');
+   await until(()=>browser.eval(`(async()=>{let a=await import('/src/services/ownedAccountClient.ts'),u=await a.restoreOwnedUser();return await a.getOwnedDeviceAvailability(u)===true;})()`),'authenticated device online');
+ }
+ for(const width of [280,320,390,768,960,1440]){
+   await a.send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+   await click(a,'[data-nav=updates]');await until(()=>has(a,'My update'),'updates page');
+   const good=await a.eval(`(()=>{const page=document.querySelector('.ps-updates-page'),nav=[...document.querySelectorAll('[data-nav]')].filter(n=>n.getClientRects().length);return page.scrollWidth<=page.clientWidth+1&&nav.length===6&&nav.every(n=>n.getBoundingClientRect().right<=innerWidth+1)})()`);
+   check(good,'Updates layout at '+width+' px');await click(a,'[data-nav=chats]');
+ }
+ await a.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+ await click(a,'[data-nav=updates]');await click(b,'[data-nav=updates]');
+ await a.eval(`(()=>{let el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'Hello from Alpha!');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+ await textClick(a,'Publish update');await until(()=>has(a,'Hello from Alpha!'),'own saved update');await until(()=>has(b,'Hello from Alpha!'),'received update');
+ check(await b.eval(`(async()=>{const api=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),u=await api.restoreOwnedUser(),id='owned-vault:social:'+u.uid;const rows=await h.readLocalMessages(id,u.uid);return JSON.stringify(rows).includes('Hello from Alpha!')})()`),'Received update cached on recipient device');
+ await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload');
+ await click(b,'[data-nav=updates]');await until(()=>has(b,'Hello from Alpha!'),'cached update after reload');console.log('Status persisted across reload: PASS');
+ // A real synthetic JPEG exercises preparation, encrypted photo sync, and explicit export.
+ await a.eval(`(async()=>{const c=document.createElement('canvas');c.width=90;c.height=60;const ctx=c.getContext('2d');ctx.fillStyle='#0b68be';ctx.fillRect(0,0,90,60);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg'));const input=document.querySelector('.ps-updates-page input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File([blob],'fixture.jpg',{type:'image/jpeg'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
+ await textClick(a,'Publish update');await until(()=>b.eval('!!document.querySelector(".ps-status-photo")'),'received JPEG status');
+ check(await b.eval('document.querySelector(".ps-status-photo").src.startsWith("data:image/jpeg;base64,")'),'Encrypted photo update received');
+ await b.eval(`(()=>{const old=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){window.paksapExport={name:this.download,src:this.href};};try{[...document.querySelectorAll('.ps-status-card button')].find(x=>x.textContent.includes('Save to device')).click();}finally{HTMLAnchorElement.prototype.click=old;}return true;})()`);
+ check(await b.eval('window.paksapExport?.name.endsWith(".jpg")&&window.paksapExport?.src.startsWith("data:image/jpeg;base64,")'),'Explicit photo download prepared');
+ await click(a,'[data-nav=settings]');await until(()=>a.eval('!!document.querySelector("[aria-label=\\"Live location privacy\\"] [role=switch]")'),'location settings');
+ await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>has(a,'Your live profile location'),'own location');
+ await click(b,'[data-nav=chats]');await until(()=>b.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.includes('Alpha Fixture'))`),'contact list');
+ await b.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Alpha Fixture')).click()`);
+ await click(b,'[aria-label="Open contact info"]');await until(()=>has(b,"Alpha Fixture's live profile location"),'peer profile fix');
+ console.log('Opt-in live profile location received: PASS');
+ await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>b.eval(`!document.body.textContent.includes("Alpha Fixture's live profile location")`),'profile stop removes fix');
+ console.log('Profile sharing revocation: PASS');
+ await click(b,'[aria-label="Close contact info"]');await click(a,'[data-nav=chats]');
+ await a.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Beta Fixture')).click()`);
+ await click(a,'button[aria-label="Location sharing"]');await textClick(a,'Current location');
+ await until(()=>b.eval('!!document.querySelector(".ps-location-card") && document.body.textContent.includes("Current location")'),'current location in chat');
+ console.log('Current location encrypted chat delivery: PASS');
+ await textClick(a,'Request mutual location');await until(()=>has(b,'Accept & share'),'mutual request');
+ check(!(await has(b,"Alpha Fixture's live chat location")),'No live position before consent');
+ await textClick(b,'Accept & share');await until(()=>has(a,"Beta Fixture's live chat location"),'requester receives peer fix');
+ await until(()=>has(b,"Alpha Fixture's live chat location"),'recipient receives peer fix');
+ check(await a.eval('!!document.querySelector(".ps-relative-map")'),'Both positions in private relative map');
+ await textClick(a,'Stop live sharing');await until(()=>b.eval(`!document.body.textContent.includes("Alpha Fixture's live chat location")`),'one-to-one location stopped');
+ await textClick(b,'Stop live sharing');console.log('Mutual consent and independent revocation: PASS');
+ check(await a.eval(`(async()=>{const api=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),u=await api.restoreOwnedUser(),rows=await h.readLocalOwnerRecords(u.uid);return !rows.some(r=>r.payload?.envelope?.msgType==='social_update')})()`),'No live coordinates stored in durable chat history');
+ console.log('PAKSAP social browser fixture: PASS');
+}finally{
+ for(const {socket,proc} of browsers){socket?.close();if(proc&&proc.exitCode===null){proc.kill('SIGTERM');await Promise.race([once(proc,'exit'),sleep(1500)]);if(proc.exitCode===null)proc.kill('SIGKILL');}}
+ if(wss){for(const c of wss.clients)c.terminate();await new Promise(r=>wss.close(r));}
+ if(vite)await vite.close();if(server?.listening){server.closeAllConnections();await new Promise(r=>server.close(r));}store?.close();rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+}

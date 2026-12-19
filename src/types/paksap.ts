@@ -5,6 +5,7 @@ export interface UserPublicProfile {
   uid: string;
   displayName: string;
   paksapCode: string;
+  accountNumber?:string; // Private, monotonic allocation; contact invitations stay unguessable.
   about: string;
   photoUrl: string;
   coverUrl?:string;
@@ -97,7 +98,7 @@ export interface EncryptedMessageEnvelope {
   ephemeralPub: string;
   signature: string;
   ratchetCounter: number;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update';
   status: 'sent' | 'delivered' | 'read';
   expiresAtMs: number;
   retention?: 'seen' | 'timer';
@@ -109,7 +110,7 @@ export interface DecryptedMessage {
   senderUid: string;
   recipientUid: string;
   plaintext: string;
-  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control';
+  msgType: 'text' | 'voice_note' | 'file' | 'call_event' | 'key_notice' | 'group_update' | 'profile_media' | 'message_control' | 'social_update';
   status: 'queued' | 'sent' | 'delivered' | 'read';
   verifiedSignature: boolean;
   ratchetCounter: number;

@@ -146,11 +146,14 @@ test('Firebase-free HTTP and WebSocket path: sessions, directory, authenticated 
     const lookup=await(await request('/api/account/directory/code/'+bp.profile.paksapCode,alice.token)).json();
     assert.equal(lookup.profile.uid,bob.account.uid);
     assert.equal((await request('/api/account/profile',alice.token,'PATCH',{identityKeyPub:bp.profile.identityKeyPub})).status,400);
+    assert.equal((await request('/api/account/device-availability')).status,401);
+    assert.equal((await (await request('/api/account/device-availability',alice.token)).json()).online,false);
     const a=await wsOpen(),b=await wsOpen(),wsA=a.ws,wsB=b.ws;
     const register=(session:typeof alice,profile:typeof ap.profile,other:string,nonce:string,keys:ReturnType<typeof generateKeys>)=>({type:'auth:register',uid:session.account.uid,idToken:session.token,contacts:[other],deviceId:'phone',...profile,
       deviceProof:sign('sha256',Buffer.from(ownedSocketProof(session.account.uid,'phone',nonce)),{key:keys.key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')});
     const registerA=register(alice,ap.profile,bob.account.uid,a.nonce,aliceKeys);
     let ready=waitMessage(wsA,'auth:ready');wsA.send(JSON.stringify(registerA));await ready;
+    assert.equal((await (await request('/api/account/device-availability',alice.token)).json()).online,true);
     const aSeesB=waitMessage(wsA,'presence:update',m=>m.uid===bob.account.uid&&m.online===true);
     const bSeesA=waitMessage(wsB,'presence:update',m=>m.uid===alice.account.uid&&m.online===true);
     ready=waitMessage(wsB,'auth:ready');wsB.send(JSON.stringify(register(bob,bp.profile,alice.account.uid,b.nonce,bobKeys)));await ready;
@@ -332,4 +335,20 @@ test('explicit primary recovery requires fresh credentials, preserves account co
     assert.equal((await request('/profile/recover',passwordAccount.token,{confirm:'replace-primary',expectedFingerprint:pProfile.keyFingerprint,...pNew.publicFields,password:'incorrect'})).status,403);
     assert.equal((await request('/profile/recover',passwordAccount.token,{confirm:'replace-primary',expectedFingerprint:pProfile.keyFingerprint,...pNew.publicFields,password:credentials.password})).status,200);
   }finally{for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));store.close();}
+});
+
+test('private account numbers increase across restart and deletion without changing invitation codes',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'paksap-number-')),file=join(dir,'accounts.sqlite');
+  let store=new OwnedAccountStore(file);
+  try{
+    const a=await store.register({...credentials,username:'sequence_1'}),ak=generateKeys(a.account.uid);
+    const p=store.profiles.publish(a.account.uid,a.account.displayName,ak.publicFields);
+    assert.equal(p.accountNumber,'1');assert.equal(store.profiles.byCode(p.paksapCode,'other')?.accountNumber,undefined);
+    store.close();const db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON');db.prepare('DELETE FROM accounts WHERE uid=?').run(a.account.uid);db.close();
+    store=new OwnedAccountStore(file);
+    const b=await store.register({...credentials,username:'sequence_2'}),bk=generateKeys(b.account.uid);
+    const q=store.profiles.publish(b.account.uid,b.account.displayName,bk.publicFields);
+    assert.equal(q.accountNumber,'2');assert.notEqual(p.paksapCode,q.paksapCode);
+    assert.equal(store.profiles.update(b.account.uid,{displayName:'Renamed'}).accountNumber,'2');
+  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });

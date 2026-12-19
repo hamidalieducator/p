@@ -116,7 +116,7 @@ html, body, #root { margin: 0; width: 100%; min-width: 0; max-width: 100%; }
 .paksap-video-avatar img{width:100%;height:100%;object-fit:cover}
 .paksap-call-network{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;width:100%;padding:7px 10px;border-radius:10px;background:#172c48;border:1px solid #416083;color:#c4d5e9;font-size:11px;line-height:1.3;text-align:left}
 .paksap-call-network[data-quality=good]{color:#aad5ff;border-color:#426d99;background:#1b3554}
-.paksap-call-network[data-quality=weak]{color:#ffadad;border-color:#9f4646;background:#492326}
+.paksap-call-network[data-quality=weak]{color:#f4d39c;border-color:#997442;background:#3c3223}
 .paksap-call-network-status,.paksap-call-network-rates{display:flex;align-items:center;gap:6px;min-width:0}
 .paksap-call-network-status{font-weight:700}
 .paksap-call-network-rates{flex-wrap:wrap;font-variant-numeric:tabular-nums}

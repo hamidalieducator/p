@@ -1,3 +1,8 @@
+import {useSocialFeatures} from './hooks/useSocialFeatures';
+import {ContactLocationPanel,LocationSettings,LocationCard,UpdatesView} from './components/SocialPanels';
+import {parseCurrentLocation} from './services/socialProtocol';
+import {MapPin} from './components/PaksapIcons';
+import {CircleDashed} from 'lucide-react';
 import {MonogramAvatar} from './components/MonogramAvatar';
 import {contactPicture,type ContactPictureMode} from './services/contactPictures';
 import {prepareProfilePicture} from './services/profileMedia';
@@ -66,7 +71,7 @@ import {useAppBackLayer} from './hooks/useAppBackLayer';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
 import { applyWhatsAppPrivacyMask } from './services/paksapPrivacy';
 
-type NavTab = 'chats' | 'calls' | 'contacts' | 'blocked' | 'settings';
+type NavTab = 'chats' | 'updates' | 'calls' | 'contacts' | 'blocked' | 'settings';
 
 function parseRoomFromHash(): string {
   const hash = window.location.hash || '';
@@ -116,6 +121,10 @@ function parseVoiceMessagePayload(plaintext: string): { mimeType: string; data: 
 
 function PaksapWorkspace() {
   const engine = usePaksapEngine();
+  const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial});
+  const [showLocation,setShowLocation]=useState(false);
+  useEffect(()=>{setShowLocation(false);},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
+
 
   const wallpaper=useChatWallpaper(engine.isAppLocked?'':engine.activeUid||'');
   const [appearance,setAppearance]=useState<ThemePreference>(readThemePreference);
@@ -253,7 +262,7 @@ function PaksapWorkspace() {
   useEffect(()=>{if(!mobileShowChat&&!wideLayout)setShowInfoDrawer(false);},[mobileShowChat,wideLayout]);
   useEffect(()=>{const query=matchMedia('(min-width: 960px)');const update=()=>setWideLayout(query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update);},[]);
   useEffect(()=>{
-    const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
+    const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&navTab!=='updates'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
     const leave=()=>engine.setViewedPeer('');
     update();document.addEventListener('visibilitychange',update);window.addEventListener('pagehide',leave);return()=>{document.removeEventListener('visibilitychange',update);window.removeEventListener('pagehide',leave);};
   },[engine.activePeerUid,engine.isAppLocked,navTab,wideLayout,mobileShowChat,engine.setViewedPeer]);
@@ -333,6 +342,7 @@ function PaksapWorkspace() {
     if(showAddModal){setShowAddModal(false);return true;}
     if(showGroups&&!groupCallActive){setShowGroups(false);return true;}
     if(showInfoDrawer){setShowInfoDrawer(false);return true;}
+    if(showLocation){setShowLocation(false);return true;}
     if(showWorkspaceMenu){setShowWorkspaceMenu(false);return true;}
     if(quickAction){setQuickAction('');return true;}
     if(reactionMessage){setReactionMessage('');return true;}
@@ -724,6 +734,7 @@ function PaksapWorkspace() {
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
+    { id: 'updates', label: 'Updates', icon: <CircleDashed className="w-5 h-5" /> },
     { id: 'calls', label: 'Calls', icon: <PhoneCall className="w-5 h-5" /> },
     { id: 'contacts', label: 'Contacts', icon: <Users className="w-5 h-5" /> },
     { id: 'blocked', label: 'Blocked', icon: <Ban className="w-5 h-5" /> },
@@ -736,6 +747,9 @@ function PaksapWorkspace() {
       {engine.lastAlert&&!engine.isAppLocked&&<div role="status" className="fixed z-[60] top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[min(92%,24rem)] bg-[#202C33] border border-[#34505b] rounded-xl shadow-xl flex items-center gap-2 p-3"><Bell className="w-5 h-5 shrink-0 text-[#00A884]"/><button className="flex-1 min-w-0 text-left text-sm" onClick={()=>{engine.setActivePeerUid(engine.lastAlert!.peerUid);setNavTab('chats');setMobileShowChat(true);engine.dismissAlert();}}>New encrypted message</button><button className="text-xs text-[#AEBAC1] shrink-0" onClick={engine.dismissAlert}>Dismiss</button></div>}
       {engine.authError&&<div role="alert" className="fixed z-[70] top-4 left-1/2 -translate-x-1/2 w-[min(90vw,32rem)] rounded-lg bg-[#44232A] border border-[#EA4335] px-4 py-3 text-sm shadow-xl flex gap-3 items-center"><span className="flex-1">{engine.authError}</span><button aria-label="Dismiss alert" onClick={engine.dismissAuthError} className="min-w-9 min-h-9 grid place-items-center shrink-0"><X size={19}/></button></div>}
       {exitControls}
+      {Object.entries(social.requests).filter(([,r])=>r.direction==='incoming').slice(0,1).map(([peer])=><button key={peer} type="button" className="ps-location-alert" onClick={()=>{setNavTab('chats');engine.setActivePeerUid(peer);setMobileShowChat(true);setShowLocation(true);}}><MapPin size={20}/><span className="flex-1 text-left">Location request from {engine.contacts.find(c=>c.contactUid===peer)?.alias||'a contact'}. View request.</span></button>)}
+      {(social.enabled||Object.keys(social.shares).length>0)&&<button type="button" className="ps-live-indicator" onClick={()=>{setNavTab('settings');setMobileShowChat(false);}} aria-label="Manage active live location sharing"><span/> {social.enabled?'Live profile location on':'Live location sharing on'}</button>}
+
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden min-[960px]:flex w-[68px] shrink-0 bg-[#202C33] border-r border-[#2A3942] flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-4 w-full">
@@ -804,9 +818,10 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'settings' ? (
+      {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl}/> : navTab === 'settings' ? (
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
+          locationSettings={<LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/>}
           profileFocus={profileFocus}
           appearance={appearance} onAppearanceChange={setAppearance} wallpaperImage={wallpaper.image} wallpaperLoading={wallpaper.loading} onWallpaperChange={wallpaper.change}
           profile={engine.profile}
@@ -1267,7 +1282,9 @@ function PaksapWorkspace() {
                     <button type="button" aria-expanded={chatSearchOpen} onClick={()=>{setChatSearchOpen(v=>!v);setChatSearch('');}} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Search size={16} className="text-[#42dbc0]"/> Find</button>
                     <button type="button" onClick={()=>setShowChatExport(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><ImageIcon size={16} className="text-[#42dbc0]"/> Copy & save chat</button>
                     <button type="button" aria-label="Open contact info" aria-controls="paksap-contact-info" aria-expanded={showInfoDrawer} onClick={()=>setShowInfoDrawer(true)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><Users size={16} className="text-[#42dbc0]"/> Contact</button>
+                    {social.canShare(activeContact.contactUid)&&<button type="button" aria-label="Location sharing" aria-expanded={showLocation} onClick={()=>setShowLocation(v=>!v)} className="min-h-10 px-2.5 rounded-lg flex items-center gap-1.5 text-xs hover:bg-[#2A3942]"><MapPin size={17} className="text-[var(--ps-accent)]"/> Location</button>}
                   </div>
+                  {social.canShare(activeContact.contactUid)&&(showLocation||social.requests[activeContact.contactUid]?.direction==='incoming'||!!social.shares[activeContact.contactUid]||!!social.remoteLocation(activeContact.contactUid,'chat'))&&<div className="ps-chat-location-panel"><ContactLocationPanel social={social} contact={activeContact} compact sendCurrent={text=>engine.sendMessage(text,'text',activeContact.contactUid)}/></div>}
                   {selectingMessages&&<div role="group" aria-label="Selected messages" className="flex flex-wrap items-center gap-2 p-2 text-xs">
                     <span>{selectedMessageIds.length} selected</span><button type="button" onClick={()=>setSelectedMessageIds(visibleMessages.filter(m=>m.msgType==='text'&&m.expiresAtMs===0&&!m.retention).map(m=>m.id))} className="min-h-9 px-2 border border-[#34505b] rounded">Select all text</button>
                     <button type="button" disabled={!selectedMessageIds.length} onClick={()=>void copyMessage(currentMessages.filter(m=>selectedMessageIds.includes(m.id)&&m.msgType==='text'&&m.expiresAtMs===0&&!m.retention).map(m=>m.plaintext).join('\n\n'))} className="min-h-9 px-2 border border-[#34505b] rounded">Copy selected</button>
@@ -1382,7 +1399,7 @@ function PaksapWorkspace() {
                             ) : (
                               <p className="text-sm text-[#8696A0]">Voice message could not be decoded on this device.</p>
                             )
-                          ) : (
+                          ) : m.msgType==='text'&&parseCurrentLocation(m.plaintext)?<LocationCard fix={parseCurrentLocation(m.plaintext)!} title="Current location"/> : (
                             <p className="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
                               {m.msgType==='text'?m.plaintext.split(/(https?:\/\/[^\s]+)/g).map((part,i)=>{
                                 try{const url=new URL(part);if(url.origin===location.origin&&url.pathname==='/'&&/^PK-[A-Z0-9]{6,24}$/i.test(new URLSearchParams(url.hash.slice(1)).get('connect')||''))return <a key={i} href={url.href} className="underline text-[#9AF0CF]" onClick={e=>{e.preventDefault();inviteAttempt.current='';setInviteCode(new URLSearchParams(url.hash.slice(1)).get('connect')!.toUpperCase());}}>Open contact invitation</a>;}catch{}
@@ -1588,7 +1605,7 @@ function PaksapWorkspace() {
               isOpen={showInfoDrawer}
               onClose={() => setShowInfoDrawer(false)}
               contact={activeContact}
-              maskedPhotoUrl={maskedActivePhoto}
+              locationPanel={<ContactLocationPanel social={social} contact={activeContact}/>}              maskedPhotoUrl={maskedActivePhoto}
               maskedCoverUrl={!isBlockedByMe&&!isPending&&activeContact.privacyPhoto!=='nobody'&&activeContact.localPictureMode!=='hidden'&&(!engine.privateSettings.hideContactPictures||activeContact.localPictureMode==='original')?activeContact.coverUrl||'':''}
               onContactPicture={!activeContact.isEchoBot&&engine.firebaseUser?(mode,file)=>setContactPicture([activeContact.contactUid],mode,file):undefined}
               maskedAbout={maskedActive.about}
@@ -1620,8 +1637,8 @@ function PaksapWorkspace() {
       )}
 
       {/* Mobile Bottom Tab Navigation (Hidden when inside mobile chat view) */}
-      {(!mobileShowChat || navTab === 'settings') && (
-        <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-5">
+      {(!mobileShowChat || navTab === 'settings'||navTab==='updates') && (
+        <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-6">
           {navItems.map((item) => {
             const active = navTab === item.id;
             return (

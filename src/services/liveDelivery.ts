@@ -3,7 +3,7 @@ export const LIVE_MAX_FRAME_BYTES = 768 * 1024;
 export const LIVE_MAX_FILE_CHUNKS = 256; // 32 MiB; larger attachments use direct transfer.
 export const LIVE_SOCKET_BUFFER_BYTES = 2 * 1024 * 1024;
 export function canRelayEnvelope(e: { msgType?: unknown; ciphertext?: unknown }): boolean {
-  const limit = (e.msgType === 'text' || e.msgType === 'group_update' || e.msgType === 'profile_media' || e.msgType === 'message_control') ? 85000 : e.msgType === 'voice_note' ? 700000 : e.msgType === 'file' ? 48000 : 0;
+  const limit = (e.msgType === 'text' || e.msgType === 'group_update' || e.msgType === 'profile_media' || e.msgType === 'message_control' || e.msgType === 'social_update') ? 85000 : e.msgType === 'voice_note' ? 700000 : e.msgType === 'file' ? 48000 : 0;
   return typeof e.ciphertext === 'string' && e.ciphertext.length > 0 && e.ciphertext.length <= limit;
 }
 export function isLiveFilePacket(value: unknown, sender: string, recipient: string): boolean {

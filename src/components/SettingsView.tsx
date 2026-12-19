@@ -36,6 +36,7 @@ import {DevicePermissionsPanel} from './DevicePermissionsPanel';
 
 interface SettingsViewProps {
   profileFocus?:number;
+  locationSettings?:React.ReactNode;
   appearance:ThemePreference;
   wallpaperImage:string;
   wallpaperLoading:boolean;
@@ -70,7 +71,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  profileFocus,
+  profileFocus,locationSettings,
   appearance,onAppearanceChange,wallpaperImage,wallpaperLoading,onWallpaperChange,
   profile,
   privateSettings,
@@ -224,6 +225,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Section 1: Identity & Paksap Code */}
         <section ref={myProfileRef} tabIndex={-1} aria-label="My Profile" className="bg-[#111B21] border border-[#2A3942] rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-4 outline-none">
           <h2 className="text-lg font-semibold">My Profile</h2>
+          {profile.accountNumber&&<p className="text-sm text-[var(--ps-muted)]">Permanent account number <strong className="font-mono text-[var(--ps-text)]">#{profile.accountNumber}</strong></p>}
           <div className="relative aspect-[3/1] max-h-52 bg-[#183C37] border border-[#34505b] overflow-hidden rounded-xl">
             {profile.coverUrl&&<img src={profile.coverUrl} alt="Your profile cover" className="w-full h-full object-cover"/>}
 
@@ -310,7 +312,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onPcLogout={onPcLogout}
         />
 
-        {/* Section 3: WhatsApp Privacy Rules */}
+        {locationSettings}
+        {/* Section 3: Privacy rules */}
         <section className="bg-[#111B21] border border-[#2A3942] rounded-xl p-4 sm:p-6 space-y-5">
           <div className="flex items-center gap-2.5">
             <EyeOff className="w-4 h-4 text-[#00A884]" />

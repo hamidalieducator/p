@@ -15,7 +15,7 @@ test('direct APK and browser-managed installation are separate choices; no silen
   assert.match(script,/document\.addEventListener\('click'/);
   assert.match(script,/await prompt\.prompt\(\)/);
   assert.match(script,/appinstalled/);
-  assert.doesNotMatch(manifest,/REQUEST_INSTALL_PACKAGES|MANAGE_EXTERNAL_STORAGE|READ_CONTACTS|READ_SMS|ACCESS_FINE_LOCATION/);
+  assert.doesNotMatch(manifest,/REQUEST_INSTALL_PACKAGES|MANAGE_EXTERNAL_STORAGE|READ_CONTACTS|READ_SMS|ACCESS_BACKGROUND_LOCATION/);
   assert.match(page,/Do not turn off device security/);
 });
 
@@ -80,9 +80,12 @@ test('native permission handling is explicit, scoped to the trusted app and leas
   const manifest=read('android/app/src/main/AndroidManifest.xml');
   const windows=read('windows/Paksap.Desktop/MainWindow.xaml.cs');
   const ci=read('.github/workflows/ci.yml');
-  for(const permission of ['CAMERA','RECORD_AUDIO','POST_NOTIFICATIONS'])assert.match(manifest,new RegExp('android.permission.'+permission));
-  assert.doesNotMatch(manifest,/MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_CONTACTS|ACCESS_FINE_LOCATION/);
+  for(const permission of ['CAMERA','RECORD_AUDIO','POST_NOTIFICATIONS','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION'])assert.match(manifest,new RegExp('android.permission.'+permission));
+  assert.doesNotMatch(manifest,/MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_CONTACTS|ACCESS_BACKGROUND_LOCATION|FOREGROUND_SERVICE_LOCATION/);
   assert.match(main,/requestPermissions\(needed.toArray/);
+  assert.match(main,/onGeolocationPermissionsShowPrompt/);
+  assert.match(main,/trusted\(Uri.parse\(origin\)\)/);
+  assert.match(windows,/CoreWebView2PermissionKind.Geolocation/);
   assert.match(main,/ACTION_APPLICATION_DETAILS_SETTINGS/);
   assert.match(main,/if\(!foreground\|\|!trustedPage\)return "unavailable"/);
   assert.match(main,/trusted\(request.getOrigin\(\)\)/);

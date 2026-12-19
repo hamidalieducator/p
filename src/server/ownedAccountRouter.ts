@@ -21,7 +21,7 @@ function safeRequest(req: Request): boolean {
   return true;
 }
 
-export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsChanged?: (uid:string, recovered?:boolean)=>void) {
+export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsChanged?: (uid:string, recovered?:boolean)=>void, isDeviceOnline?:(uid:string)=>boolean) {
   const router = express.Router();
   const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' as const, path: '/' };
   const issue = (res: Response, session: OwnedSession) => {
@@ -134,6 +134,14 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
     }catch(error){errorResponse(res,error);}
   });
   // Directory operations require a live owned session, not user-provided UIDs.
+  // Only a signed-in owner may check their own active device availability.
+  router.get('/device-availability',(req,res)=>{
+    try{
+      const session=store.verify(bearer(req)||sessionCookie(req));if(!session)throw new AccountError(401,'Sign in required.');
+      if(!store.rateLimit('device-availability',session.account.uid,30,60000))throw new AccountError(429,'Please wait before checking again.');
+      res.json({online:typeof isDeviceOnline==='function'?isDeviceOnline(session.account.uid):null});
+    }catch(error){errorResponse(res,error);}
+  });
   router.get('/profile', (req,res) => {
     try {
       const session=store.verify(bearer(req) || sessionCookie(req));

@@ -20,6 +20,7 @@ interface ContactInfoDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   contact: ContactEntry;
+  locationPanel?:React.ReactNode;
   maskedPhotoUrl: string;
   maskedCoverUrl?:string;
   maskedAbout: string;
@@ -45,7 +46,7 @@ interface ContactInfoDrawerProps {
 export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
   isOpen,
   onClose,
-  contact,
+  contact,locationPanel,
   maskedPhotoUrl,maskedCoverUrl,
   maskedAbout,
   isBlockedByMe,
@@ -86,6 +87,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
         <h2 id="paksap-contact-info-title" className="flex-1 min-w-0 truncate text-sm font-semibold text-[#E9EDEF]">Contact info</h2>
       </div>
       <div className="paksap-contact-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      {locationPanel&&<div className="p-3">{locationPanel}</div>}
 
       {/* Avatar & Quick Call Actions */}
       <div className="p-4 sm:p-6 flex flex-col items-center text-center border-b border-[#2A3942] space-y-4">

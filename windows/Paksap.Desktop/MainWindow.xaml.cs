@@ -53,7 +53,7 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.NewWindowRequested += (_, args) => {
                 // Google consent must occur in the user's normal, trusted browser.
                 // Only the explicitly clicked Drive help link is routed here.
-                if (args.IsUserInitiated && args.Uri == "https://drive.google.com/drive/my-drive")
+                if (args.IsUserInitiated && (args.Uri == "https://drive.google.com/drive/my-drive" || (Uri.TryCreate(args.Uri, UriKind.Absolute, out var mapUri) && mapUri.Scheme == "https" && mapUri.Host == "www.openstreetmap.org")))
                 {
                     args.Handled = true;
                     try { Process.Start(new ProcessStartInfo(args.Uri) { UseShellExecute = true }); }
@@ -119,6 +119,7 @@ public partial class MainWindow : Window
         {
             CoreWebView2PermissionKind.Camera => "use your camera for video calls or QR scans",
             CoreWebView2PermissionKind.Microphone => "use your microphone for calls and voice notes",
+            CoreWebView2PermissionKind.Geolocation => "share your location when you explicitly enable location sharing",
             CoreWebView2PermissionKind.Notifications => "show incoming message and call notifications",
             // PersistentStorage (13) was introduced in WebView2 after some SDK releases.
             // The explicit numeric value is stable; old runtimes never emit it.

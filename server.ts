@@ -167,7 +167,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
         sock.close(4003,'Account session revoked');
       }
     }
-  }));
+  },uid=>Boolean([...users.get(uid)?.sockets||[]].some(socket=>socket.readyState===WebSocket.OPEN&&socketToOwnedToken.has(socket)))));
   else app.get('/api/account/capability', (_req,res) => res.json({enabled:false,version:1,legacyGoogle:false}));
 
   const pairingEngine = new PairingEngine({
@@ -699,6 +699,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
             !Number.isSafeInteger(e.ratchetCounter)||!Number.isFinite(e.createdAtMs)||!Number.isFinite(e.expiresAtMs)||
             (e.retention!==undefined&&!(e.retention==='seen'&&e.expiresAtMs===0)&&!(e.retention==='timer'&&Number(e.expiresAtMs)>0))||
             (Number(e.expiresAtMs)>0&&Number(e.expiresAtMs)<=Date.now())) return;
+        if(e.msgType==='social_update' && (Number(e.expiresAtMs)-Number(e.createdAtMs)!==120000||Number(e.createdAtMs)>Date.now()+30000||e.retention!==undefined))return;
         const envelope=Object.fromEntries(['id','senderUid','recipientUid','msgType','status','ciphertext','iv','ephemeralPub','signature','ratchetCounter','createdAtMs','expiresAtMs','retention'].map(k=>[k,e[k]]));
         if(sendToUser(targetUid,{type:'chat:live-envelope',fromUid:senderUid,envelope})){
           safeSend(ws,{type:'chat:live-forwarded',targetUid,messageId:e.id});

@@ -1,3 +1,4 @@
+import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,type SocialPacket} from '../services/socialProtocol';
 import {startOngoingCall,stopOngoingCall} from '../services/ongoingCall';
 import {contactPicturePatch,type ContactPictureMode} from '../services/contactPictures';
 import {evaluateMessageSafety,safetyNotice,isPendingContact,acceptsUntrustedPacket,changeContactInbox} from '../services/messageSafety';
@@ -63,7 +64,7 @@ const ECHO_BOT_UID = 'echo_vault_bot';
 const ECHO_BOT_CODE = 'PK-ECH001';
 const ECHO_BOT_PHOTO = '/src/assets/images/avatar_echo_verify_1797318818043.jpg';
 
-import { OwnedUser, isOwnedUser, restoreOwnedUser, authenticateOwned, logoutOwned, checkOwnedSession, getOwnedProfile, publishOwnedProfile,
+import { OwnedUser, isOwnedUser, restoreOwnedUser, authenticateOwned, logoutOwned, checkOwnedSession, getOwnedProfile, getOwnedDeviceAvailability, publishOwnedProfile,
   updateOwnedProfile, signOwnedSocketChallenge, lookupOwnedPeer, loadOwnedIdentity, saveOwnedIdentity, recoverOwnedIdentity, loadPendingRecovery, savePendingRecovery, clearPendingRecovery, loadOwnedWorkspace, mutateOwnedWorkspace, type OwnedWorkspace, type WorkspaceOwner } from '../services/ownedAccountClient';
 import {getConversationRetention,setConversationRetention,publishBurnNotice,getBurnNotices} from '../services/ownedAccountClient';
 import {GROUP_UPDATE_PREFIX,groupTicketPayload,receiveGroupUpdate,type ManagedGroup,type GroupUpdate} from '../services/managedGroups';
@@ -88,7 +89,7 @@ function isP2PEnvelope(value: unknown): value is EncryptedMessageEnvelope {
     typeof v.signature === 'string' && Number.isSafeInteger(v.ratchetCounter) &&
     Number.isFinite(v.createdAtMs) && Number.isFinite(v.expiresAtMs) &&
     validRetention(v as unknown as EncryptedMessageEnvelope) &&
-    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control'].includes(String(v.msgType)) &&
+    ['text', 'voice_note', 'file', 'call_event', 'key_notice', 'group_update', 'profile_media', 'message_control', 'social_update'].includes(String(v.msgType)) &&
     ['sent', 'delivered', 'read'].includes(String(v.status));
 }
 
@@ -119,6 +120,8 @@ export function usePaksapEngine() {
   const [pcDeviceIdentity, setPcDeviceIdentity] = useState<DeviceIdentityBundle | null>(null);
 
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
+  const socialListeners=useRef(new Set<(owner:string,peer:string,packet:SocialPacket)=>void>());
+  const subscribeSocial=useCallback((listener:(owner:string,peer:string,packet:SocialPacket)=>void)=>{socialListeners.current.add(listener);return ()=>{socialListeners.current.delete(listener);};},[]);
   const [privateSettings, setPrivateSettings] = useState<UserPrivateSettings | null>(null);
   const [isAppLocked, setIsAppLocked] = useState(false);
 
@@ -466,7 +469,9 @@ export function usePaksapEngine() {
         }
         if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
           if(!stopped&&ownedUserRef.current===user){setRecoveryOwnerId(user.uid);setRecoveryFingerprint(remote.keyFingerprint);}
-          throw new Error('You are signed in. Restore your chats from a backup, or link this device to continue. Your other devices remain signed in.');
+          const online=await getOwnedDeviceAvailability(user).catch(()=>null);
+          throw new Error(online===false?'All existing primary devices appear offline. Keep one online and scan the QR code to link this device, restore a backup, or sign out and create a new account.':online===true?'An existing primary device is online. Scan the QR code there to securely link this device. No other device has been signed out.':'Existing-device availability could not be checked. Keep one device online and scan the QR code to link, or restore your backup.');
+
         }
         if(!bundle){
           bundle=await generateIdentityBundle();
@@ -1036,7 +1041,7 @@ export function usePaksapEngine() {
         senderUid: envelope.senderUid, recipientUid: envelope.recipientUid,
         ciphertext: envelope.ciphertext, iv: envelope.iv, ephemeralPub: envelope.ephemeralPub,
         signature: envelope.signature, ratchetCounter: envelope.ratchetCounter,
-        myIdentity: identity, senderIdentitySignPub: senderKey, retentionBinding:retentionBinding(envelope),
+        myIdentity: identity, senderIdentitySignPub: senderKey, retentionBinding:envelope.msgType==='social_update'?socialBinding(envelope.id,envelope.createdAtMs,envelope.expiresAtMs):retentionBinding(envelope),
       });
       if (!decrypted.verifiedSignature) return;
       if(envelope.retention==='seen'&&ownedUser?.uid===ownerUid&&peerUid.startsWith('pk_')){
@@ -1078,6 +1083,12 @@ export function usePaksapEngine() {
       if(unknown&&(settingsRef.current?.blockUnknownMessages||!acceptsUntrustedPacket(envelope.msgType)||evaluateMessageSafety(decrypted.plaintext,true)!=='allow'))return;
       if(!unknown&&knownContact?.outboundUnconfirmed&&envelope.msgType==='text'&&workspaceUser){
         await updateOwnedWorkspace(workspaceUser,w=>({...w,contacts:w.contacts.map(c=>c.contactUid===peerUid?{...c,outboundUnconfirmed:false}:c)}));
+      }
+      if(envelope.msgType==='social_update'){
+        if(unknown||latestContact.outboundUnconfirmed||sendSessionRef.current.locked||envelope.retention||envelope.expiresAtMs-envelope.createdAtMs!==SOCIAL_ENVELOPE_TTL||envelope.createdAtMs>Date.now()+30000)return;
+        const social=parseSocialPacket(decrypted.plaintext);
+        if(social&&activeUidRef.current===ownerUid)for(const listener of socialListeners.current)listener(ownerUid,peerUid,social);
+        return; // Never save, queue, notify, or acknowledge transient social envelopes as chat messages.
       }
       if(envelope.msgType==='profile_media'){
         const media=parseProfileMedia(decrypted.plaintext);
@@ -1972,6 +1983,31 @@ export function usePaksapEngine() {
     setPeerProfiles(prev=>({...prev,[peer.uid]:peer}));
     if(contact.verifiedFingerprint&&contact.verifiedFingerprint!==peer.keyFingerprint)throw new Error('This contact’s encryption identity changed. Open the safety code and verify before sending or calling.');
     return peer.ecdhKeyPub;
+  };
+
+  // Live-only encrypted transport. Use the cached, verified directory key; never
+  // send social data to requests, unconfirmed contacts, or blocked contacts.
+  const sendSocial = async(peerUid:string,packet:SocialPacket,guard:()=>boolean=()=>true):Promise<boolean>=>{
+    const owner=activeUidRef.current,identity=activeIdentityRef.current,session=sendSessionRef.current;
+    const current=()=>{const c=contactsRef.current.find(x=>x.contactUid===peerUid);return !!c&&!c.isEchoBot&&!c.outboundUnconfirmed&&!isPendingContact(c)&&!blockedUidSetRef.current.has(peerUid)&&!deletedPeerRef.current.has(peerUid)&&activeUidRef.current===owner&&sendSessionRef.current===session&&!session.locked?c:undefined;};
+    const contact=current(),socket=wsRef.current,transport=p2pTransportRef.current;
+    if(!owner||!identity||!contact||peerUid===ECHO_BOT_UID||!guard())return false;
+    const direct=transport?.isConnected(peerUid),relay=socket?.readyState===WebSocket.OPEN&&registeredWsRef.current===socket&&socket.bufferedAmount<LIVE_SOCKET_BUFFER_BYTES;
+    if(!direct&&!relay)return false;
+    const currentProfile=peerProfilesRef.current[peerUid];
+    if(currentProfile&&contact.verifiedFingerprint!==currentProfile.keyFingerprint)return false;
+    const key=currentProfile?.ecdhKeyPub||contact.ecdhKeyPub;
+    const plaintext=SOCIAL_PREFIX+JSON.stringify(packet);
+    if(!key||!parseSocialPacket(plaintext))return false;
+    try{
+      const createdAtMs=nextMessageTime(),id='social_'+crypto.randomUUID(),expiresAtMs=createdAtMs+SOCIAL_ENVELOPE_TTL;
+      const encrypted=await encryptMessageForPeer({senderUid:owner,recipientUid:peerUid,plaintext,retentionBinding:socialBinding(id,createdAtMs,expiresAtMs),ratchetCounter:reserveRatchet(),senderIdentity:identity,recipientEcdhPub:key});
+      if(!current()||!guard())return false;
+      const envelope:EncryptedMessageEnvelope={id,senderUid:owner,recipientUid:peerUid,...encrypted,msgType:'social_update',status:'sent',createdAtMs,expiresAtMs};
+      if(transport?.isConnected(peerUid)){try{await transport.sendWithBackpressure(peerUid,{kind:'paksap:message:v1',envelope});return true;}catch{/* Online encrypted relay fallback */}}
+      if(!current()||!guard()||!socket||socket.readyState!==WebSocket.OPEN||registeredWsRef.current!==socket||socket.bufferedAmount>=LIVE_SOCKET_BUFFER_BYTES||!canRelayEnvelope(envelope))return false;
+      socket.send(JSON.stringify({type:'chat:live-envelope',targetUid:peerUid,envelope}));return true;
+    }catch{return false;}
   };
 
   const sendMessage = async (
@@ -3649,7 +3685,7 @@ export function usePaksapEngine() {
     callStats,
     signOut,
     addContactByCode,
-    sendMessage,reactToMessage,editTextMessage,
+    sendMessage,sendSocial,subscribeSocial,reactToMessage,editTextMessage,
     sendFile,
     resumeFileTransfer,withdrawVoiceNote,retryMessage,
     downloadFile,

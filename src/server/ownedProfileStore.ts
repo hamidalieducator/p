@@ -70,7 +70,9 @@ export class OwnedProfileStore {
     db.exec(`CREATE TABLE IF NOT EXISTS account_profiles(
       uid TEXT PRIMARY KEY REFERENCES accounts(uid) ON DELETE CASCADE,
       code TEXT UNIQUE NOT NULL, profile TEXT NOT NULL
-    );`);
+    );
+    CREATE TABLE IF NOT EXISTS account_number_allocator(id INTEGER PRIMARY KEY CHECK(id=1), last_number TEXT NOT NULL);
+    INSERT OR IGNORE INTO account_number_allocator(id,last_number) VALUES(1,'0');`);
   }
 
   own(uid: string): UserPublicProfile | null {
@@ -92,8 +94,17 @@ export class OwnedProfileStore {
       // Conservative defaults: users decide whether to expose personal data.
       privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true
     };
-    this.db.prepare('INSERT INTO account_profiles(uid,code,profile) VALUES(?,?,?)').run(uid,profile.paksapCode,JSON.stringify(profile));
-    return profile;
+    // Serial allocation and profile creation commit together. Store the integer
+    // as decimal text, so it never wraps at JS/SQLite's integer limits.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const last=this.db.prepare('SELECT last_number FROM account_number_allocator WHERE id=1').get();
+      if(!last||!/^\d+$/.test(String(last.last_number)))throw new Error('Account allocator is unavailable.');
+      profile.accountNumber=(BigInt(String(last.last_number))+1n).toString();
+      this.db.prepare('INSERT INTO account_profiles(uid,code,profile) VALUES(?,?,?)').run(uid,profile.paksapCode,JSON.stringify(profile));
+      this.db.prepare('UPDATE account_number_allocator SET last_number=? WHERE id=1').run(profile.accountNumber);
+      this.db.exec('COMMIT');return profile;
+    } catch(error) {this.db.exec('ROLLBACK');throw error;}
   }
 
   update(uid:string,input:Record<string,unknown>):UserPublicProfile {
@@ -148,6 +159,7 @@ export class OwnedProfileStore {
     if (profile.uid===viewer) return profile;
     // Contact membership is deliberately device-only. Never disclose a
     // contacts-only field from the server without membership evidence.
-    return {...profile,about:profile.privacyAbout==='everyone'?profile.about:'',photoUrl:''};
+    const {accountNumber:_privateAccountNumber,...publicFields}=profile;
+    return {...publicFields,about:profile.privacyAbout==='everyone'?profile.about:'',photoUrl:''};
   }
 }

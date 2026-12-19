@@ -28,6 +28,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import android.webkit.PermissionRequest;
+import android.webkit.GeolocationPermissions;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -56,6 +57,9 @@ public class MainActivity extends Activity {
     private static final int NOTIFICATION_REQUEST = 123;
     private static final int CHAT_EXPORT_REQUEST = 124;
     private static final int SCREEN_CAPTURE_REQUEST = 125;
+    private static final int LOCATION_REQUEST = 126;
+    private GeolocationPermissions.Callback locationCallback;
+    private String locationOrigin="";
     private volatile String pendingScreenCapture="";
     private volatile boolean screenCapturePage=false;
     private String activeNativeCall="",callActionToken="";
@@ -89,6 +93,7 @@ public class MainActivity extends Activity {
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setGeolocationEnabled(true);
         settings.setAllowFileAccess(false);
         // Android document picker returns an explicitly user-granted content URI.
         // Cross-origin subframe navigation and file:// access remain disabled.
@@ -169,6 +174,18 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                runOnUiThread(()->{
+                    if(!foreground||web==null||!trusted(Uri.parse(origin))||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))||locationCallback!=null){callback.invoke(origin,false,false);return;}
+                    if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED){callback.invoke(origin,true,false);return;}
+                    locationCallback=callback;locationOrigin=origin;
+                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},LOCATION_REQUEST);
+                });
+            }
+            @Override public void onGeolocationPermissionsHidePrompt() {
+                if(locationCallback!=null){locationCallback.invoke(locationOrigin,false,false);locationCallback=null;locationOrigin="";}
+            }
+
             @Override public void onPermissionRequest(PermissionRequest request) {
                 runOnUiThread(()->{
                     if (!foreground || web==null || !trusted(request.getOrigin()) || !trusted(Uri.parse(web.getUrl() == null ? "" : web.getUrl()))) { request.deny();return; }
@@ -328,6 +345,11 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
         super.onRequestPermissionsResult(requestCode,permissions,results);
         if(requestCode==MEDIA_REQUEST)completeMediaPermission();
+        if(requestCode==LOCATION_REQUEST&&locationCallback!=null){
+            boolean allowed=web!=null&&trustedPage&&trusted(Uri.parse(locationOrigin))&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))&&
+                (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED);
+            locationCallback.invoke(locationOrigin,allowed,false);locationCallback=null;locationOrigin="";
+        }
         if(requestCode==NOTIFICATION_REQUEST&&web!=null&&trustedPage)web.evaluateJavascript("window.dispatchEvent(new Event('paksap:notification-permission'))",null);
     }
     private PendingIntent callAction(String action,int request){
