@@ -131,3 +131,44 @@ test('credentials are encrypted locally and cannot be opened with wrong passphra
  await assert.rejects(openDeviceCredentials(sealed,'wrong password'),/Incorrect passphrase/);
  await assert.rejects(openDeviceCredentials({...sealed,uid:'pk_00000000000000000000000000000002'},pass),/Incorrect passphrase/);
 });
+
+test('read-only legacy migration preserves UID, number, contact code, keys and high-water; original proof required',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'paksap-migrate-')),legacy=join(dir,'legacy.sqlite'),file=join(dir,'counter.sqlite');
+ const {OwnedAccountStore}=await import('../src/server/ownedAccountStore.ts');
+ const d=device(),pre=device(),other=device(),old=new OwnedAccountStore(legacy);
+ const password='Original migration passphrase 2026',username='old_member';
+ let store:DeviceOnlyAccountStore|undefined;
+ try{
+  const session=await old.register({username,password,displayName:'Original Member'});
+  const profile=old.profiles.publish(session.account.uid,'Original Member',{identityKeyPub:d.sign,ecdhKeyPub:d.exchange,proof:d.proof(directoryProof(session.account.uid,d.sign,d.exchange))});
+  const another=await old.register({username:'pre_counter',password,displayName:'Pre-counter Member'});
+  old.profiles.publish(another.account.uid,'Pre-counter Member',{identityKeyPub:pre.sign,ecdhKeyPub:pre.exchange,proof:pre.proof(directoryProof(another.account.uid,pre.sign,pre.exchange))});
+  old.close();
+  // Simulate a profile from before accountNumber was introduced.
+  const db=new DatabaseSync(legacy);db.prepare("UPDATE account_profiles SET profile=json_remove(profile,'$.accountNumber') WHERE uid=?").run(another.account.uid);db.close();
+  const original=readFileSync(legacy);
+  store=new DeviceOnlyAccountStore(file,secret,Date.now,legacy);
+  assert.equal(store.migrationAvailable,true);
+  assert.equal(allocate(store,other).number,'4'); // old high water 2, reserved ID 3
+  await assert.rejects(store.beginLegacyMigration({username,password:'Wrong passphrase migration test'}),/Incorrect legacy/);
+  const grant=await store.beginLegacyMigration({username,password});
+  const payload=['paksap-legacy-migrate-v1',grant.nonce,grant.uid,grant.number,d.sign,d.exchange];
+  assert.throws(()=>store!.finishLegacyMigration({nonce:grant.nonce,proof:other.proof(payload)}),/proof/i);
+  assert.throws(()=>store!.finishLegacyMigration({nonce:grant.nonce,proof:d.proof(payload)}),/expired/i);
+  const good=await store.beginLegacyMigration({username,password});
+  const assigned=store.finishLegacyMigration({nonce:good.nonce,proof:d.proof(['paksap-legacy-migrate-v1',good.nonce,good.uid,good.number,d.sign,d.exchange])});
+  assert.equal(assigned.uid,session.account.uid);assert.equal(assigned.number,profile.accountNumber);
+  const connected=connect(store,d,assigned);
+  assert.equal(connected.profile.paksapCode,profile.paksapCode);assert.equal(connected.profile.accountNumber,profile.accountNumber);
+  assert.equal(store.profiles.byCode(profile.paksapCode,other.sign)?.uid,session.account.uid);
+  assert.equal(store.profiles.byCode('PK-000001',other.sign)?.uid,session.account.uid);
+  const older=await store.beginLegacyMigration({username:'pre_counter',password});assert.equal(older.number,'3');
+  store.close();store=undefined;
+  assert.deepEqual(readFileSync(legacy),original); // no legacy writes
+  store=new DeviceOnlyAccountStore(file,secret); // bridge can be removed
+  assert.equal(connect(store,d,assigned).profile.paksapCode,profile.paksapCode);
+  assert.equal(allocate(store,device()).number,'5');
+  await assert.rejects(store.beginLegacyMigration({username,password}),/disabled/i);
+  const disk=new DatabaseSync(file,{readOnly:true});assert.deepEqual(disk.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r=>r.name),['id_counter']);assert.equal(disk.prepare('SELECT last FROM id_counter').get()?.last,'5');disk.close();
+ }finally{store?.close();rmSync(dir,{recursive:true,force:true});}
+});

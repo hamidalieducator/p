@@ -2004,7 +2004,7 @@ export function usePaksapEngine() {
   }, [activeUid, activePeerUid, messages]);
 
   // --- Actions ---
-  const signInOwned = async (input:{username:string;password:string;displayName?:string}, register:boolean) => {
+  const signInOwned = async (input:{username:string;password:string;displayName?:string;legacyMigration?:boolean}, register:boolean) => {
     const attempt=++authAttemptRef.current;
     setAuthReady(true);setAuthError('');setSigningIn(true);
     try {

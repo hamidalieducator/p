@@ -32,3 +32,5 @@ The CI workflow also gates on the offline-browser regression and runs on free an
 
 
 The Free update includes first/last counter fields, direct encrypted archive transfer, multiple local Reels, independent Reel privacy, online-only searchable Reel discovery and YouTube's official player. See the Free branch section of README for explicit operational limits. No production migration or deployment is claimed by this release note.
+
+A temporary, read-only legacy migration bridge is available for existing installations. It verifies the old passphrase and original signing key once, preserves the legacy UID, contact code and account number, and reserves pre-counter IDs deterministically. No legacy rows are written. The bridge must be disabled after migration to achieve counter-only persistent storage.

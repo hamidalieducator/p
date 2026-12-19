@@ -37,7 +37,7 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
   };
   router.use((_req, res, next) => { res.setHeader('Cache-Control','no-store'); next(); });
   const deviceOnly=store instanceof DeviceOnlyAccountStore;
-  router.get('/capability', (_req, res) => { res.json({ enabled: true, version: deviceOnly?2:1, deviceOnly, epoch:deviceOnly?store.epoch:undefined, legacyGoogle:false }); });
+  router.get('/capability', (_req, res) => { res.json({ enabled: true, version: deviceOnly?2:1, deviceOnly, legacyMigration:deviceOnly&&store.migrationAvailable, epoch:deviceOnly?store.epoch:undefined, legacyGoogle:false }); });
   if(deviceOnly){
     router.post('/challenge',(req,res)=>{
       try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
@@ -53,6 +53,16 @@ export function createOwnedAccountRouter(store: OwnedAccountStore, onSessionsCha
       try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
       if(!store.rateLimit('connect',req.ip||'unknown',600,60000))throw new AccountError(429,'Too many connections.');
       res.json(store.connect(req.body||{},req.get('user-agent')||''));}catch(error){errorResponse(res,error);}
+    });
+    router.post('/migration/start',async(req,res)=>{
+      try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
+      if(!store.rateLimit('legacy-migrate-ip',req.ip||'unknown',12,15*60000)||!store.rateLimit('legacy-migrate-user',String(req.body?.username||'').trim().toLowerCase().slice(0,64),8,15*60000))throw new AccountError(429,'Too many migration attempts. Try later.');
+      res.json(await store.beginLegacyMigration(req.body||{}));}catch(error){errorResponse(res,error);}
+    });
+    router.post('/migration/finish',(req,res)=>{
+      try{if(!safeRequest(req)||!req.is('application/json'))throw new AccountError(403,'Same-origin JSON required.');
+      if(!store.rateLimit('legacy-migrate-finish',req.ip||'unknown',30,60000))throw new AccountError(429,'Too many attempts.');
+      res.json(store.finishLegacyMigration(req.body||{}));}catch(error){errorResponse(res,error);}
     });
     for(const route of ['/profile/rotate','/profile/recover','/profile','/register','/login'])
       router.post(route,(_req,res)=>res.status(410).json({error:'Use the original device or its encrypted backup. Server credential and identity replacement are disabled.'}));

@@ -121,7 +121,7 @@ export async function restoreOwnedUser():Promise<OwnedUser|null>{
   if(navigator.onLine)try{if(!await checkOwnedSession(user)){forgetOfflineAccount(uid);return null;}}catch{/* local account remains usable offline */}
   return user;
 }
-async function authenticateDevice(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
+async function authenticateDevice(input:{username:string;password:string;displayName?:string;legacyMigration?:boolean},register:boolean):Promise<OwnedUser>{
   const username=input.username.trim().toLowerCase();
   if(!/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(username))throw Error('Enter a valid username.');
   let a:DeviceAccount,bundle:StoredIdentityBundle,profile:UserPublicProfile;
@@ -141,6 +141,21 @@ async function authenticateDevice(input:{username:string;password:string;display
     profile={uid:a.uid,displayName:name,paksapCode:'PK-'+assigned.number.padStart(6,'0'),accountNumber:assigned.number,about:'',photoUrl:'',identityKeyPub:sign,ecdhKeyPub:exchange,keyFingerprint:bundle.keyFingerprint,privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true};
     // Save the number and keys locally before attempting any online session.
     await saveOwnedIdentity(a.uid,bundle);await saveDeviceProfile(profile);await saveDeviceCredentials(a,input.password);
+  }else if(input.legacyMigration){
+    if(!navigator.onLine)throw Error('Connect the original device to migrate its existing account.');
+    if(await findLocalUid(username))throw Error('This account already has device-owned credentials. Turn off legacy migration and sign in locally.');
+    // Only explicitly selected legacy migration ever transmits an existing
+    // legacy passphrase. New registration and ordinary sign-in stay local.
+    const grant=await request<{nonce:string;uid:string;number:string;profile:UserPublicProfile}>('/migration/start',{method:'POST',body:JSON.stringify({username,password:input.password})});
+    if(!/^pk_[a-f0-9]{32}$/.test(grant.uid)||grant.profile.uid!==grant.uid||! /^[1-9][0-9]{0,38}$/.test(grant.number))throw Error('Invalid migration response.');
+    const keys=await loadOwnedIdentity(grant.uid);
+    if(!keys||keys.identitySignPub!==grant.profile.identityKeyPub||keys.ecdhPub!==grant.profile.ecdhKeyPub)throw Error('Original identity not found on this device. Restore its encrypted backup first, then migrate here.');
+    const proof=await signProof(keys,['paksap-legacy-migrate-v1',grant.nonce,grant.uid,grant.number,keys.identitySignPub,keys.ecdhPub]);
+    const assigned=await request<{uid:string;number:string;certificate:string}>('/migration/finish',{method:'POST',body:JSON.stringify({nonce:grant.nonce,proof})});
+    if(assigned.uid!==grant.uid||assigned.number!==grant.number||!assigned.certificate.startsWith('paksap-id-v1.'))throw Error('Invalid legacy ID certificate.');
+    a={uid:grant.uid,username,displayName:grant.profile.displayName,certificate:assigned.certificate};
+    profile={...grant.profile,accountNumber:grant.number};bundle=keys;
+    await saveDeviceProfile(profile);await saveDeviceCredentials(a,input.password);
   }else{
     a=await unlockDeviceCredentials(username,input.password);
     const b=await loadOwnedIdentity(a.uid),p=await loadDeviceProfile(a.uid);
@@ -154,7 +169,7 @@ async function authenticateDevice(input:{username:string;password:string;display
   if(session.token){const promo=await localPromotion(user);if(promo.business.kind==='business'&&promo.business.audience!=='nobody')await request('/promotion/settings',{method:'PATCH',headers:{Authorization:'Bearer '+user.sessionSnapshot().token},body:JSON.stringify(promo)}).catch(()=>{});}
   return user;
 }
-export async function authenticateOwned(input:{username:string;password:string;displayName?:string},register:boolean):Promise<OwnedUser>{
+export async function authenticateOwned(input:{username:string;password:string;displayName?:string;legacyMigration?:boolean},register:boolean):Promise<OwnedUser>{
  const action=()=>authenticateDevice(input,register);
  return typeof navigator!=='undefined'&&navigator.locks?navigator.locks.request('paksap-account-'+input.username.trim().toLowerCase(),action):action();
 }

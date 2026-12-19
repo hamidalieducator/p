@@ -75,6 +75,11 @@ try {
     if(response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description||response.exceptionDetails.text||'Browser exception');
     return response.result.value;
   }
+  async function reload(){
+    const old=await evaluate('performance.timeOrigin');
+    await send('Page.reload',{ignoreCache:true});
+    await waitUntil(()=>evaluate(`performance.timeOrigin!==${JSON.stringify(old)}&&document.readyState!=='loading'`),'Reloaded document');
+  }
   async function dismissStartupPermissionSetup(){
     const needed=await evaluate(`(async()=>{const service=await import('/src/services/devicePermissions.ts');return service.needsStartupPermissions(await service.readStartupPermissions());})()`);
     if(!needed)return;
@@ -128,7 +133,7 @@ try {
   console.log(await evaluate('queueTest()'));
   console.log(await evaluate('ownedCreateTest()'));
   // New document, same encrypted origin storage and login cookie.
-  await send('Page.reload',{ignoreCache:true});
+  await reload();
   await ready(bootId);
   console.log(await evaluate('ownedRestoreTest()'));
   console.log(await evaluate('deliveryTest()'));
@@ -206,10 +211,10 @@ try {
       return wait?new Promise(resolve=>setTimeout(resolve,wait)).then(()=>original(input,options)):original(input,options);
     };
   })()`});
-  await send('Page.reload',{ignoreCache:true});
+  await reload();
   await waitUntil(()=>evaluate(`!!document.querySelector('#paksap-account-form')&&!document.querySelector('#paksap-account-form button[type=submit]')?.disabled`),'Local sign-in form available without account-server startup');
   await dismissStartupPermissionSetup();
-  await evaluate(`Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent==='Create account').click()`);
+  await waitUntil(()=>evaluate(`(()=>{const b=Array.from(document.querySelectorAll('#paksap-account-form button')).find(b=>b.textContent.trim()==='Create account');if(!b||b.disabled)return false;b.click();return true;})()`),'Create account action');
   await waitUntil(()=>evaluate(`!!document.getElementById('account-confirmPassword')`),'QA registration form');
   const qaPass='Isolated browser release fixture 2026';
   async function setAccountFields(fields){
@@ -222,12 +227,13 @@ try {
     await waitUntil(()=>evaluate(`!!document.querySelector('.paksap-mobile-nav [data-nav="settings"]')&&!document.querySelector('[data-auth-connection-status]')`),label);
   }
   async function qaLogout(){
+    const token=await evaluate(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts');return (await a.restoreOwnedUser()).sessionSnapshot().token})()`);
     await evaluate(`document.querySelector('.paksap-mobile-nav [data-nav="settings"]').click()`);
     await waitUntil(()=>evaluate(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Sign Out')`),'Sign-out action visible');
     await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Sign Out').click()`);
     await waitUntil(()=>evaluate(`!!document.querySelector('#paksap-account-form')&&!document.querySelector('[data-auth-connection-status]')`),'Signed out to login');
     const cookieRevoked=await evaluate(`fetch('/api/account/session',{credentials:'same-origin'}).then(r=>r.status===401)`);
-    if(!cookieRevoked)throw Error('Session remained authenticated after logout');
+    if(!cookieRevoked||accountStore.verify(token))throw Error('Session remained authenticated after logout');
   }
   await setAccountFields({displayName:'Release QA fixture',username:'ui_release_fixture',password:qaPass,confirmPassword:qaPass});
   await submitAccount();
@@ -235,7 +241,7 @@ try {
   if(!await evaluate(`!document.querySelector('[data-auth-connection-status] .animate-spin')`))throw Error('Sign-in showed a rotating loader');
   await requireWorkspace('New account registration opens chats');
   await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:slowAuth.identifier});
-  await send('Page.reload',{ignoreCache:true});
+  await reload();
   await requireWorkspace('Newly registered account survives reload');
   await dismissStartupPermissionSetup();
   await qaLogout();
@@ -246,7 +252,7 @@ try {
     await setAccountFields({username:'ui_release_fixture',password:qaPass});
     await submitAccount();
     await requireWorkspace('Repeat login '+attempt);
-    await send('Page.reload',{ignoreCache:true});
+    await reload();
     await requireWorkspace('Restored session '+attempt);
     await dismissStartupPermissionSetup();
     await qaLogout();
@@ -254,7 +260,7 @@ try {
   console.log('Delayed startup/sign-in without circular loader, real account registration, incorrect credential recovery, three successful logins, reloads and session-revoking logouts: PASS');
   const originalUserAgent=await evaluate('navigator.userAgent');
   await send('Emulation.setUserAgentOverride',{userAgent:originalUserAgent+' PAKSAPAndroid/3'});
-  await send('Page.reload',{ignoreCache:true});
+  await reload();
   await waitUntil(()=>evaluate("document.querySelector('[data-installed-shell=true]') && !!document.getElementById('paksap-account-form')"),'installed app sign-in shell');
   await dismissStartupPermissionSetup();
   const nativeUi=await evaluate(`(()=>{const page=document.querySelector('[data-installed-shell=true]');return {heading:page.querySelector('h1')?.textContent,downloadLinks:page.querySelectorAll('[data-download-platform]').length,restore:page.textContent.includes('Restore backup'),qr:!!page.querySelector('#paksap-qr-login'),google:/Continue with Google|Open older Google account/.test(page.textContent)}})()`);
@@ -497,7 +503,9 @@ try {
   if(!defaultCleared)throw new Error('Restore default did not remove the persisted wallpaper');
   console.log('Wallpaper upload, canvas rendering, white theme, account-scoped storage and restore default: PASS');
   // A separate browser's credential gets a separate revocable session.
-  const secondLogin=await accountStore.login({username:'browser_fixture',password:'Fixture-only passphrase 2026'},'Android Chrome');
+  const {nonce:secondNonce}=accountStore.challenge();
+  const secondProof=await evaluate(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),c=await import('/src/crypto/cryptoPrimitives.ts'),u=await a.restoreOwnedUser(),b=await a.loadOwnedIdentity(u.uid),p=await a.getOwnedProfile(u),nonce=${JSON.stringify(secondNonce)},certificate=u.sessionSnapshot().certificate,sk=await c.importEcdsaPrivate(b.identitySignPrivJwk),sign=async v=>c.bytesToBase64Url(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},sk,new TextEncoder().encode(JSON.stringify(v)))));return {nonce,certificate,proof:await sign(['paksap-id-connect-v1',nonce,certificate]),directoryProof:await sign(['paksap-directory-key-v1',u.uid,b.identitySignPub,b.ecdhPub]),profile:{displayName:p.displayName}}})()`);
+  const secondLogin=accountStore.connect(secondProof,'Android Chrome');
   // Settings queries permission state without capturing media. Explicitly test individual requests.
   await evaluate(`(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);window.permissionTests=[];navigator.mediaDevices.getUserMedia=async constraints=>{const stream=await original(constraints);window.permissionTests.push({constraints,tracks:stream.getTracks()});return stream;};})()`);
   await waitUntil(()=>evaluate(`!!document.querySelector('[aria-label="Device permissions"]')`),'Device permissions panel');
@@ -516,7 +524,7 @@ try {
   await evaluate(`window.confirm=()=>true; document.querySelector('[aria-label="Sign out Android · Chrome"]').click()`);
   await waitUntil(()=>evaluate(`!document.querySelector('[aria-label="Sign out Android · Chrome"]')&&document.body.textContent.includes('1 other login signed out.')`),'Other browser signed out');
   if(accountStore.verify(secondLogin.token))throw new Error('Other browser session remained valid after revocation');
-  console.log('Account login list, individual logout and persisted server session revocation: PASS');
+  console.log('Account login list, individual logout and live session revocation: PASS');
   const lockFit=await evaluate(`(()=>{const pin=Array.from(document.querySelectorAll('input')).find(i=>i.placeholder.includes('Screen Lock PIN'));if(!pin)return false;const button=pin.closest('form').querySelector('button');return pin.getBoundingClientRect().right<=innerWidth+1&&button.getBoundingClientRect().right<=innerWidth+1&&pin.getBoundingClientRect().width>100&&document.documentElement.scrollWidth<=innerWidth+1})()`);
   if(!lockFit)throw new Error('Screen Lock controls overflow on narrow mobile screen');
   await evaluate(`Array.from(document.querySelectorAll('[aria-label="App appearance"] button')).find(b=>b.textContent==='dark').click()`);

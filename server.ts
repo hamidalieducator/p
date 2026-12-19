@@ -180,7 +180,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
   const counterPath=process.env.PAKSAP_COUNTER_DB;
   const secret=process.env.PAKSAP_ID_ISSUER_SECRET;
   if(process.env.NODE_ENV==='production'&&process.env.RAILWAY_ENVIRONMENT_ID&&(!process.env.RAILWAY_VOLUME_MOUNT_PATH||!counterPath||!path.resolve(counterPath).startsWith(path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH)+path.sep)))throw Error('PAKSAP_COUNTER_DB must reside on the persistent Railway volume.');
-  const accountStore = configuredAccountStore ?? (counterPath&&secret?new DeviceOnlyAccountStore(counterPath,secret):undefined);
+  if(process.env.PAKSAP_LEGACY_MIGRATION==='1'&&!process.env.PAKSAP_ACCOUNT_DB)throw Error('Legacy migration requires the original PAKSAP_ACCOUNT_DB path.');
+  const accountStore = configuredAccountStore ?? (counterPath&&secret?new DeviceOnlyAccountStore(counterPath,secret,Date.now,process.env.PAKSAP_LEGACY_MIGRATION==='1'?process.env.PAKSAP_ACCOUNT_DB:undefined):undefined);
   const deviceOnly=accountStore instanceof DeviceOnlyAccountStore;
   const callPush=deviceOnly?undefined:accountStore?.backgroundCallPush();
   // Only explicit isolated legacy protocol fixtures can inject a verifier.
@@ -257,7 +258,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
       capabilities: {
         websocketSignaling: true,
         qrPairing: deviceOnly||durablePairing,
-        counterOnly:deviceOnly,
+        counterOnly:deviceOnly&&!(accountStore instanceof DeviceOnlyAccountStore&&accountStore.migrationAvailable),
+        legacyMigration:accountStore instanceof DeviceOnlyAccountStore&&accountStore.migrationAvailable,
         offlineBackgroundCalls:!deviceOnly,
         durablePairing,
         ownedAccounts: Boolean(accountStore),

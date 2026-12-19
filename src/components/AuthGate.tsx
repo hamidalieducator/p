@@ -42,7 +42,7 @@ export interface PcPairedPollPayload {
 }
 
 interface AuthGateProps {
-  onSignInOwned?: (input:{username:string;password:string;displayName?:string},register:boolean)=>Promise<boolean>;
+  onSignInOwned?: (input:{username:string;password:string;displayName?:string;legacyMigration?:boolean},register:boolean)=>Promise<boolean>;
   onJoinDirectRoom: (roomCode: string, displayName: string, mediaType: 'audio' | 'video') => void;
   onPcPaired: (
     payload: PcPairedPollPayload,

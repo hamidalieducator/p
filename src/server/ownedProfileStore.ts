@@ -81,7 +81,7 @@ export class OwnedProfileStore {
     return row ? JSON.parse(String(row.profile)) : null;
   }
 
-  publish(uid:string, displayName:string, input:Record<string,unknown>): UserPublicProfile {
+  publish(uid:string, displayName:string, input:Record<string,unknown>, legacy?:{number:string;code:string}): UserPublicProfile {
     if (!OWNED_UID.test(uid)) throw new AccountError(403,'Invalid account.');
     if (this.own(uid)) throw new AccountError(409,'This account already has a device identity. Use the original device or link through QR.');
     const sign=input.identityKeyPub, exchange=input.ecdhKeyPub;
@@ -95,7 +95,8 @@ export class OwnedProfileStore {
       privacyLastSeen:'contacts',privacyPhoto:'nobody',privacyAbout:'nobody',privacyCalls:'contacts',readReceipts:true
     };
     if(this.deviceOnly){
-      profile.accountNumber=BigInt('0x'+uid.slice(3)).toString();
+      profile.accountNumber=legacy?.number||BigInt('0x'+uid.slice(3)).toString();
+      if(legacy)profile.paksapCode=legacy.code;
       this.db.prepare('INSERT INTO account_profiles(uid,code,profile) VALUES(?,?,?)').run(uid,profile.paksapCode,JSON.stringify(profile));
       return profile;
     }
@@ -150,8 +151,8 @@ export class OwnedProfileStore {
   }
 
   byCode(code:string,viewer:string):UserPublicProfile|null {
-    if (!(this.deviceOnly ? /^PK-[0-9]{6,39}$/ : CODE).test(code)) return null;
-    const row=this.db.prepare('SELECT profile FROM account_profiles WHERE code=?').get(code);
+    if (!(this.deviceOnly ? (/^PK-[0-9]{6,39}$/.test(code)||CODE.test(code)) : CODE.test(code))) return null;
+    const row=this.db.prepare('SELECT profile FROM account_profiles WHERE code=?').get(code) || (this.deviceOnly&&/^PK-[0-9]{6,39}$/.test(code)?this.db.prepare("SELECT profile FROM account_profiles WHERE json_extract(profile,'$.accountNumber')=?").get(BigInt(code.slice(3)).toString()):undefined);
     return row ? this.mask(JSON.parse(String(row.profile)),viewer) : null;
   }
 
