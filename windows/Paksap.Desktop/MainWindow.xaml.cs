@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System.IO;
 using System.Diagnostics;
 using System.Text.Json;
@@ -13,6 +14,7 @@ public partial class MainWindow : Window
         "PAKSAP", "desktop-settings.json");
 
     private string? ongoingCall;
+    private Window? reelsWindow;
     public MainWindow()
     {
         InitializeComponent();
@@ -28,6 +30,7 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
             Browser.CoreWebView2.Settings.UserAgent += " PAKSAPDesktop/1";
             Browser.CoreWebView2.PermissionRequested += CoreWebView2_PermissionRequested;
+            await Browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top===window && location.origin==='https://paksap-production.up.railway.app') window.PaksapReels={open:()=>{window.chrome.webview.postMessage({type:'paksap:reels'});return true;}};");
             Browser.CoreWebView2.WebMessageReceived += (_, args) =>
             {
                 try
@@ -45,6 +48,7 @@ public partial class MainWindow : Window
                         if (message.GetProperty("active").GetBoolean()) ongoingCall = id;
                         else if (ongoingCall == id) ongoingCall = null;
                     }
+                    else if (type == "paksap:reels") _ = OpenReelsAsync();
                     else if (type == "paksap:background-call" && ongoingCall != null) WindowState = WindowState.Minimized;
                 }
                 catch { /* Ignore other or invalid web messages. */ }
@@ -78,6 +82,48 @@ public partial class MainWindow : Window
         {
             StatusText.Text = $"Could not initialize the embedded browser: {ex.Message}";
         }
+    }
+
+    private async Task OpenReelsAsync()
+    {
+        if (reelsWindow != null) { reelsWindow.Activate(); return; }
+        var viewer = new Microsoft.Web.WebView2.Wpf.WebView2();
+        var close = new System.Windows.Controls.Button { Content = "Close Reels", Height = 36 };
+        var layout = new System.Windows.Controls.DockPanel();
+        System.Windows.Controls.DockPanel.SetDock(close, System.Windows.Controls.Dock.Top);
+        layout.Children.Add(close); layout.Children.Add(viewer);
+        var shown = new Window { Owner = this, Title = "Reels", WindowState = WindowState.Maximized, WindowStyle = WindowStyle.None, Content = layout };
+        reelsWindow = shown;
+        close.Click += (_, _) => shown.Close();
+        shown.Closed += (_, _) => {
+            reelsWindow = null; viewer.Dispose();
+            try { if (Browser.CoreWebView2 != null && Uri.TryCreate(Browser.CoreWebView2.Source, UriKind.Absolute, out var src) &&
+                src.Scheme == "https" && src.Host == "paksap-production.up.railway.app")
+                _ = Browser.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new Event('paksap:reels-closed'))"); } catch {}
+        };
+        shown.Show();
+        try
+        {
+            var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PAKSAP", "reels-browser");
+            var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+            if (reelsWindow != shown) return;
+            await viewer.EnsureCoreWebView2Async(environment);
+            if (reelsWindow != shown) return;
+            var core = viewer.CoreWebView2;
+            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+            core.NewWindowRequested += (_, e) => e.Handled = true;
+            core.NavigationStarting += (_, e) => {
+                if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https" || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
+                { e.Cancel = true; return; }
+                if (uri.Host == "consent.youtube.com" || uri.Host == "consent.google.com") return;
+                e.Cancel = !((uri.Host == "www.youtube.com" || uri.Host == "m.youtube.com") && (uri.AbsolutePath == "/shorts" || uri.AbsolutePath.StartsWith("/shorts/", StringComparison.Ordinal)));
+            };
+            core.Navigate("https://www.youtube.com/shorts");
+        }
+        catch { if (reelsWindow == shown) { shown.Close(); MessageBox.Show(this, "Reels could not load. Please try again."); } }
     }
 
     private void Connect_Click(object sender, RoutedEventArgs e)

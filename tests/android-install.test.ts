@@ -93,7 +93,11 @@ test('native permission handling is explicit, scoped to the trusted app and leas
   assert.match(main,/WebView isolated=new WebView\(this\)/);
   assert.match(main,/final WebView player=new WebView\(this\)/);
   assert.doesNotMatch(main,/player\.addJavascriptInterface/);
-  assert.match(main,/player\.loadUrl\(APP_URL\+"youtube-player\.html#"\+ids\)/);
+  assert.doesNotMatch(main,/player\.loadUrl\(APP_URL\+"youtube-player\.html#/);
+  assert.match(main,/player\.loadUrl\("https:\/\/m\.youtube\.com\/shorts"\)/);
+  assert.match(main,/new ReelsBridge\(\),"PaksapReels"/);
+  assert.match(windows,/core\.Navigate\("https:\/\/www\.youtube\.com\/shorts"\)/);
+  assert.match(windows,/core\.Settings\.IsWebMessageEnabled = false/);
   assert.match(read('public/youtube-player.html'),/youtube-nocookie\.com\/embed/);
   assert.match(main,/isolated\.setWebViewClient/);
   assert.doesNotMatch(main,/isolated\.addJavascriptInterface/);
