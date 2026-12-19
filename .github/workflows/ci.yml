@@ -2,7 +2,7 @@ name: PAKSAP CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, free]
     tags: ['v*']
   pull_request:
     branches: [main, master]

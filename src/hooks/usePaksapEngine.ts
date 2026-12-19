@@ -517,7 +517,7 @@ export function usePaksapEngine() {
         if(remote && (!bundle || bundle.identitySignPub!==remote.identityKeyPub || bundle.ecdhPub!==remote.ecdhKeyPub)){
           if(!stopped&&ownedUserRef.current===user){setRecoveryOwnerId(user.uid);setRecoveryFingerprint(remote.keyFingerprint);}
           const online=await getOwnedDeviceAvailability(user).catch(()=>null);
-          throw new Error(online===false?'All existing primary devices appear offline. Keep one online and scan the QR code to link this device, restore a backup, or sign out and create a new account.':online===true?'An existing primary device is online. Scan the QR code there to securely link this device. No other device has been signed out.':'Existing-device availability could not be checked. Keep one device online and scan the QR code to link, or restore your backup.');
+          throw new Error(online===false?'Your account is signed in. Restore an encrypted PAKSAP account backup or backup file to open this device with the original keys. No other device has been signed out.':online===true?'An existing device is online. Restore your encrypted PAKSAP account backup or scan its QR code to link this device. No other device has been signed out.':'Existing-device availability could not be checked. Restore an encrypted account backup or link through QR. Your existing devices remain signed in.');
 
         }
         if(!bundle){

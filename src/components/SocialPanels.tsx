@@ -121,7 +121,7 @@ export function StatusPrivacySettings({social}:{social:SocialFeatures}){
     {notice&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice}</p>}
   </section>;
 }
-export function UpdatesView({social,contacts,name,photo,offlineNotice,promotionSection,reelSection}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string;offlineNotice?:import('react').ReactNode;promotionSection?:import('react').ReactNode;reelSection?:import('react').ReactNode}){
+export function UpdatesView({social,contacts,name,photo,offlineNotice,promotionSection}:{social:SocialFeatures;contacts:ContactEntry[];name:string;photo:string;offlineNotice?:import('react').ReactNode;promotionSection?:import('react').ReactNode}){
   const [text,setText]=useState(''),[file,setFile]=useState<File>(),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const input=useRef<HTMLInputElement>(null);
   const [category,setCategory]=useState<StatusCategory>('General');
@@ -130,7 +130,6 @@ export function UpdatesView({social,contacts,name,photo,offlineNotice,promotionS
   const run=async(fn:()=>Promise<unknown>)=>{setBusy(true);setNotice('');try{await fn();}catch(e){setNotice(e instanceof Error?e.message:'Unable to save update.');}finally{setBusy(false);}};
   return <main className="paksap-settings-scroll ps-updates-page flex-1 min-w-0"><div className="ps-updates-content">{offlineNotice}
     <header className="ps-updates-header"><div><div className="ps-social-heading"><div className="ps-updates-brand"><img src="/paksap-icon-192.png?v=3" alt=""/></div><div><h1>Updates</h1><p>Share moments with the people you choose.</p></div></div></div><button className="ps-social-secondary" onClick={()=>{social.sync();setNotice('Checking online accounts for updates.');}}>Refresh</button></header>
-    {reelSection}
     {promotionSection}
     <section className="ps-social-card"><h2 className="font-bold text-lg">My update</h2><p className="text-sm text-[var(--ps-muted)]">Share text, full-resolution photos, videos, movies or any file type. Originals remain encrypted on your device. Allowed viewers receive them when connected.</p>
       <p className="text-xs font-semibold text-[var(--ps-accent)]">Visibility: {audienceText[social.statusPolicy.audience]}{social.statusPolicy.audience==='selected'?' · '+(social.statusContacts.find(c=>c.contactUid===social.statusPolicy.selectedUid)?.alias||'Selected contact'):''}</p>

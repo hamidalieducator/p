@@ -216,7 +216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">Block messages from unknown contacts</p><p className="text-sm text-[#AEBAC1]">When enabled, only people already in your contacts can send you new messages.</p></div><input type="checkbox" className="w-5 h-5 accent-[#00A884] shrink-0" checked={privateSettings.blockUnknownMessages??false} onChange={e=>void onUpdatePrivateSettings({blockUnknownMessages:e.target.checked}).catch(()=>setStatusMessage('Could not save the message privacy preference.'))}/></div>
         </section>
         <DevicePermissionsPanel/>
-        {backupMode&&<BackupPanel ownerId={profile.uid} initialMode={backupMode} onClose={()=>setBackupMode(null)}/>}
+        {backupMode&&<BackupPanel accountUser={accountUser} ownerId={profile.uid} initialMode={backupMode} onClose={()=>setBackupMode(null)}/>}
         {statusMessage && (
           <div className="px-4 py-2.5 bg-[#00A884]/15 border border-[#00A884]/40 rounded-lg text-sm text-[#00A884] font-medium">
             {statusMessage}

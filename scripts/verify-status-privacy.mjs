@@ -59,15 +59,40 @@ try {
    await until(()=>browser.eval('!document.querySelector(".paksap-startup-permissions")'),'permissions dismissed');
    await click(browser,'[data-nav=updates]');
  }
- // Real UI checks: the full-viewport reel player opens from Updates and
- // manual/auto playback preferences work even with no online clips.
- await until(()=>c.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Watch reels'&&!e.disabled&&e.getClientRects().length)`),'reels section ready');
+
+ // Reels has its own tab and privacy, rather than a card inside Updates.
+ check(await c.eval('!document.querySelector(".ps-reel-page")'),'Updates excludes the dedicated Reel library');
+ await click(c,'[data-nav=reels]');
+ await until(()=>c.eval(`!!document.querySelector('.ps-reel-page')&&!!document.querySelector('[aria-label="Search reels"]')`),'separate Reel search page');
+ await textClick(c,'Privacy');
+ await until(()=>c.eval(`!!document.querySelector('[aria-label="Reel audience"]')`),'independent Reel privacy');
+ await click(c,'[data-nav=updates]');
+ // Two genuine short videos uploaded through the browser; playback and search
+ // from a non-contact while the author browser is closed to the app.
+ await click(a,'[data-nav=reels]');
+ await until(()=>a.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Create'&&!e.disabled)`),'Reel library ready');
+ await textClick(a,'Privacy');
+ await a.eval(`(()=>{const el=document.querySelector('[aria-label="Reel audience"]');el.value='everyone';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await until(()=>has(a,'Reel privacy saved.'),'reel public privacy saved');
+ const reelVideo=readFileSync(new URL('../tests/fixtures/reel-synthetic.webm.b64',import.meta.url),'utf8').trim();
+ async function publishReel(caption){
+   await textClick(a,'Create');await until(()=>a.eval(`!!document.querySelector('[aria-label="Choose reel video"]')`),'create reel form');
+   await a.eval(`(()=>{const el=document.querySelector('[aria-label="Choose reel video"]'),dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(reelVideo)}),c=>c.charCodeAt(0))],'fixture.webm',{type:'video/webm'}));el.files=dt.files;el.dispatchEvent(new Event('change',{bubbles:true}));const t=document.querySelector('[aria-label="Reel caption"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(caption)});t.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   await textClick(a,'Publish reel');await until(()=>a.eval(`[...document.querySelectorAll('.ps-reel-row-copy strong')].some(e=>e.textContent===${JSON.stringify(caption)})`),'published '+caption,40000);
+ }
+ await publishReel('Synthetic Art painting');await publishReel('Synthetic Art drawing');
+ check(await a.eval('document.querySelectorAll(".ps-reel-row").length===2'),'New reel preserves the previous reel');
+ await a.send('Page.navigate',{url:'about:blank'});await sleep(1000);
+ await click(c,'[data-nav=reels]');await until(()=>has(c,'Synthetic Art painting'),'offline creator reel is discoverable',30000);
+ await c.eval(`(()=>{const el=document.querySelector('[aria-label="Search reels"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Art painting');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+ await until(async()=>await has(c,'Synthetic Art painting')&&!(await has(c,'Synthetic Art drawing')),'keyword search filters reels');
  await textClick(c,'Watch reels');
- await until(()=>c.eval('!!document.querySelector("[aria-label=\"Reels full screen\"]")'),'full-screen reels open');
+ await until(()=>c.eval(`document.querySelector('.ps-reel-viewer video')?.readyState>=2`),'offline creator video is fully buffered and plays',45000);
  await textClick(c,'Manual');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Manual')`),'Manual reel mode selected');
  await textClick(c,'Auto');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Auto')`),'Auto reel mode selected');
- await click(c,'[aria-label="Close reels"]');await until(()=>c.eval('!document.querySelector("[aria-label=\"Reels full screen\"]")'),'reels return to Updates');
-
+ await click(c,'[aria-label="Close reels"]');await click(c,'[data-nav=updates]');
+ await a.send('Page.navigate',{url:origin+'/'});await until(()=>a.eval('!!document.querySelector(".paksap-workspace-header")'),'return author to workspace');
+ await click(a,'[data-nav=updates]');
  const publish=async(browser,text,withFile=false)=>{
    await browser.eval(`(()=>{const el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
    if(withFile)await browser.eval(`(()=>{const input=document.querySelector('.ps-updates-page input[type=file]'),dt=new DataTransfer();dt.items.add(new File([new Uint8Array([11,22,33,44])],'public-sample.bin'));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -101,14 +126,6 @@ try {
    check(await browser.eval(`document.querySelector('[aria-label="Status privacy"]').value==='contacts'`),'Viewing policy did not change publication policy');
    await click(browser,'[data-nav=updates]');
  }
- // Real UI checks: the full-viewport reel player opens from Updates and
- // manual/auto playback preferences work even with no online clips.
- await until(()=>c.eval(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Watch reels'&&!e.disabled&&e.getClientRects().length)`),'reels section ready');
- await textClick(c,'Watch reels');
- await until(()=>c.eval('!!document.querySelector("[aria-label=\"Reels full screen\"]")'),'full-screen reels open');
- await textClick(c,'Manual');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Manual')`),'Manual reel mode selected');
- await textClick(c,'Auto');check(await c.eval(`[...document.querySelectorAll('[aria-pressed="true"]')].some(e=>e.textContent==='Auto')`),'Auto reel mode selected');
- await click(c,'[aria-label="Close reels"]');await until(()=>c.eval('!document.querySelector("[aria-label=\"Reels full screen\"]")'),'reels return to Updates');
 
  await setViewPolicy(c,'contacts');
  await until(async()=>!(await has(c,'Public original attachment fixture')),'contacts viewing hides unfamiliar author');

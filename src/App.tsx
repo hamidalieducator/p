@@ -7,7 +7,7 @@ import {useSocialFeatures} from './hooks/useSocialFeatures';
 import {ContactLocationPanel,LocationSettings,LocationCard,UpdatesView,StatusPrivacySettings} from './components/SocialPanels';
 import {parseCurrentLocation} from './services/socialProtocol';
 import {MapPin} from './components/PaksapIcons';
-import {CircleDashed} from 'lucide-react';
+import {CircleDashed,Clapperboard} from 'lucide-react';
 import {MonogramAvatar} from './components/MonogramAvatar';
 import {contactPicture,type ContactPictureMode} from './services/contactPictures';
 import {prepareProfilePicture} from './services/profileMedia';
@@ -76,7 +76,7 @@ import {useAppBackLayer} from './hooks/useAppBackLayer';
 import { usePaksapEngine } from './hooks/usePaksapEngine';
 import { applyWhatsAppPrivacyMask } from './services/paksapPrivacy';
 
-type NavTab = 'chats' | 'updates' | 'calls' | 'contacts' | 'blocked' | 'settings';
+type NavTab = 'chats' | 'reels' | 'updates' | 'calls' | 'contacts' | 'blocked' | 'settings';
 
 function parseRoomFromHash(): string {
   const hash = window.location.hash || '';
@@ -129,7 +129,7 @@ function PaksapWorkspace() {
   const online=useConnectivity();
   const offlineNotice=!online?<div role="status" className="ps-offline-notice"><span aria-hidden="true"/> Offline · saved data is available. New deliveries wait for internet.</div>:null;
   const social=useSocialFeatures({owner:engine.activeUid&&engine.profile&&engine.privateSettings&&!engine.isAppLocked?engine.activeUid:'',contacts:engine.contacts,blocked:engine.blockedUidSet,presence:engine.presenceMap,send:engine.sendSocial,subscribe:engine.subscribeSocial,connectionEpoch:engine.statusConnectionEpoch,discovery:engine.statusDiscovery,discoverPublic:engine.discoverPublicStatuses,announcePublic:engine.announcePublicStatus,registerIncomingStatusFile:engine.registerIncomingStatusFile,transmitStatusFile:engine.transmitStatusFile,downloadFile:engine.downloadFile});
-  const reels=useReels({owner:social.owner,ready:social.ready,online,policy:social.statusPolicy,viewPolicy:social.viewPolicy,contacts:engine.contacts,blocked:engine.blockedUidSet,connectionEpoch:engine.statusConnectionEpoch,discovery:engine.reelDiscovery,send:engine.sendSocial,subscribe:engine.subscribeSocial,announce:engine.announceReel,authorReady:engine.reelAuthorReady,discover:engine.discoverReels,check:engine.checkReels,stop:engine.stopReels,registerIncoming:engine.registerIncomingReelFile,transmit:engine.transmitStatusFile});
+  const reels=useReels({user:!engine.isAppLocked&&engine.activeUid&&engine.profile&&engine.privateSettings&&isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined,online,contacts:engine.contacts,blocked:engine.blockedUidSet});
   const promotions=usePromotions(!engine.isAppLocked&&engine.activeUid&&engine.profile&&isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined,online);
   const [showLocation,setShowLocation]=useState(false);
   useEffect(()=>{setShowLocation(false);},[engine.activePeerUid,engine.activeUid,engine.isAppLocked]);
@@ -271,7 +271,7 @@ function PaksapWorkspace() {
   useEffect(()=>{if(!mobileShowChat&&!wideLayout)setShowInfoDrawer(false);},[mobileShowChat,wideLayout]);
   useEffect(()=>{const query=matchMedia('(min-width: 960px)');const update=()=>setWideLayout(query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update);},[]);
   useEffect(()=>{
-    const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&navTab!=='updates'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
+    const update=()=>engine.setViewedPeer(!engine.isAppLocked&&document.visibilityState==='visible'&&navTab!=='settings'&&navTab!=='updates'&&navTab!=='reels'&&(wideLayout||mobileShowChat)?engine.activePeerUid:'');
     const leave=()=>engine.setViewedPeer('');
     update();document.addEventListener('visibilitychange',update);window.addEventListener('pagehide',leave);return()=>{document.removeEventListener('visibilitychange',update);window.removeEventListener('pagehide',leave);};
   },[engine.activePeerUid,engine.isAppLocked,navTab,wideLayout,mobileShowChat,engine.setViewedPeer]);
@@ -745,6 +745,7 @@ function PaksapWorkspace() {
   const navItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare className="w-5 h-5" /> },
     { id: 'updates', label: 'Updates', icon: <CircleDashed className="w-5 h-5" /> },
+    { id: 'reels', label: 'Reels', icon: <Clapperboard className="w-5 h-5" /> },
     { id: 'calls', label: 'Calls', icon: <PhoneCall className="w-5 h-5" /> },
     { id: 'contacts', label: 'Contacts', icon: <Users className="w-5 h-5" /> },
     { id: 'blocked', label: 'Blocked', icon: <Ban className="w-5 h-5" /> },
@@ -828,7 +829,7 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} reelSection={<ReelPanel reels={reels}/>} promotionSection={<PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
+      {navTab === 'reels' ? <ReelPanel reels={reels}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
         if(engine.blockedUidSet.has(listing.uid))return {ok:false,error:'Unblock this contact before opening the chat.'};
         const existing=engine.contacts.find(c=>c.contactUid===listing.uid);
         const result=existing?(engine.setActivePeerUid(existing.contactUid),{ok:true}):await engine.addContactByCode(listing.code);
@@ -1660,8 +1661,8 @@ function PaksapWorkspace() {
       )}
 
       {/* Mobile Bottom Tab Navigation (Hidden when inside mobile chat view) */}
-      {(!mobileShowChat || navTab === 'settings'||navTab==='updates') && (
-        <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-6">
+      {(!mobileShowChat || navTab === 'settings'||navTab==='updates'||navTab==='reels') && (
+        <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-7">
           {navItems.map((item) => {
             const active = navTab === item.id;
             return (
@@ -1691,7 +1692,7 @@ function PaksapWorkspace() {
         <button type="button" disabled={forwardBusy||!forwardTargets.length||!forwardTexts.length} onClick={async()=>{const rejected=forwardTexts.map(text=>evaluateMessageSafety(text)).find(decision=>decision!=='allow');if(rejected){setForwardError(safetyNotice(rejected));return;}setForwardBusy(true);let success=0;let lastError='';const total=forwardTexts.length*forwardTargets.length;try{for(const target of forwardTargets)for(const text of forwardTexts){const r=await engine.sendMessage(text.length<=1989?'Forwarded:\n'+text:text,'text',target);if(r.ok)success++;else lastError=r.error||'A message could not be sent.';}setActionStatus(success+' of '+total+' messages queued.'+(lastError?' '+lastError:''));setForwardTexts(null);setSelectingMessages(false);setSelectedMessageIds([]);}finally{setForwardBusy(false);}}} className="mt-3 min-h-11 w-full rounded-lg bg-[#00A884] text-[#0B141A] font-semibold disabled:opacity-40">{forwardBusy?'Queuing…':'Forward to '+forwardTargets.length+' contacts'}</button>
       </section></div>}
       {forwardContacts&&<div className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"><section role="dialog" aria-label="Forward contacts" className="w-full max-w-md max-h-[85dvh] overflow-auto bg-[#111B21] border border-[#34505b] rounded-xl p-4"><header className="flex items-center justify-between mb-2"><h2 className="font-semibold">Forward {picked.length} contacts</h2><button type="button" aria-label="Close forward contacts" onClick={()=>setForwardContacts(false)} className="p-2"><X/></button></header>{engine.contacts.filter(c=>!c.isEchoBot&&!c.inbox&&!engine.blockedUidSet.has(c.contactUid)).map(c=><button type="button" disabled={bulkBusy} key={c.contactUid} onClick={()=>void forwardSelected(c.contactUid)} className="w-full p-3 text-left border-b border-[#34505b] rounded-lg hover:bg-[#202C33]">{c.alias}</button>)}</section></div>}
-      {quickBackup&&!engine.isLinkedPcSession&&!engine.isAppLocked&&<Suspense fallback={null}><QuickBackupPanel ownerId={engine.profile.uid} initialMode={quickBackup} onClose={()=>setQuickBackup(null)}/></Suspense>}
+      {quickBackup&&!engine.isLinkedPcSession&&!engine.isAppLocked&&<Suspense fallback={null}><QuickBackupPanel accountUser={isOwnedUser(engine.firebaseUser)?engine.firebaseUser:undefined} ownerId={engine.profile.uid} initialMode={quickBackup} onClose={()=>setQuickBackup(null)}/></Suspense>}
       {showChatExport&&activeContact&&!engine.isAppLocked&&<Suspense fallback={null}><ChatExportDialog messages={currentMessages} me={engine.activeUid} peer={activeContact.contactUid} name={activeContact.alias} onClose={()=>setShowChatExport(false)}/></Suspense>}
       {/* Modals & Live Call Viewport */}
       <Suspense fallback={null}>

@@ -1,3 +1,5 @@
+import {reelVaultId,validReelDescriptor,type ReelDescriptor} from './reels';
+import {statusSourceConversation} from './statusFiles';
 import {wallpaperRecordId,isChatWallpaper} from './chatWallpaper';
 import { readLocalOwnerRecords, restoreLocalOwnerSnapshot, type LocalHistoryRecord } from './localEncryptedHistory';
 import { loadOwnedIdentity } from './ownedAccountClient';
@@ -36,8 +38,25 @@ function messageManifest(row:LocalHistoryRecord,owner:string){
   if(match[1]!==row.conversationId||match[2]!==p.envelope.senderUid||match[3]!==p.envelope.recipientUid||![match[2],match[3]].includes(owner))throw new Error('Attachment ownership mismatch.');
   return manifest;
 }
+// Legacy device-only reel vaults remain recoverable before an owner chooses
+// to publish them to the durable library. New hosted reels already follow the ID.
+function legacyReelManifests(row:LocalHistoryRecord,owner:string):PaksapFileManifest[]{
+  if(row.id!==reelVaultId(owner)||row.conversationId!==row.id)return [];
+  if(row.payload===null||row.payload===undefined)return [];
+  if(validReelDescriptor(row.payload,owner))return [row.payload.attachment];
+  const v=row.payload as {version?:number;items?:ReelDescriptor[]};
+  if(v?.version===2&&Array.isArray(v.items)&&v.items.every(r=>validReelDescriptor(r,owner)))return v.items.map(r=>r.attachment);
+  throw Error('Invalid saved Reel catalogue.');
+}
+function recordFiles(row:LocalHistoryRecord,owner:string){
+  const files=legacyReelManifests(row,owner).map(manifest=>({manifest,conversationId:statusSourceConversation(owner),complete:true,expired:false}));
+  const manifest=messageManifest(row,owner);
+  if(manifest){const p=row.payload as PaksapLocalMessage;files.push({manifest,conversationId:row.conversationId,complete:p.fileTransferComplete===true||p.envelope.senderUid===owner,expired:!!p.envelope.expiresAtMs&&p.envelope.expiresAtMs<=Date.now()});}
+  return files;
+}
 function validRecord(row:LocalHistoryRecord,owner:string){
   if(!row||row.ownerId!==owner||typeof row.id!=='string'||typeof row.conversationId!=='string'||typeof row.createdAt!=='number')throw new Error('Backup record owner mismatch.');
+  if(row.id===reelVaultId(owner)&&row.conversationId===row.id){legacyReelManifests(row,owner);return;}
   if(row.id===wallpaperRecordId(owner)&&row.conversationId===row.id){if(!isChatWallpaper(row.payload))throw new Error('Invalid backup wallpaper.');return;}
   if(row.id===`owned-vault:workspace:${owner}`&&row.conversationId===row.id){
     const w=row.payload as import('./ownedAccountClient').OwnedWorkspace;
@@ -83,13 +102,15 @@ export async function createDeviceBackup(ownerId:string,passphrase:string,progre
   await verifyIdentity(identity);
   let total=0;const attachments:Attachment[]=[];const seen=new Set<string>();
   for(const row of records){validRecord(row,ownerId);total+=JSON.stringify(row).length*2;if(total>MAX_BACKUP_BYTES)throw new Error('Backup exceeds the 256 MiB preview limit. No data was skipped.');
-    const manifest=messageManifest(row,ownerId);if(!manifest||seen.has(manifest.fileId))continue;seen.add(manifest.fileId);
-    const item:Attachment={manifest,conversationId:row.conversationId,chunks:[]};
-    progress?.(`Preparing attachment ${attachments.length+1}…`);
-    for(let index=0;index<manifest.chunkCount;index++){
-      let data:string;try{data=encodeEncryptedChunk(await readEncryptedFileChunk(row.conversationId,manifest.fileId,index));}catch(error){if((row.payload as PaksapLocalMessage).fileTransferComplete||((row.payload as PaksapLocalMessage).envelope.senderUid===ownerId))throw error;continue;}
-      await verifyEncryptedFileChunk(manifest,index,data);total+=data.length;if(total>MAX_BACKUP_BYTES)throw new Error('Backup exceeds the 256 MiB preview limit. No data was skipped.');item.chunks.push({index,data});
-    }attachments.push(item);
+    for(const {manifest,conversationId,complete} of recordFiles(row,ownerId)){
+      if(seen.has(manifest.fileId))continue;seen.add(manifest.fileId);
+      const item:Attachment={manifest,conversationId,chunks:[]};
+      progress?.(`Preparing attachment ${attachments.length+1}…`);
+      for(let index=0;index<manifest.chunkCount;index++){
+        let data:string;try{data=encodeEncryptedChunk(await readEncryptedFileChunk(conversationId,manifest.fileId,index));}catch(error){if(complete)throw error;continue;}
+        await verifyEncryptedFileChunk(manifest,index,data);total+=data.length;if(total>MAX_BACKUP_BYTES)throw new Error('Backup exceeds the 256 MiB preview limit. No data was skipped.');item.chunks.push({index,data});
+      }attachments.push(item);
+    }
   }
   progress?.('Encrypting backup on this device…');return sealBackup({version:1,ownerId,records,attachments},passphrase);
 }
@@ -107,7 +128,8 @@ export async function restoreDeviceBackup(file:Blob,passphrase:string,expectedOw
   });
   archive.attachments=archive.attachments.filter(item=>!excluded.has(item.manifest?.fileId));
   const ids=new Set<string>();const manifests=new Map<string,{manifest:PaksapFileManifest;conversationId:string;complete:boolean;expired:boolean}>();
-  for(const row of archive.records){validRecord(row,owner);if(ids.has(row.id))throw new Error('Duplicate backup record.');ids.add(row.id);const manifest=messageManifest(row,owner);if(manifest){const p=row.payload as PaksapLocalMessage;manifests.set(manifest.fileId,{manifest,conversationId:row.conversationId,complete:p.fileTransferComplete===true||p.envelope.senderUid===owner,expired:!!p.envelope.expiresAtMs&&p.envelope.expiresAtMs<=Date.now()});}}
+  for(const row of archive.records){validRecord(row,owner);if(ids.has(row.id))throw new Error('Duplicate backup record.');ids.add(row.id);for(const file of recordFiles(row,owner)){if(manifests.has(file.manifest.fileId))throw Error('Duplicate backup file.');manifests.set(file.manifest.fileId,file);}}
+
   const identity=archive.records.find(r=>r.id===`owned-vault:identity:${owner}`)?.payload as StoredIdentityBundle;
   await verifyIdentity(identity);
   const existing=await loadOwnedIdentity(owner);

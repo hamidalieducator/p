@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import {once} from 'node:events';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import type {AddressInfo} from 'node:net';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {OwnedAccountStore} from '../src/server/ownedAccountStore.ts';
+import {createOwnedAccountRouter} from '../src/server/ownedAccountRouter.ts';
+import {directoryProof} from '../src/server/ownedProfileStore.ts';
+import {createEncryptedFileManifest,encryptFileChunk} from '../src/services/paksapFileTransfer';
+import {statusSourceConversation} from '../src/services/statusFiles';
+import {sealBackup,openBackup} from '../src/services/deviceBackup';
+const password='A synthetic strong test phrase only!';
+function identity(uid:string){
+  const keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),ecdh=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const identityKeyPub=keys.publicKey.export({format:'der',type:'spki'}).toString('base64url'),ecdhKeyPub=ecdh.publicKey.export({format:'der',type:'spki'}).toString('base64url');
+  const proof=sign('sha256',Buffer.from(directoryProof(uid,identityKeyPub,ecdhKeyPub)),{key:keys.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+  return {identityKeyPub,ecdhKeyPub,proof};
+}
+test('hosted Reels: multiple clips, authenticated offline playback, search, privacy, database reopening and 20 device sessions',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'paksap-hosted-test-')),filename=join(dir,'account.sqlite');
+  let store=new OwnedAccountStore(filename),server:ReturnType<express.Express['listen']>|undefined;
+  const boot=async()=>{const app=express();app.use(express.json({limit:'128kb'}));app.use('/api/account',createOwnedAccountRouter(store));server=app.listen(0,'127.0.0.1');await once(server,'listening');return 'http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/account';};
+  let origin=await boot();
+  const send=(route:string,token?:string,method='GET',body?:unknown)=>{
+    const binary=body instanceof Uint8Array;return fetch(origin+route,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body!==undefined?{'Content-Type':binary?'application/octet-stream':'application/json'}:{})},...(body===undefined?{}:{body:binary?new Blob([Uint8Array.from(body)]):JSON.stringify(body)})});
+  };
+  const owner=await store.register({username:'reel_artist',password,displayName:'Reel Artist'});
+  const viewer=await store.register({username:'reel_viewer',password,displayName:'Reel Viewer'});
+  const uid=owner.account.uid,bob=viewer.account.uid;
+  const profile=store.profiles.publish(uid,owner.account.displayName,identity(uid));
+  store.profiles.publish(bob,viewer.account.displayName,identity(bob));
+  try{
+    assert.equal((await send('/reels/library')).status,401);
+    assert.equal((await send('/reels/privacy',owner.token,'PATCH',{audience:'everyone',contacts:[bob],blocked:[]})).status,200);
+    const plain=Buffer.from(readFileSync(new URL('./fixtures/reel-synthetic.webm.b64',import.meta.url),'utf8').trim(),'base64');
+    const file=new File([plain],'sample.webm',{type:'video/webm'});
+    const publish=async(caption:string,category:'Art & creativity'|'Education')=>{
+      const manifest=await createEncryptedFileManifest({file,conversationId:statusSourceConversation(uid),senderUid:uid,recipientUid:'status',compact:true});
+      const descriptor={revision:Date.now(),category,caption,duration:1.6,attachment:manifest};
+      const begin=await send('/reels/begin',owner.token,'POST',descriptor);assert.equal(begin.status,200);
+      const {id}=await begin.json();assert.equal(id,manifest.fileId);
+      assert.equal((await send('/reels/'+id+'/descriptor',viewer.token)).status,404);
+      const parts=[];for(let i=0;i<manifest.chunkCount;i++)parts.push(await encryptFileChunk(file,manifest,i));const ciphertext=Buffer.concat(parts);
+      const tampered=Buffer.from(ciphertext);tampered[0]^=1;assert.equal((await send('/reels/'+id+'/media',owner.token,'PUT',tampered)).status,400);
+      assert.equal((await send('/reels/'+id+'/media',viewer.token,'PUT',ciphertext)).status,404);
+      assert.equal((await send('/reels/'+id+'/media',owner.token,'PUT',ciphertext)).status,200);
+      return {id,manifest,ciphertext};
+    };
+    const a=await publish('Watercolor painting','Art & creativity'),b=await publish('Algebra lesson','Education');
+    assert.notEqual(a.id,b.id);
+    const library=await (await send('/reels/library',owner.token)).json();assert.equal(library.items.length,2);
+    assert.equal((await (await send('/reels/search',viewer.token,'POST',{query:'watercolor',category:'Art & creativity'})).json()).items[0].id,a.id);
+    assert.equal((await (await send('/reels/search',viewer.token,'POST',{query:'watercolor',category:'Education'})).json()).items.length,0);
+    assert.equal((await (await send('/reels/search',viewer.token,'POST',{query:'Reel Artist'})).json()).items.length,2);
+    // There is no WebSocket session at all, and the original login is revoked.
+    store.revoke(owner.token);
+    await new Promise<void>(resolve=>server!.close(()=>resolve()));store.close();
+    store=new OwnedAccountStore(filename);origin=await boot();
+    assert.equal((await send('/reels/'+a.id+'/descriptor',viewer.token)).status,200);
+    const bytes=await send('/reels/'+a.id+'/media',viewer.token);assert.equal(bytes.headers.get('cache-control'),'no-store');
+    assert.deepEqual(Buffer.from(await bytes.arrayBuffer()),a.ciphertext);
+    assert.notDeepEqual(a.ciphertext,plain);
+    const devices=[];for(let i=0;i<20;i++)devices.push(await store.login({username:'reel_artist',password},'Synthetic Device '+i));
+    assert.equal(store.listSessions(devices[0].token).length,20);
+    for(const device of devices)assert.ok(store.verify(device.token));
+    const next=devices[19];assert.equal(next.account.uid,uid);assert.equal(store.profiles.own(uid)?.keyFingerprint,profile.keyFingerprint);
+    assert.equal((await (await send('/reels/library',next.token)).json()).items.length,2);
+    assert.equal((await send('/reels/'+a.id,viewer.token,'DELETE')).status,404);
+    assert.equal((await send('/reels/privacy',next.token,'PATCH',{audience:'contacts',contacts:[]})).status,200);
+    assert.equal((await send('/reels/'+a.id+'/media',viewer.token)).status,404);
+    assert.equal((await (await send('/reels/search',viewer.token,'POST',{})).json()).items.length,0);
+    await send('/reels/privacy',next.token,'PATCH',{audience:'contacts',contacts:[bob]});
+    assert.equal((await send('/reels/'+a.id+'/media',viewer.token)).status,200);
+    await send('/reels/privacy',next.token,'PATCH',{blocked:[bob]});assert.equal((await send('/reels/'+a.id+'/media',viewer.token)).status,404);
+    await send('/reels/privacy',next.token,'PATCH',{audience:'everyone',blocked:[]});
+    await send('/reels/privacy',viewer.token,'PATCH',{view:'nobody'});
+    assert.equal((await send('/reels/'+a.id+'/descriptor',viewer.token)).status,404);
+    await send('/reels/privacy',viewer.token,'PATCH',{view:'everyone'});
+    assert.equal((await send('/reels/'+a.id+'/media',viewer.token)).status,200);
+    const recoveryPhrase='A separate synthetic recovery passphrase only';
+    const snapshot=await sealBackup({version:1,ownerId:uid,records:[],attachments:[]},recoveryPhrase);
+    const sealed=new Uint8Array(await snapshot.arrayBuffer());
+    const saved=await send('/backups',next.token,'POST',sealed);assert.equal(saved.status,200);const {id}=await saved.json();
+    const second=await send('/backups',next.token,'POST',sealed);assert.equal(second.status,200);
+    assert.equal((await (await send('/backups',devices[0].token)).json()).items.length,2);
+    assert.equal((await send('/backups/'+id,viewer.token)).status,404);
+    const restored=await send('/backups/'+id,devices[0].token);assert.equal(restored.status,200);
+    const blob=await restored.blob(),archive=await openBackup(blob,recoveryPhrase);assert.equal(archive.ownerId,uid);
+    await assert.rejects(()=>openBackup(blob,'A wrong separate recovery phrase'),/Incorrect backup passphrase/);
+    assert.equal((await send('/reels/'+a.id,next.token,'DELETE')).status,200);
+    assert.equal((await send('/reels/'+a.id+'/media',viewer.token)).status,404);
+    assert.equal((await (await send('/reels/library',next.token)).json()).items[0].id,b.id);
+  }finally{if(server?.listening)await new Promise<void>(resolve=>server!.close(()=>resolve()));store.close();rmSync(dir,{recursive:true,force:true});}
+});
