@@ -21,9 +21,7 @@ async function launch(name,lat,lon){
  const send=(method,params={})=>new Promise((resolve,reject)=>{const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error(method+' timed out'))},30000);pending.set(key,m=>{clearTimeout(timer);m.error?reject(Error(m.error.message)):resolve(m.result)});socket.send(JSON.stringify({id:key,method,params}));});
  const evalIn=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  await send('Page.enable');
- // This fixture deliberately exercises encrypted online-only fallback and its
- // throttled resumable file transfer. Native WebRTC has separate tests.
- await send('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window, "RTCPeerConnection", {value:undefined, configurable:true});'});
+ // Keep real WebRTC enabled: counter-only accounts never relay file chunks through the service.
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
  await send('Emulation.setGeolocationOverride',{latitude:lat,longitude:lon,accuracy:12});
  return {send,eval:evalIn};
@@ -87,7 +85,7 @@ try {
  await a.eval(`(()=>{const data=new Uint8Array(21*1024*1024);data.fill(47);data[0]=31;data[data.length-1]=99;const input=document.querySelector('.ps-updates-page input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File([data],'test-movie.mp4',{type:'video/mp4'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
  await textClick(a,'Publish update');await until(()=>has(a,'test-movie.mp4'),'21 MiB status published',60000);
  await until(()=>has(b,'test-movie.mp4'),'21 MiB status metadata received',60000);
- await until(()=>b.eval(`(()=>{const p=document.querySelector('[aria-label="Status file download progress"]');return !!p&&p.value>0&&p.value<p.max;})()`),'partial status file received',60000);
+ await until(()=>b.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),s=await import('/src/services/statusFiles.ts'),u=await a.restoreOwnedUser();const rows=await h.readLocalMessages('owned-vault:social:'+u.uid,u.uid),entry=Object.entries(rows[0]?.payload.statuses||{}).find(([p,v])=>v.attachment?.name==='test-movie.mp4');if(!entry)return false;const [peer,status]=entry;const prefix=await s.statusFilePrefix(status.attachment,u.uid,peer);return prefix>0&&prefix<status.attachment.chunkCount;})()`),'partial durable status file received',60000);
  // Stop the recipient mid-transfer; the source must recover using the durable
  // prefix after the new browser session reconnects rather than losing bytes.
  await reload(b,true);await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reloaded mid-transfer');await click(b,'[data-nav=updates]');

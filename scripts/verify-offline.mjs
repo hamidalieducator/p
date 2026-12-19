@@ -23,9 +23,7 @@ async function launch(name,lat,lon){
  const send=(method,params={})=>new Promise((resolve,reject)=>{const key=++id,timer=setTimeout(()=>{pending.delete(key);reject(Error(method+' timed out'))},30000);pending.set(key,m=>{clearTimeout(timer);m.error?reject(Error(m.error.message)):resolve(m.result)});socket.send(JSON.stringify({id:key,method,params}));});
  const evalIn=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  await send('Page.enable');
- // This fixture deliberately exercises encrypted online-only fallback and its
- // throttled resumable file transfer. Native WebRTC has separate tests.
- await send('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window, "RTCPeerConnection", {value:undefined, configurable:true});'});
+ // Keep real WebRTC enabled: counter-only accounts never relay file chunks through the service.
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
  await send('Emulation.setGeolocationOverride',{latitude:lat,longitude:lon,accuracy:12});
  return {send,eval:evalIn};
