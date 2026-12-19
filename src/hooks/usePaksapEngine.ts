@@ -1304,7 +1304,7 @@ export function usePaksapEngine() {
     let lastSignalAt=Date.now();
 
     const connect = () => {
-      if(closedByUnmount||!navigator.onLine||[WebSocket.CONNECTING,WebSocket.OPEN].includes(wsRef.current?.readyState??WebSocket.CLOSED))return;
+      if(closedByUnmount||!navigator.onLine||(wsRef.current?.readyState===WebSocket.CONNECTING||wsRef.current?.readyState===WebSocket.OPEN))return;
       const ws = new WebSocket(wsUrl);
       lastSignalAt=Date.now();
       wsRef.current = ws;
