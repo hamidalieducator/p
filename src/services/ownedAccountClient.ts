@@ -120,7 +120,17 @@ async function authorized<T>(user:OwnedUser,path:string,options:RequestInit={}):
 }
 export interface AccountLogin {id:string;label:string;createdAt:number;expiresAt:number;current:boolean}
 export async function checkOwnedSession(user:OwnedUser):Promise<boolean>{
-  try {user.updateSession(await authorized<Session>(user,'/session'));return true;}
+  try {
+    const before=user.sessionSnapshot().expiresAt,next=await authorized<Session>(user,'/session');
+    user.updateSession(next);
+    // The server renews active sessions. Carry forward only an authoritative
+    // renewal, so a long-running online tab can still reopen offline later.
+    if(next.expiresAt!==before){
+      const saved=await readOfflineAccount(user.uid).catch(()=>null);
+      if(saved)await rememberOfflineAccount(user,saved.profile).catch(()=>{});
+    }
+    return true;
+  }
   catch(error){if(error instanceof AccountHttpError&&error.status===401)return false;if(error instanceof Error&&error.message.includes('session expired'))return false;throw error;}
 }
 export async function listOwnedSessions(user:OwnedUser):Promise<AccountLogin[]>{
