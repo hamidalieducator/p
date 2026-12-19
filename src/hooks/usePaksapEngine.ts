@@ -1,3 +1,4 @@
+import type {StatusBrowseFilter,StatusDiscoveryMeta} from '../services/statusDiscovery';
 import { forgetOfflineLinked, rememberOfflineLinked, restoreOfflineLinked } from '../services/offlineLinkedSession';
 import {isStatusSourceManifest,statusSourceConversation} from '../services/statusFiles';
 import {SOCIAL_PREFIX,SOCIAL_ENVELOPE_TTL,parseSocialPacket,socialBinding,isStatusPacket,type PublicStatusAuthor,type SocialPacket} from '../services/socialProtocol';
@@ -1303,7 +1304,7 @@ export function usePaksapEngine() {
     let lastSignalAt=Date.now();
 
     const connect = () => {
-      if(closedByUnmount||!navigator.onLine)return;
+      if(closedByUnmount||!navigator.onLine||(wsRef.current?.readyState===WebSocket.CONNECTING||wsRef.current?.readyState===WebSocket.OPEN))return;
       const ws = new WebSocket(wsUrl);
       lastSignalAt=Date.now();
       wsRef.current = ws;
@@ -1802,7 +1803,7 @@ export function usePaksapEngine() {
     };
 
     const refreshConnection=()=>{
-      if(!navigator.onLine||(document.visibilityState==='hidden'&&!activeCallRef.current?.startedAtMs))return;
+      if(!navigator.onLine)return;
       const ws=wsRef.current;
       if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){
         if(Date.now()-lastSignalAt>45000){ws.close();return;}
@@ -1811,15 +1812,19 @@ export function usePaksapEngine() {
         flushOutboxRef.current();
       }else if(!ws||ws.readyState===WebSocket.CLOSED){if(reconnectTimer!==null)window.clearTimeout(reconnectTimer);connect();}
     };
-    const heartbeat=window.setInterval(()=>{const ws=wsRef.current;if((document.visibilityState==='visible'||activeCallRef.current?.startedAtMs)&&ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){if(Date.now()-lastSignalAt>45000)ws.close();else ws.send(JSON.stringify({type:'presence:ping'}));}},15000);
+    // A backgrounded but running app keeps its authenticated socket alive.
+    // A browser or OS may suspend it entirely; the server then expires the socket.
+    const heartbeat=window.setInterval(()=>{if(!navigator.onLine)return;const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws){if(Date.now()-lastSignalAt>45000)ws.close();else ws.send(JSON.stringify({type:'presence:ping'}));}else if(!ws||ws.readyState===WebSocket.CLOSED){refreshConnection();}},15000);
     const wentOffline=()=>{onlinePeersRef.current.clear();setPresenceMap({});wsRef.current?.close();};
     window.addEventListener('offline',wentOffline);
     window.addEventListener('online',refreshConnection);
+    window.addEventListener('pageshow',refreshConnection);window.addEventListener('focus',refreshConnection);
     document.addEventListener('visibilitychange',refreshConnection);
     connect();
     return () => {
       window.clearInterval(heartbeat);
       window.removeEventListener('online',refreshConnection);
+      window.removeEventListener('pageshow',refreshConnection);window.removeEventListener('focus',refreshConnection);
       window.removeEventListener('offline',wentOffline);
       document.removeEventListener('visibilitychange',refreshConnection);
       closedByUnmount = true;
@@ -2073,11 +2078,11 @@ export function usePaksapEngine() {
     return peer.ecdhKeyPub;
   };
 
-  const discoverPublicStatuses=useCallback((offset=0)=>{
-    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&!sendSessionRef.current.locked)ws.send(JSON.stringify({type:'status:discover',offset}));
+  const discoverPublicStatuses=useCallback((offset=0,filter?:StatusBrowseFilter)=>{
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&!sendSessionRef.current.locked)ws.send(JSON.stringify({type:'status:discover',offset,filter}));
   },[]);
-  const announcePublicStatus=useCallback((enabled:boolean,revision:number)=>{
-    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&(!enabled||!sendSessionRef.current.locked))ws.send(JSON.stringify({type:'status:announce',enabled,revision}));
+  const announcePublicStatus=useCallback((enabled:boolean,revision:number,meta?:StatusDiscoveryMeta)=>{
+    const ws=wsRef.current;if(ws?.readyState===WebSocket.OPEN&&registeredWsRef.current===ws&&ownedUserRef.current&&(!enabled||!sendSessionRef.current.locked))ws.send(JSON.stringify({type:'status:announce',enabled,revision,meta}));
   },[]);
   useEffect(()=>{if(isAppLocked)announcePublicStatus(false,0);},[isAppLocked,announcePublicStatus]);
   const getStatusIdentity=async(peer:string)=>{

@@ -65,7 +65,17 @@ try {
  if(process.env.PAKSAP_TEST_LOCATION_ONLY!=='1'){
  await click(a,'[data-nav=updates]');await click(b,'[data-nav=updates]');
  await a.eval(`(()=>{let el=document.querySelector('[aria-label="Write your update"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'Hello from Alpha!');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+ await a.eval(`(()=>{const s=document.querySelector('[aria-label="Publish country"]');s.value='PK';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await until(()=>a.eval(`!!document.querySelector('[aria-label="Publish city"]')`),'city field available');
+ await a.eval(`(()=>{const el=document.querySelector('[aria-label="Publish city"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Rawalpindi');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
  await textClick(a,'Publish update');await until(()=>has(a,'Hello from Alpha!'),'own saved update');await until(()=>has(b,'Hello from Alpha!'),'received update');
+ await until(()=>b.eval(`[...document.querySelectorAll('.ps-status-card')].some(e=>e.textContent.includes('Hello from Alpha!')&&e.textContent.includes('Rawalpindi')&&e.textContent.includes('Pakistan'))`),'received area metadata');
+ await b.eval(`(()=>{const s=document.querySelector('[aria-label="Browse country"]');s.value='GB';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await textClick(b,'Apply area filter');
+ await until(()=>b.eval(`![...document.querySelectorAll('.ps-status-card')].some(e=>e.textContent.includes('Hello from Alpha!'))`),'country filter excludes update');
+ await b.eval(`(()=>{const s=document.querySelector('[aria-label="Browse country"]');s.value='PK';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await textClick(b,'Apply area filter');await until(()=>has(b,'Hello from Alpha!'),'matching country restores update');
+
  check(await b.eval(`(async()=>{const api=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),u=await api.restoreOwnedUser(),id='owned-vault:social:'+u.uid;const rows=await h.readLocalMessages(id,u.uid);return JSON.stringify(rows).includes('Hello from Alpha!')})()`),'Received update cached on recipient device');
  await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload');
  await click(b,'[data-nav=updates]');await until(()=>has(b,'Hello from Alpha!'),'cached update after reload');console.log('Status persisted across reload: PASS');
@@ -92,6 +102,21 @@ try {
  console.log('Interrupted status transfer resumed: PASS');
  check(await b.eval(`(async()=>{const a=await import('/src/services/ownedAccountClient.ts'),h=await import('/src/services/localEncryptedHistory.ts'),f=await import('/src/services/paksapFileTransfer.ts'),s=await import('/src/services/statusFiles.ts'),u=await a.restoreOwnedUser(),id='owned-vault:social:'+u.uid,rows=await h.readLocalMessages(id,u.uid),[peer,status]=Object.entries(rows[0].payload.statuses).find(([p,v])=>v.attachment?.name==='test-movie.mp4'),m=s.statusLocalManifest(status.attachment,u.uid,peer);let total=0,valid=true;for await(const bytes of f.decryptedFileChunks(m)){for(let i=0;i<bytes.length;i++){const absolute=total+i;if(bytes[i]!== (absolute===0?31:absolute===21*1024*1024-1?99:47))valid=false;}total+=bytes.length;}return total===21*1024*1024&&valid;})()`),'21 MiB recipient bytes match original');
  await b.send('Page.reload',{ignoreCache:true});await until(()=>b.eval('!!document.querySelector(".paksap-workspace-header")'),'recipient reload after large file');await click(b,'[data-nav=updates]');await until(()=>has(b,'Original file saved privately in Paksap'),'Status attachment stays cached after reload');console.log('Large attachment persisted offline: PASS');
+ // Tiny self-generated WebM; exercise encrypted transfer and real browser decode.
+ await a.eval(`(()=>{const s=document.querySelector('[aria-label="Upload type"]');s.value='reel';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await until(()=>a.eval(`!!document.querySelector('[aria-label="Reel category"]')`),'reel category chooser');
+ await a.eval(`(()=>{const s=document.querySelector('[aria-label="Reel category"]');s.value='Education';s.dispatchEvent(new Event('change',{bubbles:true}));const input=document.querySelector('.ps-updates-page input[type=file]'),dt=new DataTransfer(),bytes=Uint8Array.from(atob('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAKyEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggKc7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAj0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIntQIpRru4PacgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QHc1lA4JCwgUC6gWCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIntQIpRru4PZnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QPPngQCjxoEAAIDwAwCdASpAAGAAAEcIhYWIhYSIAgICdaoD+AIGwSzT6hw4cOHDhw4ZAP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjloEAfQDRAQABEBAAGAAYWC/0AAiP8ACjloEA+gDRAQABEBAAGAAYWC/0AAiP8ACjloEBdwDRAQABEBAAGAAYWC/0AAiP8ACjloEB9ADRAQABEBAAGAAYWC/0AAiP8ACjloECcQDRAQABEBAAGAAYWC/0AAiP8ACjloEC7gDRAQABEBAAGAAYWC/0AAiP8ACjloEDawDRAQABEBAUYABhYL/QACI/wAAcU7trkbuPs4EAt4r3gQHxggGj8IED'),c=>c.charCodeAt(0));dt.items.add(new File([bytes],'synthetic.webm',{type:'video/webm'}));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await textClick(a,'Publish reel');await until(()=>has(a,'synthetic.webm'),'owner reel published');
+ await textClick(b,'▶ Reels');await until(()=>b.eval(`!!document.querySelector('[aria-label="Full-screen reels"]')`),'full-screen reel dialog');
+ await textClick(b,'Auto next: On');
+ await until(()=>b.eval(`(()=>{const v=document.querySelector('[aria-label="Full-screen reels"] video');return v&&v.readyState>=2&&v.videoWidth>0&&v.src.startsWith('blob:');})()`),'reel decrypted and decoded',60000);
+ check(await b.eval(`document.querySelector('[aria-label="Full-screen reels"]').textContent.includes('Education')`),'reel category visible');
+ await b.eval(`document.querySelector('[aria-label="Full-screen reels"] video').dispatchEvent(new Event('ended'))`);
+ check(await b.eval(`!!document.querySelector('[aria-label="Full-screen reels"] video')`),'manual mode retains current reel at end');
+ await textClick(b,'Auto next: Off');await b.eval(`document.querySelector('[aria-label="Full-screen reels"] video').dispatchEvent(new Event('ended'))`);
+ await until(()=>b.eval(`!document.querySelector('[aria-label="Full-screen reels"] video')`),'auto next removes consumed video');
+ await click(b,'[aria-label="Close reels"]');console.log('Regional status and encrypted reel playback: PASS');
+
  }
  await click(a,'[data-nav=settings]');await until(()=>a.eval('!!document.querySelector("[aria-label=\\"Live location privacy\\"] [role=switch]")'),'location settings');
  await click(a,'[aria-label="Live location privacy"] [role=switch]');await until(()=>has(a,'Your live profile location'),'own location');
