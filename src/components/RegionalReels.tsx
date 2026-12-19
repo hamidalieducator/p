@@ -1,5 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
+import {YouTubeReels} from './YouTubeReels';
+import {youtubeReelsAllowed} from '../services/youtubeReels';
 import {COUNTRY_CODES,countryName,areaLabel,WORLDWIDE,REEL_CATEGORIES,matchesStatusBrowse,type StatusArea,type StatusBrowseFilter,type ReelCategory} from '../services/statusDiscovery';
 import type {StatusUpdate} from '../services/socialProtocol';
 import type {SocialFeatures} from '../hooks/useSocialFeatures';
@@ -58,22 +60,29 @@ function ReelVideo({item,social,active,muted,onEnded,onPlaybackError}:{item:Item
 }
 export function ReelFeed({social,contacts,filter,onFilter,onClose}:{social:SocialFeatures;contacts:ContactEntry[];filter:StatusBrowseFilter;onFilter:(f:StatusBrowseFilter)=>void;onClose:()=>void}){
   const [seen,setSeen]=useState(new Set<string>()),[selected,setSelected]=useState(''),[auto,setAuto]=useState(true),[muted,setMuted]=useState(true),[showFilter,setShowFilter]=useState(false),[message,setMessage]=useState('');
+  const [source,setSource]=useState<'paksap'|'youtube'>('paksap');
+  const youtubeAllowed=youtubeReelsAllowed(social.ready,social.incomingPolicy.mode,social.incomingLocked,social.incomingSaving);
+  const youtube=source==='youtube'&&youtubeAllowed;
+  useEffect(()=>{if(!youtubeAllowed)setSource('paksap');},[youtubeAllowed]);
   const items:Item[]=social.statuses.filter(([,status])=>!!status.attachment&&status.kind==='reel'&&matchesStatusBrowse(status,filter)).map(([peer,status])=>({id:peer+':'+status.attachment!.fileId,peer,status,name:contacts.find(c=>c.contactUid===peer)?.alias||social.statusNames[peer]||'Paksap user'})).sort((a,b)=>b.status.createdAt-a.status.createdAt||a.id.localeCompare(b.id));
   const queue=items.filter(i=>!seen.has(i.id)),current=queue.find(i=>i.id===selected)||queue[0],next=queue.find(i=>i.id!==current?.id);
   const currentId=current?.id||'',nextId=next?.id||'';
   useEffect(()=>{if(currentId&&currentId!==selected)setSelected(currentId);},[currentId,selected]);
   const setWindow=social.setReelWindow;
-  useEffect(()=>{setWindow([currentId,nextId].filter(Boolean));},[currentId,nextId,setWindow]);
+  useEffect(()=>{setWindow(youtube?[]:[currentId,nextId].filter(Boolean));},[currentId,nextId,setWindow,youtube]);
   useEffect(()=>()=>setWindow([]),[setWindow]);
   const pageRequested=useRef('');
-  useEffect(()=>{if(nextId||!social.hasMorePublic)return;const key=currentId||'empty';if(pageRequested.current===key)return;pageRequested.current=key;social.loadMorePublic();},[currentId,nextId,social.hasMorePublic]);
+  useEffect(()=>{if(youtube||nextId||!social.hasMorePublic)return;const key=currentId||'empty';if(pageRequested.current===key)return;pageRequested.current=key;social.loadMorePublic();},[currentId,nextId,social.hasMorePublic,youtube]);
   const advance=()=>{if(!current)return;setSeen(old=>new Set([...old,current.id]));setSelected(next?.id||'');setMessage('');};
-  const swipe=useRef<number|null>(null),actions=useRef({advance,onClose});actions.current={advance,onClose};
-  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();actions.current.onClose();}else if(e.key==='ArrowDown'&&!(e.target instanceof HTMLInputElement)&&!(e.target instanceof HTMLSelectElement)){e.preventDefault();actions.current.advance();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[]);
+  const swipe=useRef<number|null>(null),actions=useRef({advance,onClose,youtube});actions.current={advance,onClose,youtube};
+  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();actions.current.onClose();}else if(!actions.current.youtube&&e.key==='ArrowDown'&&!(e.target instanceof HTMLInputElement)&&!(e.target instanceof HTMLSelectElement)){e.preventDefault();actions.current.advance();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[]);
   const apply=(nextFilter:StatusBrowseFilter)=>{setSeen(new Set());setSelected('');setMessage('');pageRequested.current='';onFilter(nextFilter);setShowFilter(false);};
   if(!social.ready)return null;
   return createPortal(<section role="dialog" aria-modal="true" aria-label="Full-screen reels" style={{position:'fixed',inset:0,zIndex:10000,background:'#050608',color:'white',display:'flex',flexDirection:'column',paddingTop:'env(safe-area-inset-top)',paddingBottom:'env(safe-area-inset-bottom)'}}>
-    <header style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',padding:'12px 14px',background:'#101318'}}><button onClick={onClose} aria-label="Close reels" className="ps-social-secondary">← Updates</button><strong style={{fontSize:20,flex:1}}>Reels</strong><button className="ps-social-secondary" onClick={()=>setShowFilter(v=>!v)}>Filter</button><button className="ps-social-secondary" aria-pressed={auto} onClick={()=>setAuto(v=>!v)}>{auto?'Auto next: On':'Auto next: Off'}</button></header>
+    <header style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',padding:'12px 14px',background:'#101318'}}><button onClick={onClose} aria-label="Close reels" className="ps-social-secondary">← Updates</button><strong style={{fontSize:20,flex:1}}>Reels</strong>{!youtube&&<button className="ps-social-secondary" onClick={()=>setShowFilter(v=>!v)}>Filter</button>}<button className="ps-social-secondary" aria-pressed={auto} onClick={()=>setAuto(v=>!v)}>{auto?'Auto next: On':'Auto next: Off'}</button></header>
+    <div style={{display:"flex",gap:8,padding:"0 14px 10px",background:"#101318"}}><button className="ps-social-secondary" aria-pressed={!youtube} onClick={()=>setSource("paksap")}>Paksap reels</button><button className="ps-social-secondary" aria-pressed={youtube} disabled={!youtubeAllowed} title={youtubeAllowed?"Watch YouTube Shorts in Reels":"Public videos are disabled by your viewing privacy settings"} onClick={()=>{setShowFilter(false);setSource("youtube");}}>YouTube Shorts</button></div>
+    {!youtubeAllowed&&<p style={{fontSize:12,padding:"4px 14px"}}>YouTube Shorts are unavailable with restricted viewing privacy.</p>}
+    {youtube?<YouTubeReels auto={auto}/>:<>
     {showFilter&&<div style={{padding:12,background:'#101318',maxHeight:'42vh',overflow:'auto'}}><RegionalFilter value={filter} onApply={apply} reels/></div>}
     <div onTouchStart={e=>{swipe.current=e.touches[0]?.clientY??null;}} onTouchEnd={e=>{if(swipe.current!==null&&swipe.current-(e.changedTouches[0]?.clientY??swipe.current)>65)advance();swipe.current=null;}} style={{flex:1,minHeight:0,position:'relative',overflow:'hidden',touchAction:'pan-x'}}>
       {[current,next].filter((x):x is Item=>!!x).map(item=><ReelVideo key={item.id} item={item} social={social} active={item.id===currentId} muted={muted} onEnded={()=>{if(auto)advance();}} onPlaybackError={()=>setMessage('This video cannot play on this device. Use Next.')}/>)}
@@ -81,6 +90,7 @@ export function ReelFeed({social,contacts,filter,onFilter,onClose}:{social:Socia
     </div>
     <footer style={{background:'#101318',padding:'10px 14px 14px',display:'grid',gap:8}}>{current&&<><strong>{current.name}</strong><span style={{fontSize:12,color:'#b7c2d0'}}>{current.status.category||'General'} · {areaLabel(current.status.area)}</span>{current.status.text&&<p style={{maxHeight:'12vh',overflow:'auto',wordBreak:'break-word'}}>{current.status.text}</p>}</>}
       {message&&<p role="status">{message}</p>}<div className="flex gap-2 items-center flex-wrap"><button className="ps-social-secondary" aria-pressed={muted} onClick={()=>setMuted(v=>!v)}>{muted?'Unmute':'Mute'}</button><small style={{flex:1}}>Swipe up or tap Next</small><button className="ps-social-primary" onClick={advance} disabled={!current}>Next ↓</button></div>
-    </footer>
+    </footer></>}
   </section>,document.body);
 }
+

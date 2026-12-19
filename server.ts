@@ -1,5 +1,6 @@
 import {statusDiscoveryMeta,validStatusDiscoveryMeta,validStatusBrowse,matchesStatusBrowse,type StatusDiscoveryMeta} from './src/services/statusDiscovery.ts';
 import express from 'express';
+import {createYouTubeReelsFeed} from './src/server/youtubeReels.ts';
 import type { Request, Response } from 'express';
 import http from 'http';
 import crypto from 'node:crypto';
@@ -268,6 +269,9 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     const relayAvailable=iceServers.some(server=>(Array.isArray(server.urls)?server.urls:[server.urls]).some(url=>typeof url==='string'&&/^turns?:/i.test(url)));
     res.json({ iceServers, relayAvailable });
   });
+
+  const youtubeReelsFeed=createYouTubeReelsFeed();
+  app.get('/api/reels/youtube', async (_req,res)=>res.json(await youtubeReelsFeed()));
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 
@@ -976,3 +980,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
     process.exit(1);
   });
 }
+

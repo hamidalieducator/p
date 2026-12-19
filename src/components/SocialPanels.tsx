@@ -183,10 +183,11 @@ export function UpdatesView({social,contacts,name,photo,offlineNotice}:{social:S
       {(notice||social.notice)&&<p role="status" className="text-xs text-[var(--ps-accent)]">{notice||social.notice}</p>}
     </section>
     {social.ownStatus&&(social.ownStatus.text||social.ownStatus.photo||social.ownStatus.attachment)&&<StatusCard social={social} peer={social.owner} name={name+' · You'} photo={photo} status={social.ownStatus} own onClear={()=>{if(confirm('Remove your update? Reachable viewers will receive the removal; downloaded copies cannot be recalled.'))void run(social.clearStatus);}}/>}
-    <IncomingStatusPrivacy social={social}/>
+    <StatusPrivacySettings social={social}/>
     <section className="ps-social-card"><h2 className="font-bold text-lg">Browse updates by area</h2><RegionalFilter value={browse} onApply={applyBrowse}/></section><h2 className="font-bold text-xl">Recent updates</h2>
     {filtered.length?filtered.sort((a,b)=>b[1].createdAt-a[1].createdAt).map(([peer,status])=>{const c=contacts.find(x=>x.contactUid===peer);return <StatusCard key={peer} social={social} peer={peer} name={c?.alias||social.statusNames[peer]||'Paksap user'} status={status}/>;}):<div className="ps-social-card ps-empty-updates"><Users size={32}/><h3 className="font-semibold">No updates yet</h3><p className="text-sm text-[var(--ps-muted)]">Updates shared with you will appear here when connected and remain available offline.</p></div>}
     {social.hasMorePublic&&<button type="button" className="ps-social-secondary" onClick={social.loadMorePublic}>Load more public updates</button>}
     {reelsOpen&&<ReelFeed social={social} contacts={contacts} filter={reelBrowse} onFilter={applyReelBrowse} onClose={()=>setReelsOpen(false)}/>}
   </div></main>;
 }
+
