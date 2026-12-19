@@ -17,3 +17,9 @@ export async function searchYouTubeClips(query:string,key:string,signal:AbortSig
   const items:YouTubeClip[]=(videos.items||[]).filter((v:any)=>v.status?.embeddable&&youtubeSeconds(v.contentDetails?.duration)>0&&youtubeSeconds(v.contentDetails?.duration)<=60).map((v:any)=>({id:String(v.id),title:String(v.snippet.title),channel:String(v.snippet.channelTitle)}));
   return {items,next:typeof search.nextPageToken==='string'?search.nextPageToken:''};
 }
+
+export const STARTER_SHORTS = ['57Sacg8Bt0g','H1DdwDod-ZQ','lfbHNoJI590','HeZhYdpifCM','FwHUNUJSRGM','XrdGM7gNvU8'];
+export function validYouTubeId(value:unknown):value is string{return typeof value==='string'&&/^[A-Za-z0-9_-]{11}$/.test(value);}
+export function youtubeIds(value:unknown):string[]{return Array.isArray(value)?[...new Set(value.filter(validYouTubeId))].slice(0,50):[];}
+export function youtubeReelsAllowed(ready:boolean,online:boolean,view:string):boolean{return ready&&online&&view==='everyone';}
+export const STARTER_CLIPS:YouTubeClip[]=STARTER_SHORTS.map((id,i)=>({id,title:['Jane Goodall’s story','Discover your niche animal','Sea turtle','Lion at play','The life cycle of bees','Pangolin'][i],channel:'YouTube'}));

@@ -1,4 +1,5 @@
 import express from 'express';
+import {createYouTubeReelsFeed} from './src/server/youtubeReels.ts';
 import type { Request, Response } from 'express';
 import http from 'http';
 import crypto from 'node:crypto';
@@ -301,6 +302,8 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
     res.json({ iceServers, relayAvailable });
   });
 
+  const youtubeReelsFeed=createYouTubeReelsFeed();
+  app.get('/api/reels/youtube',async (_req,res)=>res.json(await youtubeReelsFeed()));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 
   const server = http.createServer(app);

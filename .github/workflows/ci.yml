@@ -117,10 +117,10 @@ jobs:
         shell: bash
         # Never expose the permanent signer to pull request builds.
         env:
-          ANDROID_KEYSTORE_B64: ${{ github.ref == 'refs/heads/main' && secrets.PAKSAP_ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.PAKSAP_ANDROID_KEYSTORE_PASSWORD || '' }}
-          ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && secrets.PAKSAP_ANDROID_KEY_ALIAS || '' }}
-          ANDROID_SIGNER_SHA256: ${{ github.ref == 'refs/heads/main' && vars.PAKSAP_ANDROID_SIGNER_SHA256 || '' }}
+          ANDROID_KEYSTORE_B64: ${{ github.ref == 'refs/heads/free' && secrets.PAKSAP_ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/free' && secrets.PAKSAP_ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/heads/free' && secrets.PAKSAP_ANDROID_KEY_ALIAS || '' }}
+          ANDROID_SIGNER_SHA256: ${{ github.ref == 'refs/heads/free' && vars.PAKSAP_ANDROID_SIGNER_SHA256 || '' }}
         run: bash scripts/prepare-android-signing.sh
 
       - name: Build signed Android APK and app bundle
@@ -304,7 +304,7 @@ jobs:
     # Windows can publish independently of Android. Only the pinned, verified
     # persistent signer may replace the permanent Android download. An unsigned
     # or disposable build must never be advertised as an in-place update.
-    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (needs.verify.result == 'success' || needs.windows-desktop.result == 'success')
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/free' && (needs.verify.result == 'success' || needs.windows-desktop.result == 'success')
     needs: [verify, windows-desktop]
     runs-on: ubuntu-latest
     permissions:
@@ -313,13 +313,13 @@ jobs:
       group: paksap-public-downloads
       cancel-in-progress: false
     steps:
-      - name: Check that this is still the latest main commit
+      - name: Check that this is still the latest production (free) commit
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          HEAD="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          HEAD="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/free" --jq .object.sha)"
           if [[ "$HEAD" == "$GITHUB_SHA" ]]; then echo 'ready=true' >> "$GITHUB_OUTPUT"; else echo 'ready=false' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
         if: steps.current.outputs.ready == 'true' && needs.verify.result == 'success'
