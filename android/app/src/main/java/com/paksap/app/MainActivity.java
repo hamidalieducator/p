@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private WebView mapWeb;
     private AlertDialog mapDialog;
+    private AlertDialog youtubeDialog;
     private String mapSession="",mapAddress="";
     private PermissionRequest mediaRequest;
     private ValueCallback<Uri[]> fileRequest;
@@ -114,6 +115,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new DevicePermissions(),"PaksapPermissions");
         web.addJavascriptInterface(new AppNavigation(),"PaksapNavigation");
         web.addJavascriptInterface(new MapBridge(),"PaksapMaps");
+        web.addJavascriptInterface(new YouTubeBridge(),"PaksapYouTube");
         web.addJavascriptInterface(new ScreenCaptureBridge(),"PaksapScreenCapture");
         web.addJavascriptInterface(new OngoingCallBridge(),"PaksapOngoingCall");
         if(Build.VERSION.SDK_INT>=33){
@@ -269,7 +271,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void clearCall(){runOnUiThread(()->getSystemService(NotificationManager.class).cancel(2));}
     }
     @Override protected void onResume(){super.onResume();foreground=true;getSystemService(NotificationManager.class).cancel(1);}
-    @Override protected void onPause(){foreground=false;dismissMap();super.onPause();}
+    @Override protected void onPause(){foreground=false;dismissMap();dismissYouTube();super.onPause();}
     /** Only pass an already encrypted PAKSAP archive to the system's explicit
      * Save document dialog. No passphrase, account token or cloud credential is accepted. */
     private final class BackupExport {
@@ -544,6 +546,49 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void close(String id){runOnUiThread(()->{if(id!=null&&id.equals(mapSession))dismissMap();});}
     }
+    // The official YouTube player opens in a separate, bridge-free WebView.
+    // Do not allow external frames in the authenticated chat WebView.
+    private void dismissYouTube(){if(youtubeDialog!=null)youtubeDialog.dismiss();}
+    private void showYouTube(String ids){
+        if(!foreground||!screenCapturePage||web==null||isFinishing())return;
+        dismissYouTube();
+        final WebView player=new WebView(this);
+        WebSettings settings=player.getSettings();
+        settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(false);
+        settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
+        settings.setGeolocationEnabled(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(player,false);
+        player.setWebViewClient(new WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
+                Uri url=request.getUrl();
+                if(url==null||!"https".equals(url.getScheme())||url.getUserInfo()!=null||(url.getPort()!=-1&&url.getPort()!=443))return true;
+                String host=url.getHost(),path=url.getPath();
+                if(!request.isForMainFrame())return !("www.youtube-nocookie.com".equals(host)||"www.youtube.com".equals(host));
+                if(trusted(url)&&"/youtube-player.html".equals(path))return false;
+                if(request.hasGesture()&&("www.youtube.com".equals(host)||"www.youtube-nocookie.com".equals(host))){
+                    try{startActivity(new Intent(Intent.ACTION_VIEW,url));}catch(Exception ignored){}
+                }
+                return true;
+            }
+        });
+        player.setWebChromeClient(new WebChromeClient(){
+            @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
+            @Override public void onGeolocationPermissionsShowPrompt(String origin,GeolocationPermissions.Callback callback){callback.invoke(origin,false,false);}
+        });
+        player.setLayoutParams(new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,(int)(getResources().getDisplayMetrics().heightPixels*0.75)));
+        AlertDialog shown=new AlertDialog.Builder(this).setTitle("YouTube Shorts").setView(player).setPositiveButton("Close",null).create();
+        youtubeDialog=shown;
+        shown.setOnDismissListener(d->{if(youtubeDialog==shown)youtubeDialog=null;player.stopLoading();player.destroy();});
+        shown.show();if(shown.getWindow()!=null)shown.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        player.loadUrl(APP_URL+"youtube-player.html#"+ids);
+    }
+    private final class YouTubeBridge {
+        @JavascriptInterface public boolean open(String ids){
+            if(!foreground||!screenCapturePage||ids==null||!ids.matches("[A-Za-z0-9_-]{11}(,[A-Za-z0-9_-]{11}){0,49}"))return false;
+            runOnUiThread(()->showYouTube(ids));return true;
+        }
+    }
     /** Explicit exit only. The native confirmation ensures an accidental
      * bridge invocation cannot close the app or lose unsaved progress. */
     private final class AppNavigation {
@@ -555,12 +600,12 @@ public class MainActivity extends Activity {
         });}
     }
     @Override protected void onDestroy(){
-        screenCapturePage=false;dismissMap();stopAllScreenCapture();stopNativeCall();
+        screenCapturePage=false;dismissMap();dismissYouTube();stopAllScreenCapture();stopNativeCall();
         if(Build.VERSION.SDK_INT>=33&&appBackCallback!=null){getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(appBackCallback);appBackCallback=null;}
         if(mediaRequest!=null){mediaRequest.deny();mediaRequest=null;}
         if(fileRequest!=null){fileRequest.onReceiveValue(null);fileRequest=null;}
         pendingBackup=null;pendingChatExport=null;
-        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.removeJavascriptInterface("PaksapMaps");web.removeJavascriptInterface("PaksapOngoingCall");web.destroy();web=null;}
+        if(web!=null){web.removeJavascriptInterface("PaksapBackup");web.removeJavascriptInterface("PaksapChatExport");web.removeJavascriptInterface("PaksapAlerts");web.removeJavascriptInterface("PaksapPermissions");web.removeJavascriptInterface("PaksapNavigation");web.removeJavascriptInterface("PaksapMaps");web.removeJavascriptInterface("PaksapYouTube");web.removeJavascriptInterface("PaksapOngoingCall");web.destroy();web=null;}
         super.onDestroy();
     }
 }

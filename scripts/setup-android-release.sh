@@ -55,6 +55,6 @@ base64 < "$keyfile" | tr -d '\r\n' | gh secret set PAKSAP_ANDROID_KEYSTORE_BASE6
 printf '%s' "$STORE_PASSWORD" | gh secret set PAKSAP_ANDROID_KEYSTORE_PASSWORD --repo "$repo"
 printf '%s' "$alias_name" | gh secret set PAKSAP_ANDROID_KEY_ALIAS --repo "$repo"
 unset STORE_PASSWORD
-gh workflow run ci.yml --repo "$repo" --ref main
+gh workflow run ci.yml --repo "$repo" --ref free
 echo 'Release workflow requested. Check Actions before distributing the APK.'
 echo 'APK will be replaced only if all required checks and the exact pinned signer pass.'

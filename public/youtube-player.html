@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin"><title>YouTube Shorts</title>
+<style>body{margin:0;background:#0b1220;color:#fff;font:16px system-ui;display:flex;flex-direction:column;min-height:100dvh}header,footer{padding:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}button,a{border:1px solid #5b85c8;border-radius:10px;background:#152947;color:white;padding:10px;font:inherit}button:disabled{opacity:.45}button[aria-pressed=true]{background:#2355a2}#player{flex:1;min-height:240px;display:flex;width:100%;height:65dvh}iframe{width:100%;height:100%;min-height:240px;border:0}#message{padding:0 12px;font-size:13px}</style></head>
+<body><header><strong>YouTube Shorts</strong><div><button id="auto" aria-pressed="true">Auto</button> <button id="manual" aria-pressed="false">Manual</button></div></header><main id="player"></main><p id="message" role="status">Loading YouTube…</p><footer><button id="prev">Previous</button><a id="open" target="_self" rel="noopener noreferrer">YouTube</a><button id="next">Next</button><small id="count"></small></footer>
+<script>
+(function(){
+  'use strict';
+  const ids=location.hash.slice(1).split(',').filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)).slice(0,50);
+  const host=document.getElementById('player'),message=document.getElementById('message'),autoButton=document.getElementById('auto'),manualButton=document.getElementById('manual'),prev=document.getElementById('prev'),next=document.getElementById('next'),link=document.getElementById('open'),count=document.getElementById('count');
+  let index=0,auto=true,player,generation=0,ready=false;
+  function show(){
+    const id=ids[index];if(!id){message.textContent='No valid YouTube Shorts.';return;}
+    const token=++generation;try{player&&player.destroy();}catch{}player=null;
+    const frame=document.createElement('iframe');frame.title='YouTube reel';frame.referrerPolicy='strict-origin-when-cross-origin';frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.src='https://www.youtube-nocookie.com/embed/'+id+'?enablejsapi=1&playsinline=1&origin='+encodeURIComponent(location.origin);
+    host.replaceChildren(frame);link.href='https://www.youtube.com/shorts/'+id;prev.disabled=index===0;next.disabled=index===ids.length-1;count.textContent=(index+1)+' / '+ids.length;message.textContent='Loading YouTube…';
+    if(!ready)return;
+    player=new YT.Player(frame,{events:{onReady:e=>{if(token!==generation)return;message.textContent='';e.target.mute();if(!document.hidden)e.target.playVideo();},onStateChange:e=>{if(token!==generation)return;if(e.data===1)message.textContent='';if(e.data===0&&auto){if(index+1<ids.length){index++;show();}else message.textContent='You have reached the end.';}},onError:()=>{if(token===generation)message.textContent='This video is unavailable. Try Next or open YouTube.';},onAutoplayBlocked:()=>{if(token===generation)message.textContent='Tap Play to start.';}}});
+  }
+  autoButton.onclick=()=>{auto=true;autoButton.setAttribute('aria-pressed','true');manualButton.setAttribute('aria-pressed','false');};
+  manualButton.onclick=()=>{auto=false;autoButton.setAttribute('aria-pressed','false');manualButton.setAttribute('aria-pressed','true');};
+  prev.onclick=()=>{if(index>0){index--;show();}};next.onclick=()=>{if(index+1<ids.length){index++;show();}};
+  document.addEventListener('visibilitychange',()=>{if(document.hidden&&player)player.pauseVideo();});
+  window.onYouTubeIframeAPIReady=()=>{ready=true;show();};
+  if(!ids.length){message.textContent='No valid YouTube Shorts.';prev.disabled=next.disabled=true;return;}
+  show();const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.referrerPolicy='strict-origin-when-cross-origin';script.onerror=()=>{message.textContent='Automatic playback unavailable. Use Next or open YouTube.';};document.head.append(script);
+})();
+</script></body></html>

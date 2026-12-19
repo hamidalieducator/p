@@ -26,7 +26,8 @@ test('production release is gated on the verified persistent signing certificate
   assert.match(ci,/else[\s\S]*?PREVIEW="paksap-android-preview-/);
   assert.match(ci,/needs\.windows-desktop\.result == 'success'/);
   assert.match(ci,/\[\[ "\$CERT" == "\$PAKSAP_ANDROID_EXPECTED_CERT" \]\]/);
-  assert.match(ci,/github\.ref == 'refs\/heads\/main' && secrets\.PAKSAP_ANDROID_KEYSTORE_BASE64/);
+  assert.match(ci,/github\.ref == 'refs\/heads\/free' && secrets\.PAKSAP_ANDROID_KEYSTORE_BASE64/);
+  assert.match(ci,/git\/ref\/heads\/free/);
   assert.match(ci,/assembleRelease bundleRelease/);
   assert.match(ci,/public_ready=false/);
 });
@@ -72,7 +73,7 @@ test('owner signing setup requires recoverable backup, rejects pin mismatch and 
   assert.match(script,/BACKED UP/);
   assert.match(script,/base64 < "\$keyfile" \| tr -d .* \| gh secret set PAKSAP_ANDROID_KEYSTORE_BASE64/);
   assert.match(script,/printf '%s' "\$STORE_PASSWORD" \| gh secret set PAKSAP_ANDROID_KEYSTORE_PASSWORD/);
-  assert.match(script,/gh workflow run ci\.yml --repo "\$repo" --ref main/);
+  assert.match(script,/gh workflow run ci\.yml --repo "\$repo" --ref free/);
 });
 
 test('native permission handling is explicit, scoped to the trusted app and least privilege',()=>{
@@ -89,6 +90,10 @@ test('native permission handling is explicit, scoped to the trusted app and leas
   // Never allow Google HTML to run in the authenticated, bridge-bearing view.
   assert.match(main,/if \(!request.isForMainFrame\(\)\) return !trusted\(request.getUrl\(\)\)/);
   assert.match(main,/WebView isolated=new WebView\(this\)/);
+  assert.match(main,/final WebView player=new WebView\(this\)/);
+  assert.doesNotMatch(main,/player\.addJavascriptInterface/);
+  assert.match(main,/player\.loadUrl\(APP_URL\+"youtube-player\.html#"\+ids\)/);
+  assert.match(read('public/youtube-player.html'),/youtube-nocookie\.com\/embed/);
   assert.match(main,/isolated\.setWebViewClient/);
   assert.doesNotMatch(main,/isolated\.addJavascriptInterface/);
   assert.match(windows,/mapUri.Host == "www.google.com"/);
