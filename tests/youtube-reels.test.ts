@@ -111,12 +111,25 @@ test('discovery filters long, unlabelled, private and live videos before embeddi
  assert.deepEqual((await feed(0,'travel')).ids,[ids[0]]);
 });
 
-import {LIVE_SHORTS_URL,openNativeShorts} from '../src/services/liveShorts.ts';
+import {LIVE_SHORTS_URL,hasNativeShorts,openNativeShorts} from '../src/services/liveShorts.ts';
 test('public Reels launches the actual Shorts feed without keys, IDs or an embedded queue',()=>{
  assert.equal(LIVE_SHORTS_URL,'https://www.youtube.com/shorts');
+ assert.equal(hasNativeShorts({}),false);
+ assert.equal(hasNativeShorts({PaksapReels:{open:()=>true}}),true);
+ assert.equal(hasNativeShorts({PaksapYouTube:{open:()=>true}}),true);
  let opens=0;assert.equal(openNativeShorts({PaksapReels:{open:()=>{opens++;return true;}},PaksapYouTube:{open:()=>{throw Error('unused');}}}),true);assert.equal(opens,1);
  assert.equal(openNativeShorts({PaksapYouTube:{open:arg=>{assert.equal(arg,'');return true;}}}),true);
  assert.equal(openNativeShorts({PaksapReels:{open:()=>false}}),false);
  assert.equal(openNativeShorts({PaksapReels:{open:()=>{throw Error('bridge unavailable');}}}),false);
  assert.equal(openNativeShorts({}),false);
+});
+
+test('Reels has one public entry and no separate Discover interface; own reels remain manageable',()=>{
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ const viewer=readFileSync(new URL('../src/components/YouTubeReels.tsx',import.meta.url),'utf8');
+ const manager=readFileSync(new URL('../src/components/ReelPanel.tsx',import.meta.url),'utf8');
+ assert.equal((app.match(/<PublicReelsLink /g)||[]).length,1);
+ assert.match(app,/Manage saved reels/);assert.doesNotMatch(app,/My Paksap reels/);
+ assert.match(viewer,/if\(hasNativeShorts\(host\)\)return/);assert.doesNotMatch(viewer,/Watch Reels|Live Shorts|Discover/);
+ assert.doesNotMatch(manager,/Discover reels|<PublicReelsLink|Search reels/);assert.match(manager,/reels.library.map/);
 });

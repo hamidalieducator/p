@@ -362,7 +362,7 @@ function PaksapWorkspace() {
     if(selectingMessages){setSelectingMessages(false);setSelectedMessageIds([]);return true;}
     if(selectingContacts){setSelectingContacts(false);setSelectedContacts([]);return true;}
     if(chatSearchOpen){setChatSearchOpen(false);setChatSearch('');return true;}
-    if(navTab==='reels'){setNavTab('updates');return true;}
+    if(navTab==='reels'){setNavTab('settings');return true;}
     if(navTab==='settings'){resetHome();return true;}
     if(isRecordingVoice){setActionStatus('Finish or cancel your voice recording before leaving the chat.');return true;}
     if(mobileShowChat){setMobileShowChat(false);return true;}
@@ -770,7 +770,7 @@ function PaksapWorkspace() {
 
           <nav className="flex flex-col items-center gap-2 w-full px-2">
             {navItems.map((item) => {
-              const active = navTab === item.id || (navTab==='reels'&&item.id==='updates');
+              const active = navTab === item.id || (navTab==='reels'&&item.id==='settings');
               return (
                 <button
                   key={item.id}
@@ -831,7 +831,7 @@ function PaksapWorkspace() {
       </aside>
 
       {/* Main Content Area */}
-      {navTab === 'reels' ? <ReelPanel reels={reels} onBack={()=>setNavTab('updates')} allowSponsors={promotions.settings?.view.scope==='worldwide'}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<><a href="https://chatgpt.com/" target="_blank" rel="noreferrer" className="ps-social-secondary">Open ChatGPT (your own account)</a><PublicReelsLink allowed={youtubeReelsAllowed(reels.ready,reels.online,reels.privacy.view)}/><button type="button" className="ps-social-secondary" onClick={()=>setNavTab('reels')}>My Paksap reels</button><PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
+      {navTab === 'reels' ? <ReelPanel reels={reels} onBack={()=>setNavTab('settings')} allowSponsors={promotions.settings?.view.scope==='worldwide'}/> : navTab === 'updates' ? <UpdatesView social={social} contacts={engine.contacts} name={engine.profile.displayName} photo={engine.profile.photoUrl} offlineNotice={offlineNotice} promotionSection={<><a href="https://chatgpt.com/" target="_blank" rel="noreferrer" className="ps-social-secondary">Open ChatGPT (your own account)</a><PublicReelsLink allowed={youtubeReelsAllowed(reels.ready,reels.online,reels.privacy.view)}/><PromotionDirectory promotions={promotions} blocked={engine.blockedUidSet} onProfile={openMyProfile} onContact={async listing=>{
         if(engine.blockedUidSet.has(listing.uid))return {ok:false,error:'Unblock this contact before opening the chat.'};
         const existing=engine.contacts.find(c=>c.contactUid===listing.uid);
         const result=existing?(engine.setActivePeerUid(existing.contactUid),{ok:true}):await engine.addContactByCode(listing.code);
@@ -840,7 +840,7 @@ function PaksapWorkspace() {
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#AEBAC1]">Loading settings...</div>}>
           <SettingsView
           businessSettings={<BusinessProfileSettings promotions={promotions}/>}
-          locationSettings={<>{offlineNotice}<StatusPrivacySettings social={social}/><PromotionPrivacySettings promotions={promotions}/><LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
+          locationSettings={<>{offlineNotice}<StatusPrivacySettings social={social}/><button type="button" className="ps-social-secondary" onClick={()=>setNavTab('reels')}>Manage saved reels</button><PromotionPrivacySettings promotions={promotions}/><LocationSettings social={social} contactCount={engine.contacts.filter(c=>social.canShare(c.contactUid)).length}/></>}
           profileFocus={profileFocus}
           appearance={appearance} onAppearanceChange={setAppearance} wallpaperImage={wallpaper.image} wallpaperLoading={wallpaper.loading} onWallpaperChange={wallpaper.change}
           profile={engine.profile}
@@ -1666,7 +1666,7 @@ function PaksapWorkspace() {
       {(!mobileShowChat || navTab === 'settings'||navTab==='updates'||navTab==='reels') && (
         <nav className="paksap-mobile-nav min-[960px]:hidden shrink-0 w-full z-30 bg-[#202C33] border-t border-[#2A3942] grid grid-cols-6">
           {navItems.map((item) => {
-            const active = navTab === item.id || (navTab==='reels'&&item.id==='updates');
+            const active = navTab === item.id || (navTab==='reels'&&item.id==='settings');
             return (
               <button
                 key={item.id}
