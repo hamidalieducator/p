@@ -306,7 +306,7 @@ export async function createPaksapApp(pairingOptions: Partial<PairingEngineOptio
 
   installSiteDownloads(app);
   const youtubeReelsFeed=createYouTubeReelsFeed();
-  app.get('/api/reels/youtube',async (_req,res)=>res.json(await youtubeReelsFeed()));
+  app.get('/api/reels/youtube',async (req,res)=>res.json(await youtubeReelsFeed(Number(req.query.page||0))));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 
   const server = http.createServer(app);

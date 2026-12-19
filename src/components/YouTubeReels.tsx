@@ -1,12 +1,12 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
 import {useAppBackLayer} from '../hooks/useAppBackLayer';
 import {Maximize,Minimize,Play} from 'lucide-react';
-import {youtubeIds,STARTER_SHORTS} from '../services/youtubeReels';
+import {REELS_PAGE_SIZE,STARTER_SHORTS} from '../services/youtubeReels';
 
 export function YouTubeReels(){
-  const [ids,setIds]=useState(STARTER_SHORTS),[full,setFull]=useState(true),[error,setError]=useState('');
+  const ids=STARTER_SHORTS.slice(0,REELS_PAGE_SIZE);
+  const [full,setFull]=useState(true),[error,setError]=useState('');
   const bridge=(window as Window&{PaksapYouTube?:{open:(ids:string)=>boolean}}).PaksapYouTube;
-  useEffect(()=>{const abort=new AbortController();void fetch('/api/reels/youtube',{signal:abort.signal,cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{const next=youtubeIds(data?.ids);if(next.length&&!abort.signal.aborted)setIds(next);}).catch(()=>{});return()=>abort.abort();},[]);
   useAppBackLayer(full&&!bridge,120,()=>{setFull(false);return true;});
   const openNative=()=>{try{if(!bridge?.open(ids.join(',')))setError('Could not open the player. Please try again.');}catch{setError('Could not open the player. Please try again.');}};
   // One persistent iframe; expanding does not reload the currently playing reel.
